@@ -1,0 +1,83 @@
+const CACHE_NAME = 'vitallite-v5';
+const CORE_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/ime/pinyin-dict.json',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          CORE_ASSETS.map((url) =>
+            cache.add(url).catch(() => {
+              // 单资源预缓存失败不阻断安装
+            })
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
+
+  const url = new URL(req.url);
+  const isImmutableAsset =
+    url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ime/');
+
+  if (isImmutableAsset) {
+    // 静态构建包与离线词库/手写模型：缓存优先，无网络秒开
+    event.respondWith(
+      caches.match(req).then(
+        (cached) =>
+          cached ||
+          fetch(req).then((res) => {
+            if (res.ok) {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+            }
+            return res;
+          })
+      )
+    );
+    return;
+  }
+
+  // 页面导航与其余同源资源：网络优先，离线无缝回退缓存（SPA 导航回退 /index.html）
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        if (req.mode === 'navigate') {
+          return caches.match('/index.html');
+        }
+        return new Response('', { status: 503, statusText: 'Offline' });
+      })
+  );
+});

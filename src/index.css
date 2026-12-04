@@ -1,0 +1,290 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    /* 严格遵循手机系统默认文字大小，不支持应用内篡改字号 */
+    font-size: 100%;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+}
+
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 0.75rem);
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 高刷屏（90/120Hz ProMotion）GPU 合成动画关键帧，仅使用 transform 与 opacity */
+@keyframes glass-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes glass-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Apple iOS 26 液态玻璃（Liquid Glass）流体光晕底布：直接挂在根容器背景层，不设 transform/isolation 截断 backdrop-filter，确保全部 9 套架构在 iOS/Android 上完整折射通透玻璃态 */
+.t-page {
+  position: relative;
+  color: var(--t-text-primary);
+  font-family: var(--t-font-family);
+  letter-spacing: var(--t-letter-spacing, normal);
+  background-color: var(--t-page-bg);
+  background-image: var(--t-page-mesh);
+  background-size: cover;
+  background-position: center;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  transition: color 0.25s ease, background-color 0.3s ease;
+}
+
+/* 顶部液态玻璃栏（悬浮于全高滚动层之上，滚动内容穿过顶栏时实时产生光学磨砂折射） */
+.t-header {
+  background-color: var(--t-header-bg);
+  background-image: var(--t-glass-sheen);
+  border-color: var(--t-border);
+  backdrop-filter: blur(32px) saturate(215%);
+  -webkit-backdrop-filter: blur(32px) saturate(215%);
+  box-shadow: inset 0 -1px 0 var(--t-border), 0 4px 18px rgba(0, 0, 0, 0.04);
+}
+
+/* 悬浮/贴边导航液态玻璃（Apple iOS 26 悬浮液态玻璃胶囊与导航条，强折射 + 镜面高光边） */
+.t-nav {
+  background-color: var(--t-nav-bg);
+  background-image: var(--t-glass-sheen);
+  border-color: var(--t-border);
+  backdrop-filter: blur(36px) saturate(230%);
+  -webkit-backdrop-filter: blur(36px) saturate(230%);
+  box-shadow: var(--t-glass-rim), var(--t-shadow);
+}
+
+/* 核心液态玻璃卡片（移除 contain 避免部分移动端浏览器裁剪或禁用 backdrop-filter） */
+.t-card {
+  background-color: var(--t-card-bg);
+  background-image: var(--t-glass-sheen);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  box-shadow: var(--t-glass-rim), var(--t-shadow);
+  backdrop-filter: blur(26px) saturate(210%);
+  -webkit-backdrop-filter: blur(26px) saturate(210%);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 内嵌次级液态玻璃块（轻量高光斜纹渐变 + 镜面内描边，兼顾晶莹质感与 120Hz 满帧流畅） */
+.t-card-muted {
+  background-color: var(--t-card-muted);
+  background-image: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.04) 55%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  border: 1px solid var(--t-border);
+  border-radius: calc(var(--t-radius) * 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* 液态玻璃弹窗遮罩与面板（GPU 合成过渡，同步手机原生高刷） */
+.t-modal-backdrop {
+  background-color: rgba(12, 16, 26, 0.32);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  animation: glass-backdrop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.t-modal-glass {
+  background-color: var(--t-modal-bg);
+  background-image: var(--t-glass-sheen);
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-glass-rim), 0 26px 68px rgba(10, 16, 30, 0.24);
+  backdrop-filter: blur(36px) saturate(220%);
+  -webkit-backdrop-filter: blur(36px) saturate(220%);
+  color: var(--t-text-primary);
+  animation: glass-sheet-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 主强调液态玻璃胶囊按钮（顶部液态高光折射斜角） */
+.t-btn-accent {
+  background-color: var(--t-accent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.26) 0%,
+    rgba(255, 255, 255, 0.04) 48%,
+    rgba(0, 0, 0, 0.06) 100%
+  );
+  color: var(--t-accent-fg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
+    0 5px 16px rgba(0, 0, 0, 0.14);
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.12s ease;
+}
+
+.t-btn-accent:active {
+  transform: scale(0.96);
+}
+
+/* 柔和态液态玻璃选中胶囊 */
+.t-pill-soft {
+  background-color: var(--t-accent-soft);
+  background-image: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.36) 0%,
+    rgba(255, 255, 255, 0.04) 60%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
+  color: var(--t-accent-soft-text);
+  border: 1px solid var(--t-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.56), 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+/* 全高玻璃折射滚动区精准留白（确保内容滚过悬浮液态玻璃顶/底栏时完整呈现磨砂折射，且滚到底时严丝合缝无多余空白） */
+.scroll-pad-top-header {
+  padding-top: calc(max(env(safe-area-inset-top), 0.75rem) + 2.95rem);
+}
+
+.scroll-pad-top-deck {
+  padding-top: calc(max(env(safe-area-inset-top), 0.75rem) + 3.55rem);
+}
+
+.scroll-pad-no-header {
+  padding-top: calc(max(env(safe-area-inset-top), 0.75rem) + 0.25rem);
+}
+
+.scroll-pad-bottom-float {
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 0.75rem) + 4.85rem);
+}
+
+.scroll-pad-bottom-bar {
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 0.75rem) + 4.15rem);
+}
+
+.scroll-pad-bottom-zen {
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 0.75rem) + 3.15rem);
+}
+
+/* 液态玻璃柔光选中态（用于国家/性别等分段选择，替代生硬纯黑块，兼容 12 套浅/深色配色） */
+.t-glass-active {
+  background-color: color-mix(in srgb, var(--t-protein) 16%, var(--t-card-bg));
+  background-image: var(--t-glass-sheen);
+  color: var(--t-protein);
+  border: 1px solid color-mix(in srgb, var(--t-protein) 38%, var(--t-border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 3px 10px rgba(0, 0, 0, 0.06);
+}
+
+/* 玻璃输入框 */
+.t-input {
+  background-color: var(--t-card-muted);
+  color: var(--t-text-primary);
+  border: 1px solid var(--t-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.t-input:focus {
+  outline: 1.5px solid var(--t-accent);
+  outline-offset: -1px;
+}
+
+/* 应用内置液态玻璃键盘专用轻量 GPU 合成层（无按键级 backdrop-filter，保证 120/144Hz 零延迟跟手） */
+.ime-dock {
+  background-color: var(--t-card-muted);
+  border-top: 1px solid var(--t-border);
+  transform: translate3d(0, 0, 0);
+  contain: layout style;
+}
+
+.ime-surface {
+  background-color: var(--t-card-bg);
+  border: 1px solid var(--t-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+  contain: layout style;
+}
+
+.ime-key {
+  background-color: var(--t-card-bg);
+  color: var(--t-text-primary);
+  border: 1px solid var(--t-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.06);
+  contain: layout style paint;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 60ms ease-out, background-color 60ms ease-out;
+}
+
+.ime-key:active,
+.ime-key-pressed {
+  transform: scale(0.93);
+  background-color: var(--t-accent-soft);
+}
+
+.ime-key-fn {
+  background-color: color-mix(in srgb, var(--t-card-bg) 55%, var(--t-card-muted));
+  color: var(--t-text-primary);
+  border: 1px solid var(--t-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(0, 0, 0, 0.04);
+  contain: layout style paint;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 60ms ease-out, background-color 60ms ease-out;
+}
+
+.ime-key-fn:active {
+  transform: scale(0.93);
+  background-color: var(--t-accent-soft);
+}
+
+.app-scroll {
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

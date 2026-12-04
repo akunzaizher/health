@@ -1,0 +1,468 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Play, Plus, RotateCcw, Timer, Trash2, Trophy, X } from 'lucide-react';
+import type { ExerciseLogEntry, ExerciseType, StrengthSet } from '../types/health';
+import { EXERCISE_PRESETS, estimateExerciseCalories } from '../data/foodDatabase';
+import { getNowTimeStr } from '../utils/nutrition';
+import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { AppImeKeyboard } from './AppImeKeyboard';
+
+interface ExerciseModalProps {
+  isOpen: boolean;
+  selectedDate: string;
+  userWeightKg: number;
+  recentStrengthLogs: ExerciseLogEntry[];
+  onClose: () => void;
+  onAddExercise: (entry: ExerciseLogEntry) => void;
+}
+
+type ActiveExField =
+  | { kind: 'duration' }
+  | { kind: 'calories' }
+  | { kind: 'distance' }
+  | { kind: 'setWeight'; idx: number }
+  | { kind: 'setReps'; idx: number };
+
+export const ExerciseModal: React.FC<ExerciseModalProps> = ({
+  isOpen,
+  selectedDate,
+  userWeightKg,
+  recentStrengthLogs,
+  onClose,
+  onAddExercise,
+}) => {
+  const [exType, setExType] = useState<ExerciseType>('strength');
+  const [name, setName] = useState('卧推');
+  const [durationMin, setDurationMin] = useState<number>(30);
+  const [distanceKm, setDistanceKm] = useState<number | undefined>(undefined);
+  const [caloriesManual, setCaloriesManual] = useState<number | undefined>(undefined);
+  const [selectedMet, setSelectedMet] = useState(5.5);
+  const [sets, setSets] = useState<StrengthSet[]>([
+    { weightKg: 40, reps: 10 },
+    { weightKg: 40, reps: 10 },
+    { weightKg: 40, reps: 8 },
+  ]);
+  const [activeField, setActiveField] = useState<ActiveExField | null>(null);
+  const [nameImeOpen, setNameImeOpen] = useState(false);
+
+  const [restSeconds, setRestSeconds] = useState(0);
+  const [timerActive, setTimerActive] = useState(false);
+
+  useEffect(() => {
+    if (!timerActive || restSeconds <= 0) return;
+    const id = window.setInterval(() => {
+      setRestSeconds((s) => {
+        if (s <= 1) {
+          setTimerActive(false);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive, restSeconds]);
+
+  const historyStats = useMemo(() => {
+    const matched = recentStrengthLogs.filter(
+      (l) => l.type === 'strength' && l.name === name && l.sets && l.sets.length > 0
+    );
+    if (matched.length === 0) return null;
+    let maxWeight = 0;
+    for (const m of matched) {
+      for (const s of m.sets ?? []) {
+        if (s.weightKg > maxWeight) maxWeight = s.weightKg;
+      }
+    }
+    return { maxWeight, last: matched[0] };
+  }, [recentStrengthLogs, name]);
+
+  if (!isOpen) return null;
+
+  const presets = EXERCISE_PRESETS.filter((p) => p.type === exType);
+  const estimatedKcal = estimateExerciseCalories(
+    selectedMet,
+    userWeightKg,
+    Math.max(1, durationMin)
+  );
+  const finalKcal = caloriesManual !== undefined ? Math.max(0, caloriesManual) : estimatedKcal;
+  const totalVolume = sets.reduce((sum, s) => sum + s.weightKg * s.reps, 0);
+
+  const fieldConfig: MetricFieldConfig | null = (() => {
+    if (!activeField) return null;
+    switch (activeField.kind) {
+      case 'duration':
+        return {
+          key: 'ex-duration',
+          label: '运动时长',
+          unit: '分钟',
+          mode: 'keypad',
+          value: durationMin,
+          min: 1,
+          max: 360,
+          step: 5,
+          allowDecimal: false,
+          optional: false,
+          defaultFallback: 30,
+        };
+      case 'calories':
+        return {
+          key: 'ex-calories',
+          label: '消耗热量',
+          unit: 'kcal',
+          mode: 'keypad',
+          value: caloriesManual,
+          min: 0,
+          max: 3500,
+          step: 20,
+          allowDecimal: false,
+          optional: true,
+          recommendedValue: estimatedKcal,
+        };
+      case 'distance':
+        return {
+          key: 'ex-distance',
+          label: '运动距离',
+          unit: 'km',
+          mode: 'keypad',
+          value: distanceKm,
+          min: 0,
+          max: 200,
+          step: 0.5,
+          allowDecimal: true,
+          optional: true,
+        };
+      case 'setWeight': {
+        const cur = sets[activeField.idx]?.weightKg ?? 40;
+        return {
+          key: `ex-set-w-${activeField.idx}`,
+          label: `第 ${activeField.idx + 1} 组重量`,
+          unit: 'kg',
+          mode: 'keypad',
+          value: cur,
+          min: 0,
+          max: 500,
+          step: 2.5,
+          allowDecimal: true,
+          optional: false,
+          defaultFallback: 0,
+        };
+      }
+      case 'setReps': {
+        const cur = sets[activeField.idx]?.reps ?? 10;
+        return {
+          key: `ex-set-r-${activeField.idx}`,
+          label: `第 ${activeField.idx + 1} 组次数`,
+          unit: '次',
+          mode: 'keypad',
+          value: cur,
+          min: 1,
+          max: 300,
+          step: 1,
+          allowDecimal: false,
+          optional: false,
+          defaultFallback: 10,
+        };
+      }
+    }
+  })();
+
+  const handleConfirmField = (val: number | undefined) => {
+    if (!activeField) return;
+    switch (activeField.kind) {
+      case 'duration':
+        setDurationMin(val ?? 30);
+        break;
+      case 'calories':
+        setCaloriesManual(val);
+        break;
+      case 'distance':
+        setDistanceKm(val);
+        break;
+      case 'setWeight':
+        setSets((prev) =>
+          prev.map((it, i) => (i === activeField.idx ? { ...it, weightKg: val ?? 0 } : it))
+        );
+        break;
+      case 'setReps':
+        setSets((prev) =>
+          prev.map((it, i) => (i === activeField.idx ? { ...it, reps: val ?? 1 } : it))
+        );
+        break;
+    }
+  };
+
+  const handleSave = () => {
+    onAddExercise({
+      id: `ex-${Date.now()}`,
+      date: selectedDate,
+      time: getNowTimeStr(),
+      type: exType,
+      name: name.trim() || (exType === 'strength' ? '力量' : '有氧'),
+      durationMin: Math.max(1, durationMin),
+      caloriesBurned: finalKcal,
+      distanceKm: exType === 'cardio' && distanceKm !== undefined && distanceKm > 0 ? distanceKm : undefined,
+      sets: exType === 'strength' ? sets.filter((s) => s.reps > 0) : undefined,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
+      <div className="w-full max-w-lg max-h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass">
+        <div
+          className="px-4 py-3 flex items-center justify-between shrink-0"
+          style={{ borderBottom: '1px solid var(--t-border)' }}
+        >
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setExType('strength');
+                setName('卧推');
+                setSelectedMet(5.5);
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold ${
+                exType === 'strength' ? 't-btn-accent' : 't-card-muted'
+              }`}
+            >
+              力量
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExType('cardio');
+                setName('慢跑');
+                setSelectedMet(8.3);
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold ${
+                exType === 'cardio' ? 't-btn-accent' : 't-card-muted'
+              }`}
+            >
+              有氧
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-full t-card-muted"
+            aria-label="关闭"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+            {presets.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setName(p.name);
+                  setSelectedMet(p.met);
+                  setDurationMin(p.defaultDurationMin);
+                }}
+                className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-bold ${
+                  name === p.name ? 't-pill-soft' : 't-card-muted opacity-75'
+                }`}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNameImeOpen(true)}
+            className="w-full t-input rounded-xl px-3 py-2 text-xs font-bold text-left flex items-center"
+            style={
+              nameImeOpen
+                ? {
+                    borderColor: 'var(--t-accent)',
+                    boxShadow: '0 0 0 2px color-mix(in srgb, var(--t-accent) 20%, transparent)',
+                  }
+                : undefined
+            }
+          >
+            <span className={name ? 'truncate' : 'opacity-45 font-normal'}>
+              {name || '点击输入项目名称'}
+            </span>
+            {nameImeOpen && (
+              <span
+                className="inline-block w-[1.5px] h-3.5 ml-0.5 animate-pulse shrink-0"
+                style={{ background: 'var(--t-accent)' }}
+              />
+            )}
+          </button>
+
+          <div className={`grid gap-2 tabular-nums ${exType === 'cardio' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            <button
+              type="button"
+              onClick={() => setActiveField({ kind: 'duration' })}
+              className="block text-left"
+            >
+              <span className="text-[10px] opacity-60 block mb-1">时长（分）</span>
+              <div className="w-full t-input rounded-xl px-2.5 py-2 text-xs font-bold flex items-center justify-between active:scale-[0.98] transition">
+                <span>{durationMin}</span>
+                <ChevronDown className="w-3 h-3 opacity-35" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveField({ kind: 'calories' })}
+              className="block text-left"
+            >
+              <span className="text-[10px] opacity-60 block mb-1">消耗（kcal）</span>
+              <div className="w-full t-input rounded-xl px-2.5 py-2 text-xs font-bold flex items-center justify-between active:scale-[0.98] transition">
+                <span className={caloriesManual !== undefined ? '' : 'opacity-50 font-normal'}>
+                  {caloriesManual !== undefined ? caloriesManual : estimatedKcal}
+                </span>
+                <ChevronDown className="w-3 h-3 opacity-35" />
+              </div>
+            </button>
+
+            {exType === 'cardio' && (
+              <button
+                type="button"
+                onClick={() => setActiveField({ kind: 'distance' })}
+                className="block text-left"
+              >
+                <span className="text-[10px] opacity-60 block mb-1">距离（km）</span>
+                <div className="w-full t-input rounded-xl px-2.5 py-2 text-xs font-bold flex items-center justify-between active:scale-[0.98] transition">
+                  <span className={distanceKm !== undefined ? '' : 'opacity-50 font-normal'}>
+                    {distanceKm !== undefined ? distanceKm : '0'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 opacity-35" />
+                </div>
+              </button>
+            )}
+          </div>
+
+          {exType === 'strength' && (
+            <div className="space-y-2.5 t-card-muted p-3">
+              <div className="flex items-center justify-between text-xs tabular-nums">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold">容量 {totalVolume}kg</span>
+                  {historyStats && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold t-pill-soft px-1.5 py-0.5 rounded">
+                      <Trophy className="w-2.5 h-2.5" /> 最佳 {historyStats.maxWeight}kg
+                    </span>
+                  )}
+                </div>
+                {historyStats && (
+                  <button
+                    type="button"
+                    onClick={() => setSets(historyStats.last.sets!.map((s) => ({ ...s })))}
+                    className="text-[11px] font-bold opacity-75"
+                  >
+                    复用上次
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {sets.map((s, idx) => (
+                  <div key={idx} className="flex items-center gap-2 tabular-nums">
+                    <span className="text-[11px] font-bold opacity-55 w-7">第{idx + 1}组</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveField({ kind: 'setWeight', idx })}
+                      className="w-20 t-input rounded-lg px-2 py-1.5 text-xs font-bold text-center active:scale-95 transition"
+                    >
+                      {s.weightKg}
+                    </button>
+                    <span className="text-[11px] opacity-60">kg ×</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveField({ kind: 'setReps', idx })}
+                      className="w-16 t-input rounded-lg px-2 py-1.5 text-xs font-bold text-center active:scale-95 transition"
+                    >
+                      {s.reps}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSets((prev) => prev.filter((_, i) => i !== idx))}
+                      className="ml-auto p-1 opacity-45 hover:opacity-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const last = sets[sets.length - 1] ?? { weightKg: 30, reps: 10 };
+                  setSets((prev) => [...prev, { ...last }]);
+                }}
+                className="w-full py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1"
+                style={{ border: '1px dashed var(--t-border)' }}
+              >
+                <Plus className="w-3.5 h-3.5" /> 添加一组
+              </button>
+
+              <div className="pt-2 flex items-center justify-between text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+                <span className="flex items-center gap-1 font-bold tabular-nums">
+                  <Timer className="w-3.5 h-3.5" />
+                  {restSeconds > 0 ? `${restSeconds}s` : '间歇计时'}
+                </span>
+                <div className="flex items-center gap-1 tabular-nums">
+                  {[60, 90, 120].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => {
+                        setRestSeconds(sec);
+                        setTimerActive(true);
+                      }}
+                      className="px-2 py-1 rounded-lg t-card font-bold flex items-center gap-0.5"
+                    >
+                      <Play className="w-2.5 h-2.5" />
+                      {sec}s
+                    </button>
+                  ))}
+                  {restSeconds > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTimerActive(false);
+                        setRestSeconds(0);
+                      }}
+                      className="p-1 rounded-lg t-card"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleSave}
+            className="w-full py-2.5 rounded-2xl t-btn-accent font-bold text-sm active:scale-[0.99] transition"
+          >
+            保存记录 · {finalKcal} kcal
+          </button>
+        </div>
+
+        <AppImeKeyboard
+          isOpen={nameImeOpen}
+          value={name}
+          onChange={setName}
+          onClose={() => setNameImeOpen(false)}
+          onSubmit={() => setNameImeOpen(false)}
+          submitLabel="完成"
+        />
+      </div>
+
+      <MetricInputModal
+        config={fieldConfig}
+        onConfirm={handleConfirmField}
+        onClose={() => setActiveField(null)}
+      />
+    </div>
+  );
+};
