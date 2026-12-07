@@ -94,7 +94,7 @@ export default {
     const { pathname } = url;
 
     if (pathname === '/download' || pathname === '/download/') {
-      const target = new URL('/download.html', url.origin);
+      const target = new URL('/download', url.origin);
       const res = await env.ASSETS.fetch(new Request(target.toString(), request));
       const headers = new Headers(res.headers);
       headers.set('Cache-Control', 'public, max-age=60');
