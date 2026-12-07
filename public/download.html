@@ -313,13 +313,14 @@
             href="/download/ios.ipa"
             class="btn btn-secondary"
             download="VitalLite-Health-iOS.ipa"
+            style="display: none"
           >
             下载原生 iOS 安装包 (.ipa)
           </a>
           <ol class="steps">
             <li>在 Safari 点击上方「一键安装 iOS 桌面应用」并点「允许」</li>
             <li>打开 iPhone「设置」→「已下载描述文件」→「安装」，桌面即刻生成独立全屏 App</li>
-            <li>如需原生硬件后台计步，可下载 .ipa 通过 AltStore / SideStore / TrollStore 安装</li>
+            <li>也可直接点下方「打开网页版」，在 Safari 点底部「分享」→「添加到主屏幕」</li>
           </ol>
         </section>
       </div>
@@ -386,6 +387,13 @@
             var meta = document.getElementById('androidMeta');
             if (info.apkReady && info.apkSizeMb && meta) {
               meta.textContent = '原生 APK · ' + info.apkSizeMb + ' MB · 支持 Android 7.0+ 硬件后台计步';
+            }
+            var ipaBtn = document.getElementById('iosIpaBtn');
+            if (info.ipaReady && ipaBtn) {
+              ipaBtn.style.display = 'flex';
+              if (info.ipaSizeMb) {
+                ipaBtn.textContent = '下载原生 iOS 安装包 (.ipa · ' + info.ipaSizeMb + ' MB)';
+              }
             }
           })
           .catch(function () {});
