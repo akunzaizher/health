@@ -427,8 +427,8 @@ export function assessToiletAndDietHealth(params: {
     title: '节律清和 · 肠道状态稳健',
     summary:
       bowelLogs.length > 0
-        ? `今日已舒畅排便 ${bowelLogs.length} 次、排尿 ${urinationCount} 次，频次与性状均合乎当前国家分龄标准。`
-        : `今日已记录排尿 ${urinationCount} 次；${rec.dynamicNote}`,
+        ? `今日已排便 ${bowelLogs.length} 次、排尿 ${urinationCount} 次，频次与性状均正常。`
+        : `今日已排尿 ${urinationCount} 次，频次处于正常范围。`,
     advice: '继续保持规律进餐、均衡蔬果与温和饮水，悉心呵护肠道节律。',
   };
 }

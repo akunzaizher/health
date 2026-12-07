@@ -25,6 +25,10 @@ import {
   type AiExerciseRecommendationResult,
 } from '../services/standardVerifierService';
 import { getActiveVisionModel } from '../services/visionService';
+import {
+  AI_DAILY_SYNC_EVENT,
+  NO_HEALTH_DATA_ERROR,
+} from '../services/aiDailyScheduler';
 
 interface DailyExerciseRecommendationCardProps {
   recommendation: DailyExerciseRecommendation;
@@ -32,6 +36,7 @@ interface DailyExerciseRecommendationCardProps {
   targets: DailyTargets;
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
+  hasUserData?: boolean;
   onOpenDietModal?: () => void;
   onOpenStepsModal?: () => void;
   onOpenExerciseModal?: () => void;
@@ -49,23 +54,23 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   targets,
   dayFoods,
   dayExercises,
+  hasUserData,
   onOpenDietModal,
   onOpenStepsModal,
   onOpenExerciseModal,
-  onOpenSettings,
 }) => {
   const [aiResult, setAiResult] = useState<AiExerciseRecommendationResult | null>(() =>
     getCachedAiExerciseRecommendation(profile, rec)
   );
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [refreshNonce, setRefreshNonce] = useState(0);
 
   const hasAi = hasConfiguredAiModel(profile.visionSettings);
   const activeModel = getActiveVisionModel(profile.visionSettings);
+  const effectiveHasUserData = hasUserData ?? rec.isActive;
 
-  // 自动触发大模型综合推荐（仅在：用户已导入大模型 API + 已从首次有数据之日起激活）
-  const autoTriggerKey = JSON.stringify({
+  // 仅同步本地缓存与每日凌晨 3 点定时任务结果，切换页面/弹窗绝不自动发起大模型网络请求
+  const cacheSyncKey = JSON.stringify({
     active: rec.isActive,
     mid: activeModel?.id ?? '',
     mn: activeModel?.model ?? '',
@@ -91,7 +96,6 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
     rw: rec.recommendedWaterMl,
     na: Math.round(rec.dayIntakeSodiumMg / 200) * 200,
     wt: Math.round(rec.waterMl / 200) * 200,
-    nonce: refreshNonce,
   });
 
   useEffect(() => {
@@ -101,51 +105,45 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
       setAiError(null);
       return;
     }
-
-    const forceRefresh = refreshNonce > 0;
-    if (!forceRefresh) {
+    const syncFromCache = () => {
       const cached = getCachedAiExerciseRecommendation(profile, rec);
-      if (cached) {
-        setAiResult(cached);
-        setAiLoading(false);
-        setAiError(null);
-        return;
-      }
-    }
-
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setAiLoading(true);
-      setAiError(null);
-      try {
-        const res = await getAiExerciseRecommendation({
-          profile,
-          targets,
-          scientificRec: rec,
-          dayFoods,
-          dayExercises,
-          forceRefresh,
-        });
-        if (!cancelled) {
-          setAiResult(res);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setAiError(err instanceof Error ? err.message : '大模型综合推荐暂时不可用');
-        }
-      } finally {
-        if (!cancelled) {
-          setAiLoading(false);
-        }
-      }
-    }, forceRefresh ? 50 : 450);
-
+      setAiResult(cached);
+      if (cached) setAiError(null);
+    };
+    setAiError(null);
+    syncFromCache();
+    window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+      window.removeEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoTriggerKey, hasAi]);
+  }, [cacheSyncKey, hasAi]);
+
+  const runManualAiRec = async () => {
+    if (!hasAi || aiLoading) return;
+    if (!effectiveHasUserData || !rec.isActive) {
+      setAiError(NO_HEALTH_DATA_ERROR);
+      return;
+    }
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await getAiExerciseRecommendation({
+        profile,
+        targets,
+        scientificRec: rec,
+        dayFoods,
+        dayExercises,
+        hasUserData: effectiveHasUserData,
+        forceRefresh: true,
+      });
+      setAiResult(res);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 推荐失败');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   // 未启用状态：尚无任何数据，或查看早于首次有数据日期
   if (!rec.isActive) {
@@ -157,15 +155,11 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
             <span>每日推荐运动量</span>
           </div>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full t-card-muted opacity-70">
-            {rec.inactiveReason === 'before_first_data' ? '早于首日记录' : '待记录数据'}
+            {rec.inactiveReason === 'before_first_data'
+              ? `早于 ${formatDateSlash(rec.firstDataDate)}`
+              : '待记录数据'}
           </span>
         </div>
-
-        <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
-          {rec.inactiveReason === 'before_first_data'
-            ? `首次有数据日期为 ${formatDateSlash(rec.firstDataDate)}，从该日起自动计算每日科学运动量与步数推荐。`
-            : '记录任意饮食、步数或运动数据后，系统将从当日自动计算每日推荐运动量。'}
-        </p>
 
         {rec.inactiveReason === 'no_data_yet' &&
           (onOpenDietModal || onOpenStepsModal || onOpenExerciseModal) && (
@@ -196,6 +190,37 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
               )}
             </div>
           )}
+
+        {hasAi && (
+          <div
+            className="pt-2 space-y-1.5"
+            style={{ borderTop: '1px solid var(--t-border)' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => void runManualAiRec()}
+                className="flex items-center gap-1.5 min-w-0 text-xs font-bold text-left"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
+                <span className="truncate">AI 综合推荐</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void runManualAiRec()}
+                className="p-1 rounded-full t-card-muted active:scale-95 transition"
+                aria-label="手动调用 AI 推荐"
+              >
+                <RefreshCw className="w-3 h-3" />
+              </button>
+            </div>
+            {aiError && (
+              <div className="text-[11px]" style={{ color: 'var(--t-danger)' }}>
+                {aiError}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -303,14 +328,19 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
         </div>
       </div>
 
-      {/* 大模型自动综合推荐区（仅导入 API 后展示，未导入时仅留一行轻入口） */}
-      {hasAi ? (
+      {/* 大模型综合推荐区（仅导入 API 后展示，手动点击或凌晨 3 点定时刷新） */}
+      {hasAi && (
         <div
           className="pt-2.5 space-y-2"
           style={{ borderTop: '1px solid var(--t-border)' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0 text-xs font-bold">
+            <button
+              type="button"
+              disabled={aiLoading}
+              onClick={() => void runManualAiRec()}
+              className="flex items-center gap-1.5 min-w-0 text-xs font-bold text-left disabled:opacity-60"
+            >
               <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
               <span className="truncate">AI 综合推荐</span>
               {aiResult && (
@@ -318,11 +348,11 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
                   标准{aiResult.standardVerdict}
                 </span>
               )}
-            </div>
+            </button>
             <button
               type="button"
               disabled={aiLoading}
-              onClick={() => setRefreshNonce((n) => n + 1)}
+              onClick={() => void runManualAiRec()}
               className="p-1 rounded-full t-card-muted active:scale-95 transition disabled:opacity-40"
               aria-label="刷新 AI 推荐"
             >
@@ -336,18 +366,18 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
               style={{ color: 'var(--t-text-secondary)' }}
             >
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>正在自动综合分析…</span>
+              <span>分析中…</span>
             </div>
           )}
 
           {aiError && !aiLoading && (
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span style={{ color: 'var(--t-danger)' }} className="truncate">
-                AI 推荐失败：{aiError}
+                {aiError}
               </span>
               <button
                 type="button"
-                onClick={() => setRefreshNonce((n) => n + 1)}
+                onClick={() => void runManualAiRec()}
                 className="text-[10px] font-bold px-2 py-0.5 rounded-lg t-card-muted shrink-0"
               >
                 重试
@@ -378,31 +408,11 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
               <div className="font-semibold leading-snug">{aiResult.headline}</div>
               <div className="opacity-75 leading-relaxed">{aiResult.rationale}</div>
               <div className="text-[10px] opacity-50 leading-snug">
-                {aiResult.modelName} · 大模型结论不一定正确，仅供参考
+                {aiResult.modelName}
               </div>
             </div>
           )}
         </div>
-      ) : (
-        onOpenSettings && (
-          <div
-            className="pt-2 flex items-center justify-between gap-2 text-[11px]"
-            style={{ borderTop: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
-          >
-            <span className="inline-flex items-center gap-1 truncate">
-              <Sparkles className="w-3 h-3 shrink-0 opacity-70" />
-              <span>导入大模型 API 自动启用 AI 综合推荐</span>
-            </span>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-[10px] font-bold shrink-0"
-              style={{ color: 'var(--t-accent)' }}
-            >
-              去配置
-            </button>
-          </div>
-        )
       )}
     </div>
   );
@@ -442,8 +452,8 @@ export const DailyExerciseSummaryBar: React.FC<{
             {rec.isActive
               ? `${rec.recommendedSteps.toLocaleString()} 步 · ${rec.recommendedActiveMin} 分 · ${rec.recommendedTotalKcal} kcal · 饮水 ${rec.recommendedWaterMl}ml`
               : rec.inactiveReason === 'before_first_data'
-                ? `早于首次记录日期（${formatDateSlash(rec.firstDataDate)}）`
-                : '记录首笔数据后自动开启'}
+                ? '无当日数据'
+                : '暂无数据'}
           </div>
         </div>
       </div>

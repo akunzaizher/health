@@ -61,13 +61,25 @@ import {
 import { ElasticScrollView } from './components/ElasticScrollView';
 import {
   getRecommendedDailySteps,
-  getSavedPedometerEnabled,
+  requiresMotionGesturePermission,
   startRealtimePedometer,
   type PedometerController,
-  type PedometerTelemetry,
 } from './services/pedometerService';
+import { mergeNativeDailyStepsIntoMetrics } from './services/stepReconciler';
 import { calculateDailyExerciseRecommendation } from './utils/exerciseRecommendation';
-import { hasConfiguredAiModel } from './services/standardVerifierService';
+import {
+  getAiExerciseRecommendation,
+  hasConfiguredAiModel,
+  verifyCountryStandardsWithAI,
+} from './services/standardVerifierService';
+import { getActiveVisionModel } from './services/visionService';
+import {
+  AI_DAILY_SYNC_EVENT,
+  hasAnyAppStateHealthData,
+  markDaily3AmRunDone,
+  msUntilNext3Am,
+  shouldRunDaily3AmAutoCall,
+} from './services/aiDailyScheduler';
 import { ensurePinyinDictLoaded } from './services/imeAssetLoader';
 
 type AppView = 'home' | 'diet' | 'exercise' | 'trends' | 'settings';
@@ -165,15 +177,17 @@ export const App: React.FC = () => {
     setActiveView('settings');
   };
 
-  const stepMergeMode: 'max' | 'replace' = state.profile.stepMergeMode ?? 'max';
-
-  // 实时步行加速度传感器状态（运动学步态引擎 + 离线可用）
-  const [isStepTracking, setIsStepTracking] = useState(false);
+  // 默认始终开启实时计步（无手动开关）
   const [stepTrackingError, setStepTrackingError] = useState<string | null>(null);
-  const [stepTelemetry, setStepTelemetry] = useState<PedometerTelemetry | null>(null);
   const pedometerRef = useRef<PedometerController | null>(null);
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
   const clockRef = useRef(clock);
   clockRef.current = clock;
+
+  const flushStateImmediately = () => {
+    saveAppState(latestStateRef.current);
+  };
 
   useEffect(() => {
     // 浏览器空闲时静默预热新华字典与现代汉语全键词库，唤起全键键盘即刻零延迟就绪
@@ -192,63 +206,20 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(tid);
   }, []);
 
+  // 仅做页面卸载清理：不清除用户持久化开启状态，也不停止原生后台硬件计步服务
   useEffect(() => {
+    const onBeforeUnload = () => {
+      saveAppState(latestStateRef.current);
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
     return () => {
-      pedometerRef.current?.stop();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+      saveAppState(latestStateRef.current);
+      pedometerRef.current?.stop({ persistDisabled: false });
       pedometerRef.current = null;
     };
-  }, []);
-
-  // 监听微信 OAuth / 小程序 WebView 授权回调参数（?wechat_steps=xxx&wechat_auth=1）
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const rawSteps = params.get('wechat_steps');
-    const authFlag = params.get('wechat_auth');
-    if (rawSteps !== null || authFlag === '1') {
-      const parsed = rawSteps !== null ? Number(rawSteps) : NaN;
-      const validSteps =
-        Number.isFinite(parsed) && parsed >= 0 && parsed <= 200000
-          ? Math.round(parsed)
-          : null;
-      const todayKey = clockRef.current.dateStr;
-      const nowStr = clockRef.current.timeStr;
-      setState((prev) => {
-        const mode = prev.profile.stepMergeMode ?? 'max';
-        const ex = prev.bodyMetrics[todayKey] ?? { date: todayKey, waterMl: 0 };
-        const prevSensor =
-          ex.sensorSteps ?? (ex.stepsSource === 'sensor' ? (ex.steps ?? 0) : 0);
-        const nextWechat =
-          validSteps !== null
-            ? validSteps
-            : (ex.wechatSteps ?? (ex.stepsSource === 'wechat' ? (ex.steps ?? 0) : 0));
-        const effectiveSteps =
-          mode === 'replace' ? nextWechat : Math.max(prevSensor, nextWechat);
-        return {
-          ...prev,
-          profile: { ...prev.profile, wechatAuthorized: true },
-          bodyMetrics:
-            validSteps !== null
-              ? {
-                  ...prev.bodyMetrics,
-                  [todayKey]: {
-                    ...ex,
-                    sensorSteps: prevSensor,
-                    wechatSteps: nextWechat,
-                    steps: effectiveSteps,
-                    stepsSource:
-                      mode === 'replace' || nextWechat >= prevSensor ? 'wechat' : 'sensor',
-                    stepsSyncedAt: nowStr,
-                  },
-                }
-              : prev.bodyMetrics,
-        };
-      });
-      params.delete('wechat_steps');
-      params.delete('wechat_auth');
-      const nextSearch = params.toString();
-      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', nextUrl);
-    }
   }, []);
 
   const layoutId = state.profile.layoutId;
@@ -323,6 +294,101 @@ export const App: React.FC = () => {
   );
 
   const targets = useMemo(() => getEffectiveTargets(state.profile), [state.profile]);
+
+  const hasAnyUserData = useMemo(
+    () => hasAnyAppStateHealthData(state),
+    [state.foodLogs, state.exerciseLogs, state.bodyMetrics]
+  );
+
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const hasAnyUserDataRef = useRef(hasAnyUserData);
+  hasAnyUserDataRef.current = hasAnyUserData;
+  const dailyAutoRunningRef = useRef(false);
+
+  // 每日定时自动调用大模型（每日凌晨 03:00 触发一次，切页绝不触发；无任何健康数据时绝不自动调用）
+  useEffect(() => {
+    let timerId: number | null = null;
+    let disposed = false;
+
+    const runDailyScheduledIfDue = async () => {
+      if (disposed || dailyAutoRunningRef.current) return;
+      const curState = latestStateRef.current;
+      const activeModel = getActiveVisionModel(curState.profile.visionSettings);
+      const hasData = hasAnyUserDataRef.current;
+      const decision = shouldRunDaily3AmAutoCall({
+        now: new Date(),
+        countryCode: curState.profile.countryCode,
+        model: activeModel,
+        hasUserData: hasData,
+      });
+      if (!decision.shouldRun || !activeModel) return;
+
+      dailyAutoRunningRef.current = true;
+      markDaily3AmRunDone(decision.dateStr, activeModel, curState.profile.countryCode);
+      try {
+        await verifyCountryStandardsWithAI({
+          countryCode: curState.profile.countryCode,
+          gender: curState.profile.gender,
+          age: curState.profile.age,
+          visionSettings: curState.profile.visionSettings,
+          hasUserData: hasData,
+        }).catch(() => null);
+
+        const todayRec = calculateDailyExerciseRecommendation({
+          profile: curState.profile,
+          targets: targetsRef.current,
+          selectedDate: decision.dateStr,
+          foodLogs: curState.foodLogs,
+          exerciseLogs: curState.exerciseLogs,
+          bodyMetrics: curState.bodyMetrics,
+        });
+        if (todayRec.isActive) {
+          const todayFoods = curState.foodLogs.filter((f) => f.date === decision.dateStr);
+          const todayExercises = curState.exerciseLogs.filter((e) => e.date === decision.dateStr);
+          await getAiExerciseRecommendation({
+            profile: curState.profile,
+            targets: targetsRef.current,
+            scientificRec: todayRec,
+            dayFoods: todayFoods,
+            dayExercises: todayExercises,
+            hasUserData: hasData,
+          }).catch(() => null);
+        }
+      } finally {
+        dailyAutoRunningRef.current = false;
+        if (!disposed) {
+          window.dispatchEvent(new Event(AI_DAILY_SYNC_EVENT));
+        }
+      }
+    };
+
+    const armNext3AmTimer = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      const delay = msUntilNext3Am(new Date(), latestStateRef.current.profile.countryCode);
+      timerId = window.setTimeout(() => {
+        void runDailyScheduledIfDue().finally(() => {
+          if (!disposed) armNext3AmTimer();
+        });
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runDailyScheduledIfDue();
+        armNext3AmTimer();
+      }
+    };
+
+    void runDailyScheduledIfDue();
+    armNext3AmTimer();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [state.profile.countryCode]);
 
   const dailyExerciseRec = useMemo(
     () =>
@@ -457,203 +523,117 @@ export const App: React.FC = () => {
   };
 
   const resolveSensorSteps = (m: DailyBodyMetric): number =>
-    m.sensorSteps ?? (m.stepsSource === 'sensor' ? (m.steps ?? 0) : 0);
+    Math.max(m.sensorSteps ?? 0, m.steps ?? 0);
 
-  const resolveWeChatSteps = (m: DailyBodyMetric): number =>
-    m.wechatSteps ?? (m.stepsSource === 'wechat' ? (m.steps ?? 0) : 0);
-
-  const daySensorSteps = resolveSensorSteps(dayMetric);
-  const dayWeChatSteps = resolveWeChatSteps(dayMetric);
-  const effectiveDaySteps =
-    stepMergeMode === 'replace'
-      ? dayWeChatSteps
-      : Math.max(
-          daySensorSteps,
-          dayWeChatSteps,
-          dayMetric.stepsSource === 'manual' ? (dayMetric.steps ?? 0) : 0
-        );
-
-  const handleUpdateWeChatSteps = (nextWeChatSteps: number, authorized = true) => {
-    const cleanSteps = Math.max(0, Math.min(200000, Math.round(nextWeChatSteps)));
-    setState((prev) => {
-      const mode = prev.profile.stepMergeMode ?? 'max';
-      const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
-      const sensor = resolveSensorSteps(ex);
-      const effective = mode === 'replace' ? cleanSteps : Math.max(sensor, cleanSteps);
-      return {
-        ...prev,
-        profile: authorized
-          ? { ...prev.profile, wechatAuthorized: true }
-          : prev.profile,
-        bodyMetrics: {
-          ...prev.bodyMetrics,
-          [selectedDate]: {
-            ...ex,
-            sensorSteps: sensor,
-            wechatSteps: cleanSteps,
-            steps: effective,
-            stepsSource: mode === 'replace' || cleanSteps >= sensor ? 'wechat' : 'sensor',
-            stepsSyncedAt: getCountryClockInfo(prev.profile.countryCode, new Date()).timeStr,
-          },
-        },
-      };
-    });
-  };
-
-  const handleChangeStepMergeMode = (nextMode: 'max' | 'replace') => {
-    if (nextMode === 'replace') {
-      // 切换为「覆盖」模式时，立即停用实时计步并清除状态
-      pedometerRef.current?.stop();
-      pedometerRef.current = null;
-      setIsStepTracking(false);
-      setStepTrackingError(null);
-    }
-    setState((prev) => {
-      const nextMetrics: Record<string, DailyBodyMetric> = {};
-      for (const [dateKey, m] of Object.entries(prev.bodyMetrics)) {
-        const sensor = resolveSensorSteps(m);
-        const wechat = resolveWeChatSteps(m);
-        const effective = nextMode === 'replace' ? wechat : Math.max(sensor, wechat);
-        nextMetrics[dateKey] = {
-          ...m,
-          sensorSteps: sensor,
-          wechatSteps: wechat,
-          steps: effective,
-          stepsSource:
-            nextMode === 'replace'
-              ? wechat > 0
-                ? 'wechat'
-                : undefined
-              : wechat > sensor
-                ? 'wechat'
-                : sensor > 0
-                  ? 'sensor'
-                  : m.stepsSource,
-        };
-      }
-      return {
-        ...prev,
-        profile: { ...prev.profile, stepMergeMode: nextMode },
-        bodyMetrics: nextMetrics,
-      };
-    });
-  };
-
-  const handleUpdateWeChatAuthConfig = (url: string, authorized?: boolean) => {
-    setState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        wechatAuthUrl: url,
-        wechatAuthorized:
-          authorized !== undefined ? authorized : prev.profile.wechatAuthorized,
-      },
-    }));
-  };
+  const effectiveDaySteps = resolveSensorSteps(dayMetric);
 
   const applySensorStepDelta = (deltaSteps: number) => {
     if (deltaSteps <= 0) return;
     setState((prev) => {
-      if ((prev.profile.stepMergeMode ?? 'max') === 'replace') return prev;
       const live = getCountryClockInfo(prev.profile.countryCode, new Date());
       const todayKey = live.dateStr;
       const nowStr = live.timeStr;
       const ex = prev.bodyMetrics[todayKey] ?? { date: todayKey, waterMl: 0 };
-      const nextSensor = resolveSensorSteps(ex) + deltaSteps;
-      const wechat = resolveWeChatSteps(ex);
-      const effective = Math.max(nextSensor, wechat);
-      return {
+      const nextSteps = Math.min(200000, resolveSensorSteps(ex) + deltaSteps);
+      const nextState: AppState = {
         ...prev,
         bodyMetrics: {
           ...prev.bodyMetrics,
           [todayKey]: {
             ...ex,
-            sensorSteps: nextSensor,
-            wechatSteps: wechat,
-            steps: effective,
-            stepsSource: nextSensor >= wechat ? 'sensor' : 'wechat',
+            sensorSteps: nextSteps,
+            steps: nextSteps,
+            stepsSource: 'sensor',
             stepsSyncedAt: nowStr,
           },
         },
       };
+      latestStateRef.current = nextState;
+      saveAppState(nextState);
+      return nextState;
     });
   };
 
-  // 若用户此前已开启实时计步，重新打开应用（含断网离线 PWA 启动）时自动静默恢复监听
-  useEffect(() => {
-    if (stepMergeMode !== 'max' || !getSavedPedometerEnabled() || pedometerRef.current) return;
-    const DME =
-      typeof DeviceMotionEvent !== 'undefined'
-        ? (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
-        : null;
-    if (DME && typeof DME.requestPermission === 'function') return; // iOS 需点击手势授权
-    let cancelled = false;
-    void startRealtimePedometer(
-      (delta, tel) => {
-        if (cancelled) return;
-        setStepTelemetry(tel);
-        applySensorStepDelta(delta);
-      },
-      () => {
-        if (!cancelled) setIsStepTracking(false);
-      },
-      (tel) => {
-        if (!cancelled) setStepTelemetry(tel);
-      }
-    ).then((ctrl) => {
-      if (cancelled) {
-        ctrl?.stop();
-        return;
-      }
-      if (ctrl) {
-        pedometerRef.current = ctrl;
-        setIsStepTracking(true);
-      }
+  const applyNativeDailySteps = (dailySteps: Record<string, number>) => {
+    if (!dailySteps || Object.keys(dailySteps).length === 0) return;
+    setState((prev) => {
+      const live = getCountryClockInfo(prev.profile.countryCode, new Date());
+      const nextMetrics = mergeNativeDailyStepsIntoMetrics(
+        prev.bodyMetrics,
+        dailySteps,
+        live.timeStr
+      );
+      if (nextMetrics === prev.bodyMetrics) return prev;
+      const nextState: AppState = {
+        ...prev,
+        bodyMetrics: nextMetrics,
+      };
+      latestStateRef.current = nextState;
+      saveAppState(nextState);
+      return nextState;
     });
+  };
+
+  const startPedometerSession = async (isCancelled?: () => boolean): Promise<boolean> => {
+    if (pedometerRef.current) return true;
+    setStepTrackingError(null);
+    const ctrl = await startRealtimePedometer(
+      (deltaSteps) => {
+        if (isCancelled?.()) return;
+        applySensorStepDelta(deltaSteps);
+      },
+      (errMsg) => {
+        if (isCancelled?.()) return;
+        setStepTrackingError(errMsg);
+        pedometerRef.current?.stop({ persistDisabled: false });
+        pedometerRef.current = null;
+      },
+      undefined,
+      {
+        onDailyStepsSync: (daily) => {
+          if (!isCancelled?.()) applyNativeDailySteps(daily);
+        },
+        onBeforeHide: flushStateImmediately,
+      }
+    );
+    if (isCancelled?.()) {
+      ctrl?.stop({ persistDisabled: false });
+      return false;
+    }
+    if (ctrl) {
+      pedometerRef.current = ctrl;
+      return true;
+    }
+    return false;
+  };
+
+  // 默认始终开启实时计步（含断网离线 PWA 与原生外壳）
+  useEffect(() => {
+    if (pedometerRef.current) return;
+    let cancelled = false;
+
+    if (requiresMotionGesturePermission()) {
+      const activateOnFirstGesture = () => {
+        window.removeEventListener('touchend', activateOnFirstGesture, true);
+        window.removeEventListener('click', activateOnFirstGesture, true);
+        if (cancelled || pedometerRef.current) return;
+        void startPedometerSession(() => cancelled);
+      };
+      window.addEventListener('touchend', activateOnFirstGesture, { capture: true, once: true });
+      window.addEventListener('click', activateOnFirstGesture, { capture: true, once: true });
+      return () => {
+        cancelled = true;
+        window.removeEventListener('touchend', activateOnFirstGesture, true);
+        window.removeEventListener('click', activateOnFirstGesture, true);
+      };
+    }
+
+    void startPedometerSession(() => cancelled);
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleToggleStepTracking = async () => {
-    // 覆盖模式下实时计步功能失效
-    if (stepMergeMode === 'replace') {
-      pedometerRef.current?.stop();
-      pedometerRef.current = null;
-      setIsStepTracking(false);
-      setStepTelemetry(null);
-      setStepTrackingError(null);
-      return;
-    }
-    if (isStepTracking) {
-      pedometerRef.current?.stop();
-      pedometerRef.current = null;
-      setIsStepTracking(false);
-      setStepTelemetry(null);
-      setStepTrackingError(null);
-      return;
-    }
-    setStepTrackingError(null);
-    const ctrl = await startRealtimePedometer(
-      (deltaSteps, tel) => {
-        setStepTelemetry(tel);
-        applySensorStepDelta(deltaSteps);
-      },
-      (errMsg) => {
-        setStepTrackingError(errMsg);
-        setIsStepTracking(false);
-        setStepTelemetry(null);
-      },
-      (tel) => {
-        setStepTelemetry(tel);
-      }
-    );
-    if (ctrl) {
-      pedometerRef.current = ctrl;
-      setIsStepTracking(true);
-    }
-  };
 
   const handleUpdateFood = (updated: FoodLogEntry) => {
     setState((prev) => ({
@@ -672,7 +652,6 @@ export const App: React.FC = () => {
     lateNightAdvice,
     customCupMl: state.profile.customWaterCupMl,
     recommendedSteps,
-    isStepTracking: isStepTracking && stepMergeMode === 'max',
     dayFoods,
     dayExercises,
     dayMetric: { ...dayMetric, steps: effectiveDaySteps },
@@ -763,12 +742,11 @@ export const App: React.FC = () => {
           dayExercises={dayExercises}
           allExercises={state.exerciseLogs}
           dailyExerciseRec={dailyExerciseRec}
+          hasUserData={hasAnyUserData}
           steps={effectiveDaySteps}
-          stepsSource={dayMetric.stepsSource}
           recommendedSteps={recommendedSteps}
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
-          isStepTracking={isStepTracking && stepMergeMode === 'max'}
           onOpenDietModal={() => openDietModal('search')}
           onOpenStepsModal={() => setStepsModalOpen(true)}
           onOpenExerciseModal={() => setExerciseModalOpen(true)}
@@ -951,28 +929,14 @@ export const App: React.FC = () => {
         <StepsModal
           isOpen={stepsModalOpen}
           steps={effectiveDaySteps}
-          sensorSteps={daySensorSteps}
-          wechatSteps={dayWeChatSteps}
-          stepsSource={dayMetric.stepsSource}
           stepsSyncedAt={dayMetric.stepsSyncedAt}
-          stepMergeMode={stepMergeMode}
-          wechatAuthorized={Boolean(state.profile.wechatAuthorized)}
-          wechatAuthUrl={state.profile.wechatAuthUrl ?? ''}
           targetSteps={state.profile.healthGoals?.targetSteps}
           dynamicRec={dailyExerciseRec}
           countryCode={state.profile.countryCode}
           age={state.profile.age ?? 25}
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
-          isTracking={isStepTracking && stepMergeMode === 'max'}
           trackingError={stepTrackingError}
-          telemetry={stepTelemetry}
-          visionSettings={state.profile.visionSettings}
-          onToggleTracking={() => void handleToggleStepTracking()}
-          onChangeMergeMode={handleChangeStepMergeMode}
-          onUpdateWeChatSteps={handleUpdateWeChatSteps}
-          onUpdateWeChatAuthConfig={handleUpdateWeChatAuthConfig}
-          onOpenSettings={openSettingsForAi}
           onClose={() => setStepsModalOpen(false)}
         />
       )}
@@ -984,6 +948,7 @@ export const App: React.FC = () => {
           targets={targets}
           dayFoods={dayFoods}
           dayExercises={dayExercises}
+          hasUserData={hasAnyUserData}
           onOpenDietModal={() => {
             setExerciseRecModalOpen(false);
             openDietModal('search');
@@ -1016,6 +981,7 @@ export const App: React.FC = () => {
           dayFoods={dayFoods}
           prevDayFoods={yesterdayFoods}
           visionSettings={state.profile.visionSettings}
+          hasUserData={hasAnyUserData}
           onSaveMetric={handleSaveBodyMetric}
           onClose={() => setToiletModalOpen(false)}
         />

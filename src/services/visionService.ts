@@ -20,6 +20,20 @@ import {
   inferGiFromNutrition,
 } from '../data/foodDatabase';
 import { kcalToKj, kjToKcal, round1 } from '../utils/nutrition';
+import {
+  applyCompatFallbackFromError,
+  buildSkillProviderRequest,
+  isDeepSeekModel,
+  readAiPersistentCache,
+  recordProviderUsage,
+  resolveAiThinkingLevel,
+  sanitizeApiKey,
+  stepDownThinkingLevel,
+  writeAiPersistentCache,
+  type AiSkillTaskType,
+  type AiThinkingContext,
+  type AiThinkingLevel,
+} from './aiSkillEngine';
 
 export function getActiveVisionModel(settings: VisionApiSettings): VisionModelItem | null {
   if (!settings.activeModelId) return null;
@@ -27,13 +41,13 @@ export function getActiveVisionModel(settings: VisionApiSettings): VisionModelIt
 }
 
 const VISION_POSITIVE_RE =
-  /gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-4-vision|gpt-5|\bo1\b|\bo3\b|\bo4-mini|gemini|claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-4|4v\b|glm-4\.5v|glm-4\.6v|qwen-?vl|qwen2\.?5?-?vl|qwen3-?vl|qvq|omni|vision|multimodal|pixtral|llava|internvl|minicpm-v|step-1v|doubao-1\.5-vision|doubao-vision|hunyuan-vision|grok-2-vision|grok-3|grok-4|kimi-k2\.5|kimi-vl|deepseek-vl|janus/i;
+  /gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-4-vision|gpt-5|\bo1\b|\bo3\b|\bo4-mini|gemini|claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-4|4v\b|glm-4\.5v|glm-4\.6v|qwen-?vl|qwen2\.?5?-?vl|qwen3-?vl|qvq|omni|vision|multimodal|pixtral|llava|internvl|minicpm-v|step-1v|doubao-1\.5-vision|doubao-vision|hunyuan-vision|grok-2-vision|grok-3|grok-4|kimi-k2\.5|kimi-vl|deepseek(?:[\s_-]?v4(?:\.\d+)?)?[\s_-]?flash|deepseek[\s_-]?v4(?:\.\d+)?|deepseek[\s_-]?vl\d*|deepseek[\s_-]?omni|janus/i;
 
 const TEXT_ONLY_MODEL_RE =
-  /deepseek-chat|deepseek-reasoner|deepseek-r1|deepseek-v2|deepseek-v3|deepseek-v4|deepseek-coder|qwen-turbo|qwen-plus|qwen-max|qwen-long|qwen2\.5|qwen3(?!-vl)|glm-4-air|glm-4-flash|glm-4-plus|glm-4-long|glm-3|gpt-3\.5|o1-mini|o3-mini|moonshot-v1|doubao-lite|doubao-pro|hunyuan-lite|hunyuan-turbo|yi-large|yi-medium|baichuan|abab|llama-3\.1|llama-3\.3|mistral-7b|mixtral/i;
+  /deepseek-chat|deepseek-reasoner|deepseek-r1|deepseek-v2|deepseek-v3|deepseek-coder|qwen-turbo|qwen-plus|qwen-max|qwen-long|qwen2\.5|qwen3(?!-vl)|glm-4-air|glm-4-flash|glm-4-plus|glm-4-long|glm-3|gpt-3\.5|o1-mini|o3-mini|moonshot-v1|doubao-lite|doubao-pro|hunyuan-lite|hunyuan-turbo|yi-large|yi-medium|baichuan|abab|llama-3\.1|llama-3\.3|mistral-7b|mixtral/i;
 
 const VISION_UNSUPPORTED_ERR_RE =
-  /image_url|image input|does not support image|not support image|images are not supported|multimodal|vision.*not support|unknown variant|invalid.*content.*type|unsupported.*image|cannot.*process.*image/i;
+  /does not support (?:image|vision|multimodal|media)|not support (?:image|vision|multimodal|media)|images? (?:are|is) not supported|image(?:_| )?input (?:is )?not supported|multimodal(?:ity)? (?:is )?not supported|vision(?: input)? (?:is )?not supported|not a (?:vision|multimodal) model|only supports? text|text[- ]only|unknown variant [`'"]?image_url|image_url is only supported|unsupported.*(?:image_url|image|media|content[_ ]?type)|invalid.*content[_ ]?type.*image|cannot.*(?:accept|read|process).*image|content.*(?:must be a string|expected a string|invalid type: sequence)|不支持(?:图片|图像|视觉|多模态)/i;
 
 /**
  * 基于接口协议与模型 ID 判断模型是否具备多模态（视觉识图）能力
@@ -62,12 +76,6 @@ export function detectModelVisionSupport(
       reason: `模型「${model.model || model.name}」为纯文本推理模型，暂不具备多模态视觉识图能力`,
     };
   }
-  if (/deepseek/i.test(`${idStr} ${model.endpoint || ''}`)) {
-    return {
-      supportsVision: false,
-      reason: `DeepSeek 常规对话接口暂不支持图片识别，仅支持纯文本 AI 功能`,
-    };
-  }
   return { supportsVision: true };
 }
 
@@ -76,69 +84,157 @@ export function detectModelVisionSupport(
  */
 export function isModelVisionCapable(model: VisionModelItem | null): boolean {
   if (!model || !model.apiKey.trim()) return false;
-  if (model.supportsVision === false) return false;
+  if (typeof model.supportsVision === 'boolean') return model.supportsVision;
   return detectModelVisionSupport(model).supportsVision;
 }
 
-const TINY_PROBE_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+// 合法 32×32 8-bit RGB 白色 PNG（仅 95 字节），可满足各类视觉模型最小尺寸要求
+const PROBE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR42u3NMQ0AAAwDoPo33arYsQQMkB6LQCAQCAQCgUAg+BIMi1X0ptsIcT0AAAAASUVORK5CYII=';
+const PROBE_PNG_DATA_URL = `data:image/png;base64,${PROBE_PNG_BASE64}`;
 
 /**
- * 保存并启用模型时执行轻量多模态能力校验：
- * 1. 先按模型 ID 精确识别已知纯文本模型；
- * 2. 若未能确定且提供了 API Key，则发起一次极轻量的 1×1 PNG 图片探针请求（超时 5 秒）；
- * 3. 若接口返回不支持图片/多模态，则标记 supportsVision = false（绝不拒绝保存启用）。
+ * 配置模型后执行轻度多模态能力实测：
+ * 1. 向配置的接口发送一次极轻量的 32×32 PNG + 1 token 请求（支持 OpenAI 兼容 / Gemini / Anthropic）；
+ * 2. 若返回 2xx，直接确认为支持多模态（verified: true）；
+ * 3. 若接口明确返回不支持图片/多模态错误，直接确认为仅文本模型（verified: true）；
+ * 4. 若遇鉴权、限流、跨域或超时等非能力问题，回退静态名称推断（verified: false），绝不阻塞保存。
  */
 export async function probeModelVisionSupport(
   model: VisionModelItem
-): Promise<{ supportsVision: boolean; reason?: string }> {
+): Promise<{ supportsVision: boolean; verified: boolean; reason?: string }> {
   const staticCheck = detectModelVisionSupport(model);
-  if (!staticCheck.supportsVision) {
-    return staticCheck;
-  }
+  const apiKey = model.apiKey.trim();
 
-  if (!model.apiKey.trim() || !model.endpoint.trim()) {
-    return { supportsVision: true };
+  if (!apiKey) {
+    return { ...staticCheck, verified: false };
   }
 
   try {
-    if (model.provider === 'openai_compatible') {
-      const res = await fetch(model.endpoint.trim(), {
+    let res: Response;
+
+    if (model.provider === 'gemini') {
+      const endpoint =
+        model.endpoint.trim() ||
+        `https://generativelanguage.googleapis.com/v1beta/models/${model.model.trim() || 'gemini-2.0-flash'}:generateContent`;
+      const url = endpoint.includes('key=')
+        ? endpoint
+        : `${endpoint}${endpoint.includes('?') ? '&' : '?'}key=${encodeURIComponent(apiKey)}`;
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: '1' },
+                { inline_data: { mime_type: 'image/png', data: PROBE_PNG_BASE64 } },
+              ],
+            },
+          ],
+          generationConfig: { maxOutputTokens: 1 },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } else if (model.provider === 'anthropic') {
+      const endpoint = model.endpoint.trim() || 'https://api.anthropic.com/v1/messages';
+      res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${model.apiKey.trim()}`,
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
         },
         body: JSON.stringify({
-          model: model.model.trim() || 'gpt-4o-mini',
+          model: model.model.trim() || 'claude-3-5-sonnet-latest',
           max_tokens: 1,
           messages: [
             {
               role: 'user',
               content: [
-                { type: 'text', text: 'ok' },
-                { type: 'image_url', image_url: { url: TINY_PROBE_PNG_DATA_URL } },
+                {
+                  type: 'image',
+                  source: { type: 'base64', media_type: 'image/png', data: PROBE_PNG_BASE64 },
+                },
+                { type: 'text', text: '1' },
               ],
             },
           ],
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(8000),
       });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        if (VISION_UNSUPPORTED_ERR_RE.test(errText)) {
+    } else {
+      const endpoint = model.endpoint.trim() || 'https://api.openai.com/v1/chat/completions';
+      const probeBody: Record<string, unknown> = {
+        model: model.model.trim() || 'gpt-4o-mini',
+        max_tokens: 1,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: '1' },
+              { type: 'image_url', image_url: { url: PROBE_PNG_DATA_URL } },
+            ],
+          },
+        ],
+      };
+      if (isDeepSeekModel(model)) {
+        // 轻度多模态探针禁用思考模式，将输出严格控制在 1 token
+        probeBody.thinking = { type: 'disabled' };
+      }
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(probeBody),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok && probeBody.thinking) {
+        const firstErr = await res.text().catch(() => '');
+        if (VISION_UNSUPPORTED_ERR_RE.test(firstErr)) {
           return {
             supportsVision: false,
+            verified: true,
             reason: '接口检测显示该模型暂不支持图片输入（非多模态模型）',
           };
         }
+        if (/\bthinking\b/i.test(firstErr)) {
+          delete probeBody.thinking;
+          res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify(probeBody),
+            signal: AbortSignal.timeout(8000),
+          });
+        } else {
+          return { ...staticCheck, verified: false };
+        }
       }
+    }
+
+    if (res.ok) {
+      return { supportsVision: true, verified: true };
+    }
+
+    const errText = await res.text().catch(() => '');
+    if (VISION_UNSUPPORTED_ERR_RE.test(errText)) {
+      return {
+        supportsVision: false,
+        verified: true,
+        reason: '接口检测显示该模型暂不支持图片输入（非多模态模型）',
+      };
     }
   } catch {
     // 忽略网络跨域或超时，回退静态判定结果，绝不阻塞保存
   }
 
-  return { supportsVision: true };
+  return { ...staticCheck, verified: false };
 }
 
 export function searchLocalNutritionTable(query: string, customFoods: FoodItem[]): FoodItem | null {
@@ -285,6 +381,16 @@ function mapLibraryCategoryToLegacy(libCat: FoodLibraryCategory): FoodCategory {
   }
 }
 
+const FOOD_SEARCH_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function normalizeGiCode(raw?: string): GlycemicLevel | null {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === 'l' || v === 'low') return 'low';
+  if (v === 'm' || v === 'medium' || v === 'med') return 'medium';
+  if (v === 'h' || v === 'high') return 'high';
+  return null;
+}
+
 /**
  * 由用户主动选择调用已导入的大模型 API，查询搜索词的标准营养成分并自动归类至 10 大食品库分类：
  * 主食 / 海鲜 / 蔬菜 / 肉禽 / 汤羹 / 乳品 / 豆蛋 / 水果 / 零食 / 饮料
@@ -302,66 +408,65 @@ export async function searchFoodNutritionWithAI(
     throw new Error('NO_API_KEY');
   }
 
-  const scopeHint =
-    scope === 'snack'
-      ? '零食或饮品'
-      : scope === 'all'
-        ? '食材、餐食、零食或饮品'
-        : '日常食材或餐食';
-
-  const prompt = `请你作为权威临床营养学专家，依据《中国食物成分表》、USDA FoodData Central 或日本食品标准成分表，查询“${q}”（${scopeHint}）最常见的 1-3 种形态的每 100g 标准营养数据，并必须将其精准自动归类到以下 10 个食品库分类之一：
-["主食", "海鲜", "蔬菜", "肉禽", "汤羹", "乳品", "豆蛋", "水果", "零食", "饮料"]
-
-严禁编造极端离谱数据，严格输出纯 JSON 数组（不要输出多余解释）：
-[
-  {
-    "name": "中文标准名称（如 鲱鱼（生） 或 烟熏鲱鱼）",
-    "brand": "品牌名（无则省略或空字符串）",
-    "libraryCategory": "必须严格为上述10个分类之一",
-    "giLevel": "low" | "medium" | "high",
-    "kcal": 数值(每100g千卡),
-    "protein": 数值(每100g蛋白质克),
-    "carbs": 数值(每100g碳水克),
-    "fat": 数值(每100g脂肪克),
-    "sodiumMg": 数值(每100g钠毫克),
-    "defaultServingG": 整数(常见单份克重),
-    "intlHealthyServingG": 整数(国际健康建议单次克重),
-    "servingHint": "简短份量参考（如 1条约150g，10字内）"
+  const cacheKey = `${model.id}|${model.model}|${scope}|${q.toLowerCase()}`;
+  const cached = readAiPersistentCache<FoodItem[]>('food_search', cacheKey);
+  if (cached && cached.length > 0) {
+    return cached;
   }
-]`;
 
-  const text = await callMultimodalModel(prompt, model);
-  const rawArr = extractJson<
-    Array<{
-      name?: string;
-      brand?: string;
-      libraryCategory?: string;
-      giLevel?: string;
-      kcal?: number;
-      protein?: number;
-      carbs?: number;
-      fat?: number;
-      sodiumMg?: number;
-      defaultServingG?: number;
-      intlHealthyServingG?: number;
-      servingHint?: string;
-    }>
-  >(text);
+  const prompt = `T:FS\nq=${q}\ns=${scope}`;
+  const text = await callMultimodalModel(prompt, model, undefined, {
+    task: 'FOOD_SEARCH',
+    thinkingContext: { query: q },
+  });
+  type RawFoodSearchItem = {
+    n?: string;
+    name?: string;
+    b?: string;
+    brand?: string;
+    cat?: string;
+    libraryCategory?: string;
+    gi?: string;
+    giLevel?: string;
+    k?: number;
+    kcal?: number;
+    p?: number;
+    protein?: number;
+    c?: number;
+    carbs?: number;
+    f?: number;
+    fat?: number;
+    na?: number;
+    sodiumMg?: number;
+    g?: number;
+    defaultServingG?: number;
+    hg?: number;
+    intlHealthyServingG?: number;
+    h?: string;
+    servingHint?: string;
+  };
+  const extracted = extractJson<{ r?: RawFoodSearchItem[] } | RawFoodSearchItem[]>(text);
+  const rawArr = Array.isArray(extracted)
+    ? extracted
+    : Array.isArray(extracted?.r)
+      ? extracted.r
+      : [];
 
   if (!Array.isArray(rawArr)) return [];
 
   const results: FoodItem[] = [];
   for (const a of rawArr.slice(0, 3)) {
-    const name = a?.name?.trim();
+    const name = (a?.n ?? a?.name)?.trim();
     if (!name) continue;
 
-    const kcal = Math.max(0, Math.min(950, round1(Number(a.kcal) || 0)));
-    const protein = Math.max(0, Math.min(100, round1(Number(a.protein) || 0)));
-    const carbs = Math.max(0, Math.min(100, round1(Number(a.carbs) || 0)));
-    const fat = Math.max(0, Math.min(100, round1(Number(a.fat) || 0)));
+    const kcal = Math.max(0, Math.min(950, round1(Number(a.k ?? a.kcal) || 0)));
+    const protein = Math.max(0, Math.min(100, round1(Number(a.p ?? a.protein) || 0)));
+    const carbs = Math.max(0, Math.min(100, round1(Number(a.c ?? a.carbs) || 0)));
+    const fat = Math.max(0, Math.min(100, round1(Number(a.f ?? a.fat) || 0)));
+    const rawNa = a.na ?? a.sodiumMg;
     const sodiumMg =
-      typeof a.sodiumMg === 'number' && Number.isFinite(a.sodiumMg) && a.sodiumMg >= 0
-        ? Math.min(15000, Math.round(a.sodiumMg))
+      typeof rawNa === 'number' && Number.isFinite(rawNa) && rawNa >= 0
+        ? Math.min(15000, Math.round(rawNa))
         : undefined;
 
     const per100g: NutritionPer100g = {
@@ -373,32 +478,37 @@ export async function searchFoodNutritionWithAI(
       sodiumMg,
     };
 
-    const validLibCat = FOOD_LIBRARY_CATEGORIES.find((c) => c === a.libraryCategory?.trim());
+    const rawCat = (a.cat ?? a.libraryCategory)?.trim();
+    const validLibCat = FOOD_LIBRARY_CATEGORIES.find((c) => c === rawCat);
+    const rawBrand = (a.b ?? a.brand)?.trim() || undefined;
+    const rawServing = Number(a.g ?? a.defaultServingG) || 100;
+    const rawHealthy = a.hg ?? a.intlHealthyServingG;
+    const rawHint = (a.h ?? a.servingHint)?.trim() || undefined;
+
     const draftItem: FoodItem = {
       id: `ai-query-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name,
-      brand: a.brand?.trim() || undefined,
+      brand: rawBrand,
       origin: 'AI查询',
       category: '国际餐食',
       mealScopes: ['breakfast', 'lunch', 'dinner', 'late_night'],
       per100g,
-      defaultServingG: Math.max(10, Math.min(1000, Math.round(Number(a.defaultServingG) || 100))),
-      intlHealthyServingG: a.intlHealthyServingG
-        ? Math.max(10, Math.min(1000, Math.round(Number(a.intlHealthyServingG))))
-        : undefined,
-      servingHint: a.servingHint?.trim() || undefined,
+      defaultServingG: Math.max(10, Math.min(1000, Math.round(rawServing))),
+      intlHealthyServingG:
+        typeof rawHealthy === 'number' && Number.isFinite(rawHealthy) && rawHealthy > 0
+          ? Math.max(10, Math.min(1000, Math.round(rawHealthy)))
+          : undefined,
+      servingHint: rawHint,
     };
 
     const resolvedLibCat: FoodLibraryCategory = validLibCat ?? getFoodLibraryCategory(draftItem);
     const isSnackItem =
       resolvedLibCat === '零食' ||
       (resolvedLibCat === '饮料' &&
-        (scope === 'snack' || SNACK_BLOCK_KEYWORDS.test(`${name} ${a.brand ?? ''}`)));
+        (scope === 'snack' || SNACK_BLOCK_KEYWORDS.test(`${name} ${rawBrand ?? ''}`)));
 
     const resolvedGi: GlycemicLevel =
-      a.giLevel === 'low' || a.giLevel === 'medium' || a.giLevel === 'high'
-        ? a.giLevel
-        : inferGiFromNutrition(per100g, isSnackItem, name);
+      normalizeGiCode(a.gi ?? a.giLevel) ?? inferGiFromNutrition(per100g, isSnackItem, name);
 
     results.push({
       ...draftItem,
@@ -407,8 +517,12 @@ export async function searchFoodNutritionWithAI(
       isSnack: isSnackItem,
       mealScopes: isSnackItem ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
       giLevel: resolvedGi,
-      aliases: [name, q, a.brand?.trim() || ''].filter(Boolean),
+      aliases: [name, q, rawBrand || ''].filter(Boolean),
     });
+  }
+
+  if (results.length > 0) {
+    writeAiPersistentCache('food_search', cacheKey, results, FOOD_SEARCH_CACHE_TTL_MS);
   }
 
   return results;
@@ -440,116 +554,166 @@ export function compressImageToDataUrl(file: File, maxDim = 1024): Promise<strin
   });
 }
 
+export interface MultimodalCallOptions {
+  task?: AiSkillTaskType;
+  thinkingLevel?: AiThinkingLevel;
+  thinkingContext?: Omit<AiThinkingContext, 'task'>;
+}
+
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'TypeError' ||
+    /failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(
+      err.message
+    )
+  );
+}
+
+function isViteDevMode(): boolean {
+  try {
+    const meta = import.meta as ImportMeta & { env?: { DEV?: boolean } };
+    return Boolean(meta.env?.DEV) && typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithDevProxyFallback(
+  url: string,
+  headers: Record<string, string>,
+  serializedBody: string
+): Promise<Response> {
+  const makeSignal = () =>
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(45000)
+      : undefined;
+
+  try {
+    const signal = makeSignal();
+    return await fetch(url, {
+      method: 'POST',
+      headers,
+      body: serializedBody,
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (isNetworkFetchError(err) && isViteDevMode() && /^https:\/\//i.test(url)) {
+      try {
+        const proxySignal = makeSignal();
+        return await fetch('/api/ai-proxy', {
+          method: 'POST',
+          headers: {
+            ...headers,
+            'x-target-url': url,
+          },
+          body: serializedBody,
+          ...(proxySignal ? { signal: proxySignal } : {}),
+        });
+      } catch {
+        throw new Error('网络连接失败，请检查接口地址或代理网络');
+      }
+    }
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      throw new Error('模型响应超时，请稍后重试');
+    }
+    if (isNetworkFetchError(err)) {
+      throw new Error('网络连接失败，请检查接口地址或代理网络');
+    }
+    throw err;
+  }
+}
+
 export async function callMultimodalModel(
   prompt: string,
   model: VisionModelItem,
-  dataUrl?: string
+  dataUrl?: string,
+  options?: MultimodalCallOptions
 ): Promise<string> {
-  if (!model.apiKey.trim()) throw new Error('NO_API_KEY');
+  const cleanKey = sanitizeApiKey(model.apiKey);
+  if (!cleanKey) throw new Error('NO_API_KEY');
+  if (/[^\x21-\x7E]/.test(cleanKey)) {
+    throw new Error('API Key 包含无效字符，请重新粘贴');
+  }
 
-  if (model.provider === 'gemini') {
-    const endpoint =
-      model.endpoint.trim() ||
-      `https://generativelanguage.googleapis.com/v1beta/models/${model.model || 'gemini-2.0-flash'}:generateContent`;
-    const url = endpoint.includes('key=')
-      ? endpoint
-      : `${endpoint}${endpoint.includes('?') ? '&' : '?'}key=${encodeURIComponent(model.apiKey.trim())}`;
+  const task: AiSkillTaskType = options?.task ?? 'FOOD_SEARCH';
+  let thinkingLevel: AiThinkingLevel =
+    options?.thinkingLevel ?? resolveAiThinkingLevel({ task, ...options?.thinkingContext });
 
-    const parts: Array<Record<string, unknown>> = [{ text: prompt }];
-    if (dataUrl) {
-      const base64Data = dataUrl.split(',')[1] ?? '';
-      const mimeType = dataUrl.match(/^data:(.*?);base64,/)?.[1] ?? 'image/jpeg';
-      parts.push({ inline_data: { mime_type: mimeType, data: base64Data } });
-    }
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts }] }),
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const req = buildSkillProviderRequest({
+      model,
+      userPrompt: prompt,
+      dataUrl,
+      task,
+      thinkingLevel,
     });
+
+    const res = await fetchWithDevProxyFallback(req.url, req.headers, JSON.stringify(req.body));
+
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
       if (dataUrl && VISION_UNSUPPORTED_ERR_RE.test(errBody)) {
         throw new Error('NO_VISION_SUPPORT');
       }
-      throw new Error(`模型请求失败 (${res.status})`);
-    }
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    return json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  }
-
-  if (model.provider === 'anthropic') {
-    const endpoint = model.endpoint.trim() || 'https://api.anthropic.com/v1/messages';
-    const content: Array<Record<string, unknown>> = [];
-    if (dataUrl) {
-      const base64Data = dataUrl.split(',')[1] ?? '';
-      const mimeType = dataUrl.match(/^data:(.*?);base64,/)?.[1] ?? 'image/jpeg';
-      content.push({
-        type: 'image',
-        source: { type: 'base64', media_type: mimeType, data: base64Data },
-      });
-    }
-    content.push({ type: 'text', text: prompt });
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': model.apiKey.trim(),
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': 'true',
-      },
-      body: JSON.stringify({
-        model: model.model.trim() || 'claude-3-5-sonnet-latest',
-        max_tokens: 1024,
-        messages: [{ role: 'user', content }],
-      }),
-    });
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      if (dataUrl && VISION_UNSUPPORTED_ERR_RE.test(errBody)) {
-        throw new Error('NO_VISION_SUPPORT');
+      if (res.status === 400 && attempt < 3 && applyCompatFallbackFromError(model, errBody, thinkingLevel)) {
+        continue;
       }
       throw new Error(`模型请求失败 (${res.status})`);
     }
-    const json = (await res.json()) as { content?: Array<{ text?: string }> };
-    return json.content?.[0]?.text ?? '';
-  }
 
-  const endpoint = model.endpoint.trim() || 'https://api.openai.com/v1/chat/completions';
-  // 纯文本请求直接发送字符串 content，完美兼容 DeepSeek 等不支持数组格式 content 的 OpenAI 兼容模型
-  const userContent: string | Array<Record<string, unknown>> = dataUrl
-    ? [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: dataUrl } },
-      ]
-    : prompt;
+    const json = (await res.json()) as Record<string, unknown>;
+    recordProviderUsage(json, thinkingLevel, task);
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${model.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: model.model.trim() || 'gpt-4o-mini',
-      temperature: 0.1,
-      messages: [{ role: 'user', content: userContent }],
-    }),
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => '');
-    if (dataUrl && VISION_UNSUPPORTED_ERR_RE.test(errBody)) {
-      throw new Error('NO_VISION_SUPPORT');
+    let resultText = '';
+    let truncatedByLength = false;
+    if (model.provider === 'gemini') {
+      const candidates = json.candidates as
+        | Array<{
+            finishReason?: string;
+            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          }>
+        | undefined;
+      truncatedByLength = candidates?.[0]?.finishReason === 'MAX_TOKENS';
+      const parts = candidates?.[0]?.content?.parts ?? [];
+      const answerText = parts
+        .filter((p) => typeof p.text === 'string' && !p.thought)
+        .map((p) => p.text ?? '')
+        .join('');
+      resultText = answerText || parts[0]?.text || '';
+    } else if (model.provider === 'anthropic') {
+      truncatedByLength = json.stop_reason === 'max_tokens';
+      const blocks = json.content as Array<{ type?: string; text?: string }> | undefined;
+      const answerText = (blocks ?? [])
+        .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text ?? '')
+        .join('');
+      resultText = answerText || blocks?.[0]?.text || '';
+    } else {
+      const choices = json.choices as
+        | Array<{ finish_reason?: string; message?: { content?: string } }>
+        | undefined;
+      truncatedByLength = choices?.[0]?.finish_reason === 'length';
+      resultText = choices?.[0]?.message?.content ?? '';
     }
-    throw new Error(`模型请求失败 (${res.status})`);
+
+    // 若因思考内容占满预算导致正文为空或被截断，自动降一档思考强度重试一次，确保不超预算且稳定出 JSON
+    if ((!resultText.trim() || truncatedByLength) && attempt < 3) {
+      const nextLevel = stepDownThinkingLevel(thinkingLevel);
+      if (nextLevel && (!resultText.trim() || !resultText.trim().endsWith('}'))) {
+        thinkingLevel = nextLevel;
+        continue;
+      }
+      if (!resultText.trim() && req.body.response_format) {
+        applyCompatFallbackFromError(model, 'response_format empty content', thinkingLevel);
+        continue;
+      }
+    }
+
+    return resultText;
   }
-  const json = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return json.choices?.[0]?.message?.content ?? '';
+
+  throw new Error('模型请求失败');
 }
 
 export function extractJson<T>(text: string): T {
@@ -564,33 +728,35 @@ export function extractJson<T>(text: string): T {
 }
 
 interface RawAiFoodPayload {
-  detectedKind: 'nutrition_label' | 'packaged_snack' | 'fresh_food';
-  name: string;
+  k?: 'l' | 's' | 'f';
+  detectedKind?: 'nutrition_label' | 'packaged_snack' | 'fresh_food';
+  n?: string;
+  name?: string;
+  b?: string;
   brand?: string;
+  q?: string;
   searchQuery?: string;
+  u?: 'j' | 'k';
   energyUnit?: 'kj' | 'kcal';
+  v?: number;
   energyValuePer100g?: number;
   kcalPer100g?: number;
-  proteinPer100g: number;
-  carbsPer100g: number;
-  fatPer100g: number;
+  p?: number;
+  proteinPer100g?: number;
+  c?: number;
+  carbsPer100g?: number;
+  f?: number;
+  fatPer100g?: number;
+  na?: number;
   sodiumMgPer100g?: number;
+  g?: number;
   estimatedGrams?: number;
 }
 
-function buildFoodVisionPrompt(mode: PhotoScanMode): string {
-  const hint =
-    mode === 'nutrition_label'
-      ? '这是营养成分表，直接读取每100g能量(区分kJ与kcal)、蛋白、脂肪、碳水、钠，并估算常见单次食用克重 estimatedGrams。detectedKind="nutrition_label"。'
-      : mode === 'packaged_snack'
-        ? '这是包装零食，识别品牌与商品全名(name/brand/searchQuery)、估算包装/食用克重 estimatedGrams 并给每100g参考值。detectedKind="packaged_snack"。'
-        : mode === 'fresh_food'
-          ? '这是普通餐食/水果，识别内容并估算图中实际食用克重 estimatedGrams 与每100g营养素。detectedKind="fresh_food"。'
-          : '自动判断：营养成分表->nutrition_label直读；包装零食->packaged_snack并给品名检索成分表；普通餐食->fresh_food估算图中实际克重。';
-
-  return `营养学视觉识别引擎。${hint}
-只输出 JSON：
-{"detectedKind":"nutrition_label"|"packaged_snack"|"fresh_food","name":"名称","brand":"品牌","searchQuery":"检索词","energyUnit":"kj"|"kcal","energyValuePer100g":0,"kcalPer100g":0,"proteinPer100g":0,"carbsPer100g":0,"fatPer100g":0,"sodiumMgPer100g":0,"estimatedGrams":100}`;
+function resolveDetectedKind(raw: RawAiFoodPayload): 'nutrition_label' | 'packaged_snack' | 'fresh_food' {
+  if (raw.k === 'l' || raw.detectedKind === 'nutrition_label') return 'nutrition_label';
+  if (raw.k === 's' || raw.detectedKind === 'packaged_snack') return 'packaged_snack';
+  return 'fresh_food';
 }
 
 export async function analyzeFoodPhoto(
@@ -601,39 +767,46 @@ export async function analyzeFoodPhoto(
 ): Promise<PhotoRecognitionResult> {
   const model = getActiveVisionModel(settings);
   if (!model || !model.apiKey.trim()) throw new Error('NO_API_KEY');
-  if (!isModelVisionCapable(model)) throw new Error('NO_VISION_SUPPORT');
 
-  const text = await callMultimodalModel(buildFoodVisionPrompt(mode), model, dataUrl);
+  const text = await callMultimodalModel(`T:FP\nm=${mode}`, model, dataUrl, {
+    task: 'FOOD_PHOTO',
+    thinkingContext: { photoMode: mode },
+  });
   const raw = extractJson<RawAiFoodPayload>(text);
-  const resolvedKind = mode === 'auto' ? raw.detectedKind : mode;
+  const resolvedKind = mode === 'auto' ? resolveDetectedKind(raw) : mode;
 
+  const energyUnit: 'kj' | 'kcal' =
+    raw.u === 'j' || raw.energyUnit === 'kj' ? 'kj' : 'kcal';
+  const energyVal = Number(raw.v ?? raw.energyValuePer100g ?? 0);
   const rawKcal =
     typeof raw.kcalPer100g === 'number' && raw.kcalPer100g > 0
       ? round1(raw.kcalPer100g)
-      : raw.energyUnit === 'kj' && raw.energyValuePer100g
-        ? kjToKcal(raw.energyValuePer100g)
-        : round1(Number(raw.energyValuePer100g ?? 0));
+      : energyUnit === 'kj' && energyVal > 0
+        ? kjToKcal(energyVal)
+        : round1(energyVal);
 
+  const rawNa = raw.na ?? raw.sodiumMgPer100g;
   const aiPer100g: NutritionPer100g = {
     kcal: rawKcal,
-    kj:
-      raw.energyUnit === 'kj' && raw.energyValuePer100g
-        ? Math.round(raw.energyValuePer100g)
-        : kcalToKj(rawKcal),
-    protein: round1(Number(raw.proteinPer100g ?? 0)),
-    carbs: round1(Number(raw.carbsPer100g ?? 0)),
-    fat: round1(Number(raw.fatPer100g ?? 0)),
-    sodiumMg:
-      typeof raw.sodiumMgPer100g === 'number' ? Math.round(raw.sodiumMgPer100g) : undefined,
+    kj: energyUnit === 'kj' && energyVal > 0 ? Math.round(energyVal) : kcalToKj(rawKcal),
+    protein: round1(Number(raw.p ?? raw.proteinPer100g ?? 0)),
+    carbs: round1(Number(raw.c ?? raw.carbsPer100g ?? 0)),
+    fat: round1(Number(raw.f ?? raw.fatPer100g ?? 0)),
+    sodiumMg: typeof rawNa === 'number' && Number.isFinite(rawNa) ? Math.round(rawNa) : undefined,
   };
+
+  const parsedName = (raw.n ?? raw.name)?.trim();
+  const parsedBrand = (raw.b ?? raw.brand)?.trim() || undefined;
+  const parsedSearchQuery = (raw.q ?? raw.searchQuery)?.trim();
+  const parsedGrams = Number(raw.g ?? raw.estimatedGrams ?? 0);
 
   if (resolvedKind === 'nutrition_label') {
     return {
       detectedKind: 'nutrition_label',
-      name: raw.name || '成分表食品',
-      brand: raw.brand,
+      name: parsedName || '成分表食品',
+      brand: parsedBrand,
       per100g: aiPer100g,
-      estimatedGrams: Math.max(10, Math.round(raw.estimatedGrams || 50)),
+      estimatedGrams: Math.max(10, Math.round(parsedGrams || 50)),
       sourceLabel: '成分表直读',
       lookupUsed: false,
       confidence: 'high',
@@ -641,15 +814,15 @@ export async function analyzeFoodPhoto(
   }
 
   if (resolvedKind === 'packaged_snack') {
-    const query = raw.searchQuery || `${raw.brand ?? ''} ${raw.name ?? ''}`.trim();
+    const query = parsedSearchQuery || `${parsedBrand ?? ''} ${parsedName ?? ''}`.trim();
     const localHit = searchLocalNutritionTable(query, customFoods);
     if (localHit) {
       return {
         detectedKind: 'packaged_snack',
         name: localHit.name,
-        brand: localHit.brand ?? raw.brand,
+        brand: localHit.brand ?? parsedBrand,
         per100g: localHit.per100g,
-        estimatedGrams: Math.max(10, Math.round(raw.estimatedGrams || localHit.defaultServingG)),
+        estimatedGrams: Math.max(10, Math.round(parsedGrams || localHit.defaultServingG)),
         sourceLabel: '配料表匹配',
         lookupUsed: true,
         confidence: 'high',
@@ -662,9 +835,9 @@ export async function analyzeFoodPhoto(
         return {
           detectedKind: 'packaged_snack',
           name: online[0].name,
-          brand: online[0].brand ?? raw.brand,
+          brand: online[0].brand ?? parsedBrand,
           per100g: online[0].per100g,
-          estimatedGrams: Math.max(10, Math.round(raw.estimatedGrams || 40)),
+          estimatedGrams: Math.max(10, Math.round(parsedGrams || 40)),
           sourceLabel: '全球配料表匹配',
           lookupUsed: true,
           confidence: 'high',
@@ -674,10 +847,10 @@ export async function analyzeFoodPhoto(
 
     return {
       detectedKind: 'packaged_snack',
-      name: raw.name || '包装零食',
-      brand: raw.brand,
+      name: parsedName || '包装零食',
+      brand: parsedBrand,
       per100g: aiPer100g,
-      estimatedGrams: Math.max(10, Math.round(raw.estimatedGrams || 40)),
+      estimatedGrams: Math.max(10, Math.round(parsedGrams || 40)),
       sourceLabel: '视觉估算',
       lookupUsed: true,
       confidence: 'medium',
@@ -686,10 +859,10 @@ export async function analyzeFoodPhoto(
 
   return {
     detectedKind: 'fresh_food',
-    name: raw.name || '识别餐食',
-    brand: raw.brand,
+    name: parsedName || '识别餐食',
+    brand: parsedBrand,
     per100g: aiPer100g,
-    estimatedGrams: Math.max(20, Math.round(raw.estimatedGrams || 200)),
+    estimatedGrams: Math.max(20, Math.round(parsedGrams || 200)),
     sourceLabel: '餐食估算',
     lookupUsed: false,
     confidence: 'medium',
@@ -743,40 +916,24 @@ export async function analyzeWaterPhoto(
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
-  if (!isModelVisionCapable(model)) {
-    throw new Error('NO_VISION_SUPPORT');
-  }
 
-  const prompt = `观察图片中的水杯、水瓶或饮水容器，估算盛水或饮用量（ml，取10的整数倍，范围50-1500）。只输出JSON：{"containerName":"容器简述","estimatedMl":300}`;
-  const text = await callMultimodalModel(prompt, model, dataUrl);
-  const parsed = extractJson<{ containerName?: string; estimatedMl?: number }>(text);
-  const ml = Math.max(30, Math.min(2000, Math.round((Number(parsed.estimatedMl) || 250) / 10) * 10));
+  const text = await callMultimodalModel('T:WP', model, dataUrl, {
+    task: 'WATER_PHOTO',
+    thinkingLevel: 'low',
+  });
+  const parsed = extractJson<{
+    c?: string;
+    m?: number;
+    containerName?: string;
+    estimatedMl?: number;
+  }>(text);
+  const rawMl = Number(parsed.m ?? parsed.estimatedMl) || 250;
+  const ml = Math.max(30, Math.min(2000, Math.round(rawMl / 10) * 10));
 
   return {
-    containerName: parsed.containerName || '水杯',
+    containerName: (parsed.c ?? parsed.containerName)?.trim() || '水杯',
     estimatedMl: ml,
   };
-}
-
-export async function analyzeWeChatStepsScreenshot(
-  dataUrl: string,
-  settings: VisionApiSettings
-): Promise<{ steps: number; note?: string }> {
-  const model = getActiveVisionModel(settings);
-  if (!model || !model.apiKey.trim()) {
-    throw new Error('NO_API_KEY');
-  }
-  if (!isModelVisionCapable(model)) {
-    throw new Error('NO_VISION_SUPPORT');
-  }
-  const prompt = `请识别这张微信运动（或手机健康步数）截图中用户本人的今日步数数字（整数，范围0-200000）。只输出JSON：{"steps":8520,"note":"简短说明"}`;
-  const text = await callMultimodalModel(prompt, model, dataUrl);
-  const parsed = extractJson<{ steps?: number; note?: string }>(text);
-  const steps = Math.max(0, Math.min(200000, Math.round(Number(parsed.steps) || 0)));
-  if (steps <= 0) {
-    throw new Error('未能在截图中识别到有效步数，请确保截图包含清晰的今日步数数字');
-  }
-  return { steps, note: parsed.note };
 }
 
 export async function recognizeHandwritingImageWithAI(
@@ -787,10 +944,17 @@ export async function recognizeHandwritingImageWithAI(
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
-  const prompt = `识别这张手写画板图片中的汉字或字母，按可能性从高到低返回 1-6 个候选字符。只输出纯 JSON 字符串数组，如 ["鲱","鱼","非"]`;
-  const text = await callMultimodalModel(prompt, model, dataUrl);
-  const parsed = extractJson<string[]>(text);
-  if (!Array.isArray(parsed)) return [];
+  const text = await callMultimodalModel('T:HW', model, dataUrl, {
+    task: 'HANDWRITING_OCR',
+    thinkingLevel: 'low',
+  });
+  const extracted = extractJson<{ r?: string[] } | string[]>(text);
+  const parsed = Array.isArray(extracted)
+    ? extracted
+    : Array.isArray(extracted?.r)
+      ? extracted.r
+      : [];
+  if (parsed.length === 0) return [];
   return parsed
     .map((s) => String(s ?? '').trim())
     .filter((s) => s.length > 0 && s.length <= 4)
@@ -816,23 +980,47 @@ export async function parseQuickFoodSentence(
   const model = getActiveVisionModel(settings);
   if (model && model.apiKey.trim()) {
     try {
-      const prompt = `将进食描述拆解为食物数组并估算克重与每100g营养素："${clean}"。只输出JSON数组：[{"name":"名称","grams":100,"kcal":100,"protein":10,"carbs":10,"fat":5}]`;
-      const text = await callMultimodalModel(prompt, model);
-      const arr = extractJson<
-        Array<{ name: string; grams: number; kcal: number; protein: number; carbs: number; fat: number }>
-      >(text);
-      if (Array.isArray(arr) && arr.length > 0) {
-        return arr.map((x) => ({
-          name: x.name,
-          grams: Math.max(5, Math.round(Number(x.grams) || 100)),
-          per100g: {
-            kcal: round1(Number(x.kcal) || 0),
-            kj: kcalToKj(Number(x.kcal) || 0),
-            protein: round1(Number(x.protein) || 0),
-            carbs: round1(Number(x.carbs) || 0),
-            fat: round1(Number(x.fat) || 0),
-          },
-        }));
+      const text = await callMultimodalModel(`T:QF\nt=${clean}`, model, undefined, {
+        task: 'QUICK_FOOD_PARSE',
+        thinkingContext: { query: clean },
+      });
+      type RawQuickItem = {
+        n?: string;
+        name?: string;
+        g?: number;
+        grams?: number;
+        k?: number;
+        kcal?: number;
+        p?: number;
+        protein?: number;
+        c?: number;
+        carbs?: number;
+        f?: number;
+        fat?: number;
+      };
+      const extracted = extractJson<{ r?: RawQuickItem[] } | RawQuickItem[]>(text);
+      const arr = Array.isArray(extracted)
+        ? extracted
+        : Array.isArray(extracted?.r)
+          ? extracted.r
+          : [];
+      if (arr.length > 0) {
+        return arr
+          .filter((x) => (x.n ?? x.name)?.trim())
+          .map((x) => {
+            const kcal = round1(Number(x.k ?? x.kcal) || 0);
+            return {
+              name: (x.n ?? x.name)!.trim(),
+              grams: Math.max(5, Math.round(Number(x.g ?? x.grams) || 100)),
+              per100g: {
+                kcal,
+                kj: kcalToKj(kcal),
+                protein: round1(Number(x.p ?? x.protein) || 0),
+                carbs: round1(Number(x.c ?? x.carbs) || 0),
+                fat: round1(Number(x.f ?? x.fat) || 0),
+              },
+            };
+          });
       }
     } catch {
       // fallback

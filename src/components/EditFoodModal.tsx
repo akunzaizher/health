@@ -237,7 +237,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                调整后{slotStatus.label}碳水将达到 {projectedSlotCarb}g（建议上限 {slotStatus.maxSafeG}g），建议适当减量
+                {slotStatus.label}碳水将达 {projectedSlotCarb}g（上限 {slotStatus.maxSafeG}g）
               </span>
             </div>
           )}

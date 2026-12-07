@@ -15,5 +15,24 @@
 ```bash
 npm install
 npm run dev
+npm test
 npm run build
+```
+
+## Android / iOS 原生硬件后台计步打包（Capacitor）
+
+项目已内置 `BackgroundPedometer` 原生硬件计步插件，支持在**退出到后台、锁屏、甚至彻底关闭应用后持续通过硬件协处理器计步**，重新打开应用自动补齐期间全部步数：
+
+- **Android**：`Sensor.TYPE_STEP_COUNTER` 硬件计步协处理器 + `FOREGROUND_SERVICE_HEALTH` 健康前台服务 + 开机/跨日恢复广播（位于 `android/app/src/main/java/com/vitallite/health/pedometer/`）。
+- **iOS**：Apple CoreMotion `CMPedometer` 硬件协处理器，自动拉取近 7 天硬件步数并实时推送（位于 `ios/App/App/Pedometer/BackgroundPedometerPlugin.swift`）。
+
+```bash
+# 构建前端并同步到 android/ 与 ios/ 原生工程
+npm run cap:sync
+
+# 在 Android Studio 中打开并打包 APK（需 Android Studio + JDK 17/21）
+npm run cap:android
+
+# 在 Xcode 中打开并打包 iOS App（需 macOS + Xcode 15+）
+npm run cap:ios
 ```

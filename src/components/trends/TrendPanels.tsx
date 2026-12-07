@@ -653,8 +653,8 @@ export const BodyTrendPanel: React.FC<{
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-semibold opacity-75">
                 {linePts.length === 1
-                  ? `已记录 1 天（${formatShortDate(linePts[0].date)}：${linePts[0].val}${meta.unit}），再记 1 天即可生成变化曲线`
-                  : `当前以档案基线 ${latestVal !== undefined ? `${latestVal}${meta.unit}` : '未填'} 作为参考起点`}
+                  ? `${formatShortDate(linePts[0].date)} · ${linePts[0].val}${meta.unit}`
+                  : `基线 ${latestVal !== undefined ? `${latestVal}${meta.unit}` : '--'}`}
               </span>
             </div>
             {latestVal !== undefined && meta.target !== undefined && (
@@ -916,7 +916,7 @@ export const EnergyBalancePanel: React.FC<{
         <div className="flex items-center justify-between text-[10px]">
           <span className="font-semibold opacity-70">周期三大营养素供能占比</span>
           <span className="tabular-nums opacity-60">
-            {macroTotal > 0 ? `蛋白 ${pPct}% · 碳水 ${cPct}% · 脂肪 ${fPct}%` : '记录餐食后自动生成'}
+            {macroTotal > 0 ? `蛋白 ${pPct}% · 碳水 ${cPct}% · 脂肪 ${fPct}%` : '暂无数据'}
           </span>
         </div>
         <div className="h-2 rounded-full t-card-muted overflow-hidden flex">
@@ -1509,7 +1509,7 @@ export const WeeklyJournalDigest: React.FC<{
     }
     return parts.length > 0
       ? `${parts.join('，')}。`
-      : '记录饮食、睡眠或体重后，手账周报将自动为您生成个人节律洞察。';
+      : '暂无数据';
   })();
 
   return (
@@ -1558,7 +1558,7 @@ export const QuickVitalShortcuts: React.FC<{
         步数
       </div>
       <div className="text-sm font-black truncate">{todaySteps.toLocaleString()}</div>
-      <div className="text-[9px] opacity-55">计步/同步</div>
+      <div className="text-[9px] opacity-55">今日步数</div>
     </button>
     <button
       type="button"

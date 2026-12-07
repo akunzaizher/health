@@ -197,13 +197,11 @@ export interface DailyBodyMetric {
   sleepQuality?: SleepQuality;
   sleepAwakenings?: number;
   waterMl: number;
-  /** 当日有效展示步数（按最大值/覆盖策略由实时计步与微信步数汇总得出） */
+  /** 当日有效展示步数（实时计步 / 原生硬件计步累计） */
   steps?: number;
   /** 传感器实时计步当日累计 */
   sensorSteps?: number;
-  /** 微信授权获取的当日步数 */
-  wechatSteps?: number;
-  stepsSource?: 'sensor' | 'wechat' | 'manual';
+  stepsSource?: 'sensor' | 'manual';
   stepsSyncedAt?: string;
   /** 如厕节律：当日排尿次数与排便详情 */
   urinationCount?: number;
@@ -266,12 +264,6 @@ export interface UserProfile {
   waistCm?: number;
   healthGoals?: HealthGoals;
   visionSettings: VisionApiSettings;
-  /** 步数来源融合策略：max=实时计步与微信步数取最大值，replace=仅使用微信步数（隐藏并停用实时计步） */
-  stepMergeMode?: 'max' | 'replace';
-  /** 是否已完成微信运动步数授权 */
-  wechatAuthorized?: boolean;
-  /** 可选：自托管或小程序 WebView 微信运动 OAuth 授权回调接口 URL */
-  wechatAuthUrl?: string;
   layoutId: LayoutId;
   colorThemeId: ColorThemeId;
   fontStyleId: FontStyleId;

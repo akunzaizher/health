@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -17,7 +17,6 @@ import {
   analyzeWaterPhoto,
   compressImageToDataUrl,
   getActiveVisionModel,
-  isModelVisionCapable,
 } from '../services/visionService';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 
@@ -58,21 +57,24 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   const [visionHintKind, setVisionHintKind] = useState<'none' | 'no_key' | 'no_vision'>('none');
   const [lastAutoResult, setLastAutoResult] = useState<WaterPhotoResult | null>(null);
 
-  if (!isOpen) return null;
-
   const activeModel = getActiveVisionModel(visionSettings);
   const hasApiKey = Boolean(activeModel?.apiKey.trim());
-  const hasVisionCapability = isModelVisionCapable(activeModel);
+
+  useEffect(() => {
+    if (isOpen) {
+      setVisionHintKind('none');
+      setScanError(null);
+    }
+  }, [isOpen, activeModel?.id, activeModel?.model, activeModel?.endpoint]);
+
+  if (!isOpen) return null;
+
   const pct = Math.min(100, Math.round((waterMl / Math.max(1, targetMl)) * 100));
 
   const triggerWaterPick = (ref: React.RefObject<HTMLInputElement | null>) => {
     setScanError(null);
     if (!hasApiKey) {
       setVisionHintKind('no_key');
-      return;
-    }
-    if (!hasVisionCapability) {
-      setVisionHintKind('no_vision');
       return;
     }
     setVisionHintKind('none');
@@ -84,7 +86,7 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     setVisionHintKind('none');
     setIsScanning(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 900);
+      const dataUrl = await compressImageToDataUrl(file, 640);
       const res = await analyzeWaterPhoto(dataUrl, visionSettings);
       onChangeDelta(res.estimatedMl);
       setLastAutoResult(res);
@@ -233,7 +235,7 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
               className="w-full py-2 px-3 rounded-2xl t-card-muted text-xs font-semibold flex items-center justify-between active:scale-[0.99] transition"
             >
               <span className="flex items-center gap-1.5 opacity-80">
-                <Settings className="w-3.5 h-3.5" /> 请先配置多模态 AI 模型以使用拍照识水
+                <Settings className="w-3.5 h-3.5" /> 尚未配置多模态 AI 模型
               </span>
               <span className="font-bold t-pill-soft px-2.5 py-0.5 rounded-full text-[11px] shrink-0">
                 前往添加
@@ -242,22 +244,14 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
           )}
 
           {visionHintKind === 'no_vision' && (
-            <div className="t-card-muted rounded-2xl p-3 space-y-2">
-              <div className="flex items-start gap-2">
+            <div className="t-card-muted rounded-2xl p-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle
-                  className="w-4 h-4 shrink-0 mt-0.5"
+                  className="w-4 h-4 shrink-0"
                   style={{ color: 'var(--t-danger)' }}
                 />
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-xs font-bold">
-                    当前模型「{activeModel?.name}」暂不支持视觉识图
-                  </div>
-                  <div
-                    className="text-[11px] leading-relaxed"
-                    style={{ color: 'var(--t-text-secondary)' }}
-                  >
-                    拍照识水需要具备多模态视觉能力的模型，请前往「多模态AI配置」更换支持识图的模型。
-                  </div>
+                <div className="text-xs font-bold leading-snug">
+                  当前模型「{activeModel?.name}」不支持多模态，请重新配置
                 </div>
               </div>
               <button
@@ -266,9 +260,9 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
                   onClose();
                   onOpenSettings();
                 }}
-                className="w-full py-1.5 rounded-xl t-btn-accent text-xs font-bold active:scale-[0.98] transition"
+                className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0 active:scale-[0.98] transition"
               >
-                前往更换多模态模型
+                重新配置
               </button>
             </div>
           )}

@@ -17,7 +17,6 @@ export interface LayoutHomeProps {
   lateNightAdvice: MonthlyLateNightAdvice;
   customCupMl: number;
   recommendedSteps: number;
-  isStepTracking: boolean;
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
   dayMetric: DailyBodyMetric;

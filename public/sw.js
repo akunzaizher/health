@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vitallite-v5';
+const CACHE_NAME = 'vitallite-v15';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -40,6 +40,9 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
 
   const url = new URL(req.url);
+  if (url.pathname === '/download' || url.pathname.startsWith('/download/')) {
+    return;
+  }
   const isImmutableAsset =
     url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ime/');
 

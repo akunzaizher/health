@@ -51,7 +51,7 @@ export const AiConfigPromptModal: React.FC<AiConfigPromptModalProps> = ({
           className="text-xs leading-relaxed"
           style={{ color: 'var(--t-text-secondary)' }}
         >
-          您尚未添加大模型 API 配置，暂无法使用 AI 检索食品营养成分与自动分类功能。是否前往设置页面添加配置？
+          尚未配置大模型 API。
         </p>
 
         <div className="grid grid-cols-2 gap-2 pt-1">

@@ -36,10 +36,15 @@ import {
 import { TimePickerModal } from './TimePickerModal';
 import { getCountryClockInfo } from '../data/countries';
 import {
+  getCachedToiletHealthReview,
   hasConfiguredAiModel,
   verifyToiletHealthWithAI,
   type AiToiletClinicalResult,
 } from '../services/standardVerifierService';
+import {
+  AI_DAILY_SYNC_EVENT,
+  NO_HEALTH_DATA_ERROR,
+} from '../services/aiDailyScheduler';
 
 interface ToiletModalProps {
   isOpen: boolean;
@@ -52,6 +57,7 @@ interface ToiletModalProps {
   dayFoods: FoodLogEntry[];
   prevDayFoods: FoodLogEntry[];
   visionSettings: VisionApiSettings;
+  hasUserData?: boolean;
   onSaveMetric: (updated: DailyBodyMetric) => void;
   onClose: () => void;
 }
@@ -83,6 +89,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
   dayFoods,
   prevDayFoods,
   visionSettings,
+  hasUserData,
   onSaveMetric,
   onClose,
 }) => {
@@ -148,9 +155,21 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
 
   const bowelSig = bowelLogs.map((b) => `${b.id}-${b.form}-${b.color}-${b.feeling ?? ''}`).join('|');
   const foodSig = dayFoods.map((f) => f.id).join(',');
+  const effectiveHasUserData =
+    hasUserData ??
+    (bowelLogs.length > 0 ||
+      urinationCount > 0 ||
+      dayFoods.length > 0 ||
+      prevDayFoods.length > 0 ||
+      (metric.waterMl ?? 0) > 0);
 
-  const runAiToiletReview = async (forceRefresh = false) => {
+  const runAiToiletReview = async (forceRefresh = true) => {
     if (!hasAiApi) return;
+    if (!effectiveHasUserData) {
+      setAiLoading(false);
+      setAiErr(NO_HEALTH_DATA_ERROR);
+      return;
+    }
     setAiLoading(true);
     setAiErr(null);
     try {
@@ -163,6 +182,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         dayFoods,
         prevDayFoods,
         visionSettings,
+        hasUserData: effectiveHasUserData,
         forceRefresh,
       });
       setAiReview(res);
@@ -173,33 +193,36 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
     }
   };
 
+  // 打开如厕弹窗或记录排尿/排便时仅读取本地缓存，绝不自动消耗大模型 API
   useEffect(() => {
-    if (!isOpen || !hasAiApi) return;
-    let cancelled = false;
-    setAiLoading(true);
-    setAiErr(null);
-    verifyToiletHealthWithAI({
-      countryCode,
-      gender,
-      age,
-      selectedDate,
-      bodyMetrics,
-      dayFoods,
-      prevDayFoods,
-      visionSettings,
-    })
-      .then((res) => {
-        if (!cancelled) setAiReview(res);
-      })
-      .catch((err) => {
-        if (!cancelled) setAiErr(err instanceof Error ? err.message : 'AI 复核暂时不可用');
-      })
-      .finally(() => {
-        if (!cancelled) setAiLoading(false);
+    if (!hasAiApi) {
+      setAiReview(null);
+      setAiErr(null);
+      setAiLoading(false);
+      return;
+    }
+    if (!isOpen) return;
+    const syncFromCache = () => {
+      const cached = getCachedToiletHealthReview({
+        countryCode,
+        gender,
+        age,
+        selectedDate,
+        bodyMetrics,
+        dayFoods,
+        prevDayFoods,
+        visionSettings,
       });
-    return () => {
-      cancelled = true;
+      setAiReview(cached);
+      if (cached) setAiErr(null);
     };
+    setAiErr(null);
+    syncFromCache();
+    window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
+    return () => {
+      window.removeEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, hasAiApi, countryCode, gender, age, selectedDate, urinationCount, bowelSig, foodSig]);
 
   if (!isOpen) return null;
@@ -299,12 +322,6 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                     : `${rec.bowelMinToday}–${rec.bowelMaxToday} 次`}
                 </div>
               </div>
-            </div>
-            <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
-              {rec.dynamicNote}
-            </div>
-            <div className="text-[10px] opacity-60">
-              {rec.guidelineSource} · 常规节律：{rec.baselineBowelText}
             </div>
           </div>
 
@@ -500,39 +517,41 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
             </div>
           )}
 
-          {/* 结合当日饮食/零食的综合健康评定（儒雅克制表达） */}
-          <div
-            className="rounded-2xl p-3.5 space-y-2"
-            style={{ backgroundColor: assessmentStyle.bg }}
-          >
+          {/* 结合当日饮食/零食的综合健康评定（有记录或异常警示时展示） */}
+          {(bowelLogs.length > 0 || urinationCount > 0 || assessment.level !== 'calm') && (
             <div
-              className="text-xs font-bold flex items-center gap-1.5"
-              style={{ color: assessmentStyle.color }}
+              className="rounded-2xl p-3.5 space-y-2"
+              style={{ backgroundColor: assessmentStyle.bg }}
             >
-              <AssessIcon className="w-4 h-4 shrink-0" />
-              <span>{assessment.title}</span>
-            </div>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-primary)' }}>
-              {assessment.summary}
-            </p>
-            {assessment.dietCorrelation && (
-              <p
-                className="text-[11px] leading-relaxed font-medium"
-                style={{ color: 'var(--t-text-secondary)' }}
+              <div
+                className="text-xs font-bold flex items-center gap-1.5"
+                style={{ color: assessmentStyle.color }}
               >
-                {assessment.dietCorrelation}
+                <AssessIcon className="w-4 h-4 shrink-0" />
+                <span>{assessment.title}</span>
+              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-primary)' }}>
+                {assessment.summary}
               </p>
-            )}
-            <p
-              className="text-[11px] leading-relaxed pt-1.5"
-              style={{
-                borderTop: '1px solid var(--t-border)',
-                color: 'var(--t-text-primary)',
-              }}
-            >
-              调养建议：{assessment.advice}
-            </p>
-          </div>
+              {assessment.dietCorrelation && (
+                <p
+                  className="text-[11px] leading-relaxed font-medium"
+                  style={{ color: 'var(--t-text-secondary)' }}
+                >
+                  {assessment.dietCorrelation}
+                </p>
+              )}
+              <p
+                className="text-[11px] leading-relaxed pt-1.5"
+                style={{
+                  borderTop: '1px solid var(--t-border)',
+                  color: 'var(--t-text-primary)',
+                }}
+              >
+                调养建议：{assessment.advice}
+              </p>
+            </div>
+          )}
 
           {/* 若用户已接入自定义大模型 API，自动灵活调用 AI 核验标准与饮食关联（明确标注仅供参考） */}
           {hasAiApi && (
@@ -553,12 +572,12 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                   className="text-[11px] font-semibold opacity-70 hover:opacity-100 inline-flex items-center gap-1 disabled:opacity-35"
                 >
                   <RefreshCw className={`w-3 h-3 ${aiLoading ? 'animate-spin' : ''}`} />
-                  重新复核
+                  {aiReview ? '重新复核' : '立即复核'}
                 </button>
               </div>
 
               {aiLoading && !aiReview && (
-                <div className="text-[11px] opacity-65">正在结合该国最新临床标准与餐食记录进行复核...</div>
+                <div className="text-[11px] opacity-65">复核中...</div>
               )}
 
               {aiErr && (
@@ -586,7 +605,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                     className="text-[10px] opacity-60 pt-1.5 leading-snug"
                     style={{ borderTop: '1px solid var(--t-border)' }}
                   >
-                    由 {aiReview.modelName} 复核（{aiReview.checkedAt}）· 大模型给出的结论不一定正确，仅供参考，不可替代专业医师面诊
+                    {aiReview.modelName} · {aiReview.checkedAt}
                   </div>
                 </div>
               )}

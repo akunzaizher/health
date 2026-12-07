@@ -1,9 +1,8 @@
 import React, { useMemo } from 'react';
 import {
-  Activity,
+  ChevronRight,
   Dumbbell,
   Footprints,
-  MessageCircle,
   Plus,
   Trash2,
   Trophy,
@@ -28,12 +27,11 @@ interface ExerciseSectionViewProps {
   dayExercises: ExerciseLogEntry[];
   allExercises: ExerciseLogEntry[];
   dailyExerciseRec: DailyExerciseRecommendation;
+  hasUserData?: boolean;
   steps: number;
-  stepsSource?: 'sensor' | 'wechat' | 'manual';
   recommendedSteps: number;
   heightCm: number;
   weightKg: number;
-  isStepTracking: boolean;
   onOpenDietModal: () => void;
   onOpenStepsModal: () => void;
   onOpenExerciseModal: () => void;
@@ -49,12 +47,11 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
   dayExercises,
   allExercises,
   dailyExerciseRec,
+  hasUserData,
   steps,
-  stepsSource,
   recommendedSteps,
   heightCm,
   weightKg,
-  isStepTracking,
   onOpenDietModal,
   onOpenStepsModal,
   onOpenExerciseModal,
@@ -62,8 +59,6 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
   onOpenSettings,
   onDeleteExercise,
 }) => {
-  const stepMergeMode = profile.stepMergeMode ?? 'max';
-  const showRealtimeBadge = isStepTracking && stepMergeMode === 'max';
   const totalBurned = dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const totalMin = dayExercises.reduce((s, e) => s + e.durationMin, 0);
   const totalVol = dayExercises.reduce(
@@ -90,13 +85,14 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 每日推荐运动量（含步数运动量：科学推荐 + 系统自动大模型综合推荐） */}
+      {/* 每日推荐运动量（含步数运动量：科学推荐 + 大模型综合推荐） */}
       <DailyExerciseRecommendationCard
         recommendation={dailyExerciseRec}
         profile={profile}
         targets={targets}
         dayFoods={dayFoods}
         dayExercises={dayExercises}
+        hasUserData={hasUserData}
         onOpenDietModal={onOpenDietModal}
         onOpenStepsModal={onOpenStepsModal}
         onOpenExerciseModal={onOpenExerciseModal}
@@ -104,45 +100,30 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
         onOpenSettings={onOpenSettings}
       />
 
-      {/* 今日步数与微信步数卡 */}
-      <div className="t-card p-4 space-y-3">
+      {/* 今日步数卡 */}
+      <button
+        type="button"
+        onClick={onOpenStepsModal}
+        className="w-full t-card p-4 space-y-2.5 text-left active:scale-[0.99] transition"
+      >
         <div className="flex items-center justify-between gap-2">
-          <button type="button" onClick={onOpenStepsModal} className="text-left tabular-nums min-w-0">
-            <div className="text-[11px] flex items-center gap-1.5 flex-wrap">
-              <span className="inline-flex items-center gap-1 opacity-65">
-                <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
-                <span>今日步数</span>
-              </span>
-              {showRealtimeBadge && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-bold inline-flex items-center gap-0.5">
-                  <Activity className="w-2.5 h-2.5 animate-pulse" /> 实时计步
-                </span>
-              )}
-              {stepsSource === 'wechat' && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-bold">
-                  微信步数
-                </span>
-              )}
+          <div className="tabular-nums min-w-0">
+            <div className="text-[11px] flex items-center gap-1 opacity-65">
+              <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
+              <span>今日步数</span>
             </div>
             <div className="text-2xl font-extrabold leading-none mt-1">
               {steps.toLocaleString()}
               <span className="text-xs font-normal opacity-55 ml-1">步</span>
             </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenStepsModal}
-            className="px-3 py-1.5 rounded-xl t-btn-accent text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
-          >
-            <MessageCircle className="w-3.5 h-3.5" /> 微信步数
-          </button>
+          </div>
+          <ChevronRight className="w-4 h-4 opacity-40 shrink-0" />
         </div>
 
         <div className="text-[11px] tabular-nums opacity-65">
           估算 {stepKm} km · 步行消耗 {stepKcal} kcal
         </div>
-      </div>
+      </button>
 
       {/* 今日专项运动总消耗与记录入口 */}
       <div className="t-card p-4 flex items-center justify-between gap-2">

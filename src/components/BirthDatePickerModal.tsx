@@ -601,7 +601,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
             className="text-[11px] font-medium px-3 py-2 rounded-2xl t-card-muted leading-relaxed tabular-nums"
             style={{ color: 'var(--t-text-secondary)' }}
           >
-            已存日期 {savedParts.y}/{pad2(savedParts.m)}/{pad2(savedParts.d)} 已超出当前可选区间（{minSlash}–{maxSlash}），可关闭保留原记录、清空或重新选择。
+            已存日期 {savedParts.y}/{pad2(savedParts.m)}/{pad2(savedParts.d)} 超出可选范围（{minSlash}–{maxSlash}）
           </div>
         )}
 

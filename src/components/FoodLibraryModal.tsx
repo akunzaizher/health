@@ -151,11 +151,11 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       const scope = activeCategory === '零食' || activeCategory === '饮料' ? 'snack' : 'all';
       const res = await searchFoodNutritionWithAI(q, scope, visionSettings);
       if (res.length === 0) {
-        setAiQueryError('AI 暂未查到该食品的标准营养数据，可尝试调整名称重新查询');
+        setAiQueryError('未查到该食品数据');
       }
       setAiResults(res);
     } catch (err) {
-      setAiQueryError(err instanceof Error ? err.message : 'AI 查询失败，请检查大模型配置');
+      setAiQueryError(err instanceof Error ? err.message : 'AI 查询失败');
     } finally {
       setIsQueryingAi(false);
     }
@@ -458,7 +458,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                         className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
                         style={{ borderTop: '1px solid var(--t-border)' }}
                       >
-                        <span className="opacity-65 truncate">AI 查询 · 仅供参考</span>
+                        <span className="opacity-65 truncate">AI 查询</span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"

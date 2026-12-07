@@ -48,7 +48,6 @@ import {
   analyzeFoodPhoto,
   compressImageToDataUrl,
   getActiveVisionModel,
-  isModelVisionCapable,
   searchFoodNutritionWithAI,
 } from '../services/visionService';
 import { TimePickerModal } from './TimePickerModal';
@@ -150,6 +149,7 @@ export const DietModal: React.FC<DietModalProps> = ({
       setRefreshSeed((s) => s + 1);
       setIsCustomTime(false);
       setLogTime(getCountryClockInfo(countryCode, new Date()).timeStr);
+      setVisionUnsupportedHit(false);
     } else {
       setImeTarget(null);
       setShowAiConfigPrompt(false);
@@ -227,8 +227,11 @@ export const DietModal: React.FC<DietModalProps> = ({
 
   const activeModel = getActiveVisionModel(visionSettings);
   const hasApiKey = Boolean(activeModel?.apiKey.trim());
-  const hasVisionCapability = isModelVisionCapable(activeModel);
   const [visionUnsupportedHit, setVisionUnsupportedHit] = useState(false);
+
+  useEffect(() => {
+    setVisionUnsupportedHit(false);
+  }, [activeModel?.id, activeModel?.model, activeModel?.endpoint]);
   const currentSlotCarb = mealCarbStatuses[mealType];
 
   // 早/午/晚/宵夜共用全球餐食库，零食独立隔离
@@ -384,11 +387,11 @@ export const DietModal: React.FC<DietModalProps> = ({
     try {
       const res = await searchFoodNutritionWithAI(q, mealType, visionSettings);
       if (res.length === 0) {
-        setAiQueryError('AI 暂未检索到该食品数据，可尝试调整名称重新查询');
+        setAiQueryError('未查到该食品数据');
       }
       setAiSearchResults(res);
     } catch (err) {
-      setAiQueryError(err instanceof Error ? err.message : 'AI 查询失败，请检查大模型配置');
+      setAiQueryError(err instanceof Error ? err.message : 'AI 查询失败');
     } finally {
       setIsQueryingAi(false);
     }
@@ -434,13 +437,10 @@ export const DietModal: React.FC<DietModalProps> = ({
   const handlePhoto = async (file: File) => {
     setScanError(null);
     setVisionUnsupportedHit(false);
-    if (hasApiKey && !hasVisionCapability) {
-      setVisionUnsupportedHit(true);
-      return;
-    }
     setIsAnalyzing(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file);
+      const maxDim = scanMode === 'nutrition_label' || scanMode === 'auto' ? 896 : 768;
+      const dataUrl = await compressImageToDataUrl(file, maxDim);
       setPreviewUrl(dataUrl);
       const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods);
       applyPhotoResult(res);
@@ -449,7 +449,7 @@ export const DietModal: React.FC<DietModalProps> = ({
       if (msg === 'NO_VISION_SUPPORT') {
         setVisionUnsupportedHit(true);
       } else {
-        setScanError(msg === 'NO_API_KEY' ? '请先在「多模态AI配置」中添加支持视觉识图的模型' : msg);
+        setScanError(msg === 'NO_API_KEY' ? '尚未配置多模态 AI 模型' : msg);
       }
     } finally {
       setIsAnalyzing(false);
@@ -634,24 +634,21 @@ export const DietModal: React.FC<DietModalProps> = ({
               color: currentSlotCarb.isOver ? 'var(--t-danger)' : 'var(--t-accent-soft-text)',
             }}
           >
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1 font-bold">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 font-bold min-w-0 truncate">
                 {currentSlotCarb.isOver ? (
-                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 )}
-                {currentSlotCarb.label}碳水额度 {currentSlotCarb.usedG} / {currentSlotCarb.maxSafeG}g
+                {currentSlotCarb.label}碳水 {currentSlotCarb.usedG} / {currentSlotCarb.maxSafeG}g
+                <span className="text-[10px] font-normal opacity-70">{currentSlotCarb.timeRange}</span>
               </span>
-              <span className="font-bold">
+              <span className="font-bold shrink-0">
                 {currentSlotCarb.isOver
                   ? `超出 ${round1(currentSlotCarb.usedG - currentSlotCarb.maxSafeG)}g`
-                  : `还可摄入 ${currentSlotCarb.remainingSafeG}g`}
+                  : `余 ${currentSlotCarb.remainingSafeG}g`}
               </span>
-            </div>
-            <div className="flex items-center justify-between text-[10px] opacity-80">
-              <span>{currentSlotCarb.tip}</span>
-              <span>{currentSlotCarb.timeRange}</span>
             </div>
           </div>
 
@@ -1005,8 +1002,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                           >
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                             <span>
-                              食用后本餐碳水将达到 {projectedCarb}g（建议上限 {currentSlotCarb.maxSafeG}
-                              g），容易引起餐后血糖波动，建议适当减量或选择低升糖食品
+                              本餐碳水将达 {projectedCarb}g（上限 {currentSlotCarb.maxSafeG}g）
                             </span>
                           </div>
                         )}
@@ -1085,20 +1081,16 @@ export const DietModal: React.FC<DietModalProps> = ({
                           className="t-card-muted px-3 py-2.5 space-y-1 select-none pointer-events-none"
                           aria-label="各国每日参考套餐"
                         >
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-bold">
+                          <div className="flex items-center justify-between text-[10px] tabular-nums">
+                            <span className="font-bold truncate">
                               {countryName}今日{MEAL_NAME_MAP[mealType]}参考 · {dailyRefPlan.title}
                             </span>
-                            <span className="opacity-55 shrink-0">仅供参考</span>
+                            <span className="opacity-60 shrink-0 ml-2">
+                              约 {dailyRefPlan.approxKcal} kcal · 碳水 {dailyRefPlan.approxCarbsG}g
+                            </span>
                           </div>
                           <div className="text-[11px] opacity-85 leading-relaxed">
                             {dailyRefPlan.items.join(' + ')}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] opacity-60 tabular-nums">
-                            <span>{dailyRefPlan.note}</span>
-                            <span className="shrink-0 ml-2">
-                              约 {dailyRefPlan.approxKcal} kcal · 碳水 {dailyRefPlan.approxCarbsG}g
-                            </span>
                           </div>
                         </div>
                       )}
@@ -1129,11 +1121,6 @@ export const DietModal: React.FC<DietModalProps> = ({
                       <div className="text-xs font-semibold opacity-65">
                         当前{MEAL_NAME_MAP[mealType]}库未找到“{query.trim()}”
                       </div>
-                      {mealType !== 'snack' && (
-                        <div className="text-[11px] opacity-45">
-                          零食与碳酸饮料独立存放于「零食」餐次
-                        </div>
-                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1235,7 +1222,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                                 className="px-3 py-1.5 flex items-center justify-between gap-2 text-[10px]"
                                 style={{ borderTop: '1px solid var(--t-border)' }}
                               >
-                                <span className="opacity-60 truncate">AI 查询 · 仅供参考</span>
+                                <span className="opacity-60 truncate">AI 查询</span>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
@@ -1357,13 +1344,7 @@ export const DietModal: React.FC<DietModalProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (hasApiKey && !hasVisionCapability) {
-                      setVisionUnsupportedHit(true);
-                      return;
-                    }
-                    camRef.current?.click();
-                  }}
+                  onClick={() => camRef.current?.click()}
                   disabled={isAnalyzing}
                   className="py-3.5 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
                 >
@@ -1376,13 +1357,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (hasApiKey && !hasVisionCapability) {
-                      setVisionUnsupportedHit(true);
-                      return;
-                    }
-                    albumRef.current?.click();
-                  }}
+                  onClick={() => albumRef.current?.click()}
                   disabled={isAnalyzing}
                   className="py-3.5 rounded-2xl t-card-muted text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
                 >
@@ -1408,25 +1383,15 @@ export const DietModal: React.FC<DietModalProps> = ({
                 </button>
               )}
 
-              {hasApiKey && (!hasVisionCapability || visionUnsupportedHit) && !scanResult && (
-                <div className="t-card-muted rounded-2xl p-3 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <AlertTriangle
-                        className="w-4 h-4 shrink-0 mt-0.5"
-                        style={{ color: 'var(--t-danger)' }}
-                      />
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="text-xs font-bold">
-                          当前模型「{activeModel?.name}」不具备视觉识图能力
-                        </div>
-                        <div
-                          className="text-[11px] leading-relaxed"
-                          style={{ color: 'var(--t-text-secondary)' }}
-                        >
-                          该模型仅支持文本推理，无法识别食物或配料表图片。请前往「多模态AI配置」更换支持视觉识图的模型（如 GPT-4o、Gemini、Claude、Qwen-VL 或 GLM-4V）。
-                        </div>
-                      </div>
+              {hasApiKey && visionUnsupportedHit && !scanResult && (
+                <div className="t-card-muted rounded-2xl p-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: 'var(--t-danger)' }}
+                    />
+                    <div className="text-xs font-bold leading-snug">
+                      当前模型「{activeModel?.name}」不支持多模态，请重新配置
                     </div>
                   </div>
                   <button
@@ -1435,9 +1400,9 @@ export const DietModal: React.FC<DietModalProps> = ({
                       onClose();
                       onOpenSettings();
                     }}
-                    className="w-full py-2 rounded-xl t-btn-accent text-xs font-bold active:scale-[0.98] transition"
+                    className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0 active:scale-[0.98] transition"
                   >
-                    前往更换多模态模型
+                    重新配置
                   </button>
                 </div>
               )}
@@ -1599,8 +1564,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                           >
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                             <span>
-                              将超出本餐碳水建议上限（{projectedCarb} / {currentSlotCarb.maxSafeG}
-                              g），建议采用推荐食用量以平稳餐后血糖
+                              本餐碳水将达 {projectedCarb}g（上限 {currentSlotCarb.maxSafeG}g）
                             </span>
                           </div>
                         )}

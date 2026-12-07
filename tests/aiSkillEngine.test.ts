@@ -1,0 +1,531 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  APP_BUNDLED_RULES,
+  APP_BUNDLED_SKILLS,
+  VITALLITE_AI_SKILL_VERSION,
+  VITALLITE_EXPERT_SKILL_PROMPT,
+} from '../src/config/vitalliteAiSkill';
+import {
+  buildSkillProviderRequest,
+  estimateDeepSeekFlashOffPeakCostRmb,
+  estimateModelCostRmb,
+  estimatePeakCostRmb,
+  getAiUsageTelemetry,
+  getTaskMaxTokens,
+  normalizeModelEndpoint,
+  resetModelParamCompatForTests,
+  resolveAiThinkingLevel,
+  sanitizeApiKey,
+  type AiSkillTaskType,
+  type AiThinkingLevel,
+} from '../src/services/aiSkillEngine';
+import {
+  analyzeFoodPhoto,
+  analyzeWaterPhoto,
+  callMultimodalModel,
+  searchFoodNutritionWithAI,
+} from '../src/services/visionService';
+import { verifyCountryStandardsWithAI } from '../src/services/standardVerifierService';
+import type { VisionApiSettings, VisionModelItem } from '../src/types/health';
+
+class MemoryStorage {
+  private map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.has(key) ? this.map.get(key)! : null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, String(value));
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  clear(): void {
+    this.map.clear();
+  }
+}
+
+const DEEPSEEK_MODEL: VisionModelItem = {
+  id: 'm-ds-flash',
+  name: 'ybl',
+  provider: 'openai_compatible',
+  endpoint: 'https://api.deepseek.com/chat/completions',
+  model: 'deepseek-flash',
+  apiKey: 'sk-test-ds',
+  supportsVision: true,
+};
+
+const CLAUDE_MODEL: VisionModelItem = {
+  id: 'm-claude',
+  name: 'Claude',
+  provider: 'anthropic',
+  endpoint: 'https://api.anthropic.com/v1/messages',
+  model: 'claude-sonnet-4-5',
+  apiKey: 'sk-ant-test',
+  supportsVision: true,
+};
+
+const GEMINI_MODEL: VisionModelItem = {
+  id: 'm-gemini',
+  name: 'Gemini',
+  provider: 'gemini',
+  endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+  model: 'gemini-2.5-flash',
+  apiKey: 'AIza-test',
+  supportsVision: true,
+};
+
+test('resolveAiThinkingLevel automatically classifies tasks into low, high, and max tiers', () => {
+  // low
+  assert.equal(resolveAiThinkingLevel({ task: 'WATER_PHOTO' }), 'low');
+  assert.equal(resolveAiThinkingLevel({ task: 'HANDWRITING_OCR' }), 'low');
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_PHOTO', photoMode: 'nutrition_label' }), 'low');
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_SEARCH', query: '鲱鱼' }), 'low');
+  assert.equal(resolveAiThinkingLevel({ task: 'QUICK_FOOD_PARSE', query: '一个鸡蛋' }), 'low');
+
+  // high
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_PHOTO', photoMode: 'fresh_food' }), 'high');
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_PHOTO', photoMode: 'auto' }), 'high');
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_SEARCH', query: '宫保鸡丁盖饭' }), 'high');
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_SEARCH', query: '瑞幸生椰拿铁少糖' }), 'high');
+  assert.equal(resolveAiThinkingLevel({ task: 'QUICK_FOOD_PARSE', query: '两片全麦面包和一杯无糖拿铁' }), 'high');
+  assert.equal(
+    resolveAiThinkingLevel({ task: 'TOILET_REVIEW', bowelCount: 0, urinationCount: 0, foodCount: 0 }),
+    'high'
+  );
+
+  // max: national official standards, holistic daily synthesis, clinical toilet correlation, clinical queries
+  assert.equal(resolveAiThinkingLevel({ task: 'COUNTRY_STD' }), 'max');
+  assert.equal(resolveAiThinkingLevel({ task: 'EXERCISE_REC' }), 'max');
+  assert.equal(
+    resolveAiThinkingLevel({ task: 'TOILET_REVIEW', bowelCount: 1, urinationCount: 4, foodCount: 3 }),
+    'max'
+  );
+  assert.equal(
+    resolveAiThinkingLevel({ task: 'TOILET_REVIEW', hasClinicalAlert: true, bowelCount: 0 }),
+    'max'
+  );
+  assert.equal(resolveAiThinkingLevel({ task: 'FOOD_SEARCH', query: '糖尿病低升糖主食配比' }), 'max');
+});
+
+test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-identical immutable Skill system prefix', () => {
+  resetModelParamCompatForTests();
+
+  const dsLow = buildSkillProviderRequest({
+    model: DEEPSEEK_MODEL,
+    userPrompt: 'T:WP',
+    task: 'WATER_PHOTO',
+    thinkingLevel: 'low',
+  });
+  const dsMax = buildSkillProviderRequest({
+    model: DEEPSEEK_MODEL,
+    userPrompt: 'T:CS\nc=CN(中国)|g=M|a=26',
+    task: 'COUNTRY_STD',
+    thinkingLevel: 'max',
+  });
+
+  const dsLowMsgs = dsLow.body.messages as Array<{ role: string; content: string }>;
+  const dsMaxMsgs = dsMax.body.messages as Array<{ role: string; content: string }>;
+  assert.equal(dsLowMsgs[0].role, 'system');
+  assert.equal(dsLowMsgs[0].content, VITALLITE_EXPERT_SKILL_PROMPT);
+  assert.equal(dsMaxMsgs[0].content, dsLowMsgs[0].content, 'system prefix must be byte-identical across tasks');
+  assert.equal(dsLow.body.reasoning_effort, 'low');
+  assert.deepEqual(dsLow.body.thinking, { type: 'enabled' });
+  assert.deepEqual(dsLow.body.response_format, { type: 'json_object' });
+  assert.equal('temperature' in dsLow.body, false, 'DeepSeek thinking calls should omit ignored temperature');
+  assert.equal('prompt_cache_key' in dsLow.body, false, 'DeepSeek native API does not use prompt_cache_key');
+  assert.equal(dsLow.body.max_tokens, getTaskMaxTokens('WATER_PHOTO', 'low'));
+  assert.equal(dsLow.body.max_tokens, 100);
+  assert.equal(dsMax.body.reasoning_effort, 'max');
+  assert.equal(dsMax.body.max_tokens, getTaskMaxTokens('COUNTRY_STD', 'max'));
+
+  // Verify GitHub skills & rules are bundled cleanly without YAML frontmatter
+  assert.deepEqual(
+    APP_BUNDLED_SKILLS.map((s) => s.id),
+    ['clinical-nutrition', 'nutrition-analyzer', 'prompt-caching-strategy']
+  );
+  assert.deepEqual(
+    APP_BUNDLED_RULES.map((r) => r.id),
+    ['clinical-safety-and-standards', 'token-output-compression', 'prompt-caching-invariants']
+  );
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('alexclowe/awesome-claude-cowork-plugins'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('sickn33/agentic-awesome-skills'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('affaan-m/ECC'));
+  assert.ok(!VITALLITE_EXPERT_SKILL_PROMPT.includes('\n---\nname:'), 'YAML frontmatter should be stripped');
+
+  // Non-DeepSeek OpenAI-compatible sends prompt_cache_key + response_format
+  const openAiReq = buildSkillProviderRequest({
+    model: {
+      ...DEEPSEEK_MODEL,
+      id: 'm-oa',
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      model: 'gpt-5-mini',
+    },
+    userPrompt: 'T:WP',
+    task: 'WATER_PHOTO',
+    thinkingLevel: 'low',
+  });
+  assert.equal(openAiReq.body.prompt_cache_key, VITALLITE_AI_SKILL_VERSION);
+  assert.deepEqual(openAiReq.body.response_format, { type: 'json_object' });
+
+  // Anthropic explicit cache_control + adaptive effort
+  const claudeMax = buildSkillProviderRequest({
+    model: CLAUDE_MODEL,
+    userPrompt: 'T:ER\nc=CN',
+    task: 'EXERCISE_REC',
+    thinkingLevel: 'max',
+  });
+  const claudeSys = claudeMax.body.system as Array<{ type: string; text: string; cache_control?: { type: string } }>;
+  assert.equal(claudeSys[0].text, VITALLITE_EXPERT_SKILL_PROMPT);
+  assert.deepEqual(claudeSys[0].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(claudeMax.body.thinking, { type: 'adaptive' });
+  assert.deepEqual(claudeMax.body.output_config, { effort: 'max' });
+
+  // Gemini system_instruction + thinkingConfig + JSON mode
+  const gemLow = buildSkillProviderRequest({
+    model: GEMINI_MODEL,
+    userPrompt: 'T:WP',
+    task: 'WATER_PHOTO',
+    thinkingLevel: 'low',
+  });
+  const gemSys = gemLow.body.system_instruction as { parts: Array<{ text: string }> };
+  assert.equal(gemSys.parts[0].text, VITALLITE_EXPERT_SKILL_PROMPT);
+  const gemCfg = gemLow.body.generationConfig as {
+    thinkingConfig?: { thinkingLevel: string };
+    responseMimeType?: string;
+    maxOutputTokens: number;
+  };
+  assert.equal(gemCfg.thinkingConfig?.thinkingLevel, 'LOW');
+  assert.equal(gemCfg.responseMimeType, 'application/json');
+  assert.equal(gemCfg.maxOutputTokens, 100);
+});
+
+test('callMultimodalModel automatically degrades unsupported reasoning_effort=max and strips thinking blocks cleanly', async () => {
+  resetModelParamCompatForTests();
+  const prevFetch = globalThis.fetch;
+  const legacyOpenAi: VisionModelItem = {
+    id: 'm-oa',
+    name: 'OA',
+    provider: 'openai_compatible',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    model: 'o3-mini-custom',
+    apiKey: 'sk-oa-test',
+    supportsVision: true,
+  };
+
+  const sentEfforts: Array<unknown> = [];
+  let callIndex = 0;
+
+  try {
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      sentEfforts.push(parsed.reasoning_effort);
+      callIndex++;
+      if (callIndex === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { message: "Invalid value: 'max'. Supported values for reasoning_effort are 'low', 'medium', 'high'." },
+          }),
+          { status: 400 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"ok":1}' } }],
+          usage: {
+            prompt_tokens: 1700,
+            prompt_cache_hit_tokens: 1620,
+            completion_tokens: 12,
+          },
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const out = await callMultimodalModel('T:CS\nc=CN', legacyOpenAi, undefined, {
+      task: 'COUNTRY_STD',
+      thinkingLevel: 'max',
+    });
+    assert.equal(out, '{"ok":1}');
+    assert.deepEqual(sentEfforts, ['max', 'high']);
+
+    const tel = getAiUsageTelemetry();
+    assert.ok(tel.lastCacheHitRate > 0.9, `expected >90% cache hit rate, got ${tel.lastCacheHitRate}`);
+
+    // Anthropic: skip thinking block and return only text block
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          content: [
+            { type: 'thinking', thinking: 'internal clinical chain of thought...' },
+            { type: 'text', text: '{"c":"杯","m":300}' },
+          ],
+          usage: { input_tokens: 1650, cache_read_input_tokens: 1580, output_tokens: 10 },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+
+    const claudeOut = await callMultimodalModel('T:WP', CLAUDE_MODEL, undefined, {
+      task: 'WATER_PHOTO',
+      thinkingLevel: 'low',
+    });
+    assert.equal(claudeOut, '{"c":"杯","m":300}');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('compact minified JSON outputs parse cleanly and persistent cache eliminates duplicate API calls', async () => {
+  resetModelParamCompatForTests();
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+  const settings: VisionApiSettings = {
+    activeModelId: DEEPSEEK_MODEL.id,
+    models: [DEEPSEEK_MODEL],
+    enableOpenFoodFacts: false,
+  };
+
+  let fetchCount = 0;
+
+  try {
+    // 1. Compact food search + persistent cache hit on 2nd call
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      fetchCount++;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      assert.equal(body.reasoning_effort, 'low');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"r":[{"n":"鲱鱼(生)","b":"","cat":"海鲜","gi":"l","k":158,"p":18,"c":0,"f":9,"na":90,"g":150,"hg":100,"h":"1条150g"}]}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const first = await searchFoodNutritionWithAI('鲱鱼', 'all', settings);
+    assert.equal(first.length, 1);
+    assert.equal(first[0].name, '鲱鱼(生)');
+    assert.equal(first[0].libraryCategory, '海鲜');
+    assert.equal(first[0].giLevel, 'low');
+    assert.equal(first[0].per100g.kcal, 158);
+    assert.equal(fetchCount, 1);
+
+    // 2nd identical query hits persistent localStorage cache -> 0 API calls
+    const second = await searchFoodNutritionWithAI('鲱鱼', 'all', settings);
+    assert.equal(second[0].name, '鲱鱼(生)');
+    assert.equal(fetchCount, 1);
+
+    // 2. Compact water & food photo responses
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      const userMsg = (body.messages as Array<{ content: Array<{ text?: string }> }>)[1].content[0].text ?? '';
+      if (userMsg.startsWith('T:WP')) {
+        assert.equal(body.reasoning_effort, 'low');
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"c":"保温杯","m":350}' } }] }),
+          { status: 200 }
+        );
+      }
+      assert.equal(body.reasoning_effort, 'low');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"k":"l","n":"纯牛奶","b":"伊利","q":"纯牛奶","u":"j","v":274,"p":3.2,"c":4.8,"f":3.6,"na":60,"g":250}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const water = await analyzeWaterPhoto('data:image/jpeg;base64,AA==', settings);
+    assert.equal(water.containerName, '保温杯');
+    assert.equal(water.estimatedMl, 350);
+
+    const foodPhoto = await analyzeFoodPhoto('data:image/jpeg;base64,AA==', 'nutrition_label', settings, []);
+    assert.equal(foodPhoto.detectedKind, 'nutrition_label');
+    assert.equal(foodPhoto.name, '纯牛奶');
+    assert.equal(foodPhoto.per100g.kj, 274);
+    assert.ok(foodPhoto.per100g.kcal > 60 && foodPhoto.per100g.kcal < 70);
+
+    // 3. Country standards audit uses max thinking + compact tuple parsing
+    let stdCalls = 0;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      stdCalls++;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      assert.equal(body.reasoning_effort, 'max');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"s":"c","h":"各项符合中国最新国标","sm":"指标贴合中国膳食指南2022与DRIs2023。","it":[["BMI区间","符合","符合WS/T 428成人正常范围"],["每日热量与营养","符合","宏量供能比合理"]]}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const std1 = await verifyCountryStandardsWithAI({
+      countryCode: 'CN',
+      gender: 'male',
+      age: 26,
+      visionSettings: settings,
+      forceRefresh: true,
+    });
+    assert.equal(std1.overallStatus, 'consistent');
+    assert.equal(std1.headline, '各项符合中国最新国标');
+    assert.equal(std1.items.length, 2);
+    assert.equal(std1.items[0].appValue, '18.5-23.9');
+    assert.equal(stdCalls, 1);
+
+    const std2 = await verifyCountryStandardsWithAI({
+      countryCode: 'CN',
+      gender: 'male',
+      age: 26,
+      visionSettings: settings,
+    });
+    assert.equal(std2.headline, '各项符合中国最新国标');
+    assert.equal(stdCalls, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+  }
+});
+
+test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (even cold-start peak) and convert transparently for other models', () => {
+  // Compiled immutable prefix stays >1024 tokens (cacheable) while compact (~1,350 tokens)
+  assert.ok(
+    VITALLITE_EXPERT_SKILL_PROMPT.length >= 3600 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 5500,
+    `unexpected compiled Skill length: ${VITALLITE_EXPERT_SKILL_PROMPT.length}`
+  );
+
+  const cases: Array<[AiSkillTaskType, AiThinkingLevel]> = [
+    ['WATER_PHOTO', 'low'],
+    ['HANDWRITING_OCR', 'low'],
+    ['FOOD_PHOTO', 'low'],
+    ['FOOD_PHOTO', 'high'],
+    ['FOOD_SEARCH', 'low'],
+    ['FOOD_SEARCH', 'high'],
+    ['FOOD_SEARCH', 'max'],
+    ['QUICK_FOOD_PARSE', 'low'],
+    ['QUICK_FOOD_PARSE', 'high'],
+    ['COUNTRY_STD', 'max'],
+    ['TOILET_REVIEW', 'high'],
+    ['TOILET_REVIEW', 'max'],
+    ['EXERCISE_REC', 'max'],
+  ];
+
+  for (const [task, level] of cases) {
+    const cap = getTaskMaxTokens(task, level);
+    // Warm-cache Peak: ~1,200 cached prefix + 180 dynamic input + full max_tokens output
+    const warmPeakRmb = estimatePeakCostRmb(1380, 1200, cap);
+    // Cold-start Peak (0% cache hit): all 1,380 input tokens miss + full max_tokens output
+    const coldPeakRmb = estimatePeakCostRmb(1380, 0, cap);
+    // Warm-cache Off-Peak
+    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1380, 1200, cap);
+
+    assert.ok(
+      warmPeakRmb < 0.01,
+      `warm peak exceeded ¥0.01 for task=${task} level=${level}: ¥${warmPeakRmb.toFixed(5)}`
+    );
+    assert.ok(
+      coldPeakRmb < 0.01,
+      `cold-start peak exceeded ¥0.01 for task=${task} level=${level}: ¥${coldPeakRmb.toFixed(5)}`
+    );
+    assert.ok(warmOffPeakRmb < warmPeakRmb);
+  }
+
+  // Same token count converted to higher-priced flagship models (e.g. Claude Sonnet / GPT-4o) naturally exceeds ¥0.01
+  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 1380, 1200, 500);
+  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 1380, 1200, 500);
+  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 1380, 1200, 500);
+  assert.ok(dsFlashRmb < 0.005, `expected deepseek-flash < ¥0.005, got ¥${dsFlashRmb.toFixed(5)}`);
+  assert.ok(claudeSonnetRmb > 0.01, `expected claude-sonnet > ¥0.01, got ¥${claudeSonnetRmb.toFixed(5)}`);
+  assert.ok(gpt4oRmb > 0.01, `expected gpt-4o > ¥0.01, got ¥${gpt4oRmb.toFixed(5)}`);
+});
+
+test('normalizeModelEndpoint repairs common URL mistakes and callMultimodalModel handles length-stepdown & network errors cleanly', async () => {
+  resetModelParamCompatForTests();
+  assert.equal(
+    normalizeModelEndpoint('openai_compatible', 'api.deepseek.com', 'deepseek-flash'),
+    'https://api.deepseek.com/chat/completions'
+  );
+  assert.equal(
+    normalizeModelEndpoint('openai_compatible', ' https://api.deepseek.com/v1/ ', 'deepseek-flash'),
+    'https://api.deepseek.com/v1/chat/completions'
+  );
+  assert.equal(
+    normalizeModelEndpoint('openai_compatible', 'https://api.deepseek.com/chat/completio\u200B', 'deepseek-flash'),
+    'https://api.deepseek.com/chat/completions'
+  );
+  assert.equal(sanitizeApiKey(' sk-abc\u200B\r\n '), 'sk-abc');
+
+  const prevFetch = globalThis.fetch;
+  try {
+    // 1. finish_reason=length with empty content automatically steps down max -> high
+    const seenLevels: unknown[] = [];
+    let idx = 0;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenLevels.push(body.reasoning_effort);
+      idx++;
+      if (idx === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'length', message: { content: '' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: '{"s":"c","h":"ok"}' } }],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const text = await callMultimodalModel('T:CS\nc=CN', DEEPSEEK_MODEL, undefined, {
+      task: 'COUNTRY_STD',
+      thinkingLevel: 'max',
+    });
+    assert.equal(text, '{"s":"c","h":"ok"}');
+    assert.deepEqual(seenLevels, ['max', 'high']);
+
+    // 2. Raw browser TypeError('Failed to fetch') turns into friendly Chinese network error
+    globalThis.fetch = (async () => {
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        callMultimodalModel('T:WP', DEEPSEEK_MODEL, undefined, {
+          task: 'WATER_PHOTO',
+          thinkingLevel: 'low',
+        }),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === '网络连接失败，请检查接口地址或代理网络' &&
+        !/failed to fetch/i.test(err.message)
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

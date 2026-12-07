@@ -1,4 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import {
+  dampElasticPull,
+  ELASTIC_EDGE_EPS,
+  stepElasticGesture,
+} from '../utils/elasticScrollMath';
 
 interface ElasticScrollViewProps {
   as?: 'main' | 'div';
@@ -15,9 +20,9 @@ interface ElasticScrollViewProps {
 /**
  * 仿 iOS 液态物理弹性回弹滚动视图（全链路同步手机系统原生刷新率 60/90/120/144Hz）：
  * - 拉动位移通过 requestAnimationFrame 合并对齐每一帧 vsync，避免高频触控撕裂；
- * - 松手回弹采用基于真实帧时间 dt 的阻尼弹簧物理积分，在任意系统刷新率下保持丝滑一致的物理手感；
- * - 支持跨界面架构切换无缝保持当前页面滚动位置（如设置页切换界面架构时原地不动）；
- * - 一屏可完整展示时双向回弹；超出一屏时正常满帧滚动，顶/底边均触发回弹。
+ * - 松手回弹与接管态惯性滑动采用基于真实帧时间 dt 的阻尼物理积分，保持原生丝滑手感；
+ * - 手指按住屏幕滑到底部或顶部后不松开，继续反向或反复上下滑动时无缝接管真实 scrollTop，永不锁死；
+ * - 支持跨界面架构切换无缝保持当前页面滚动位置（如设置页切换界面架构时原地不动）。
  */
 export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
   as = 'main',
@@ -75,24 +80,20 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
 
     let startX = 0;
     let startY = 0;
-    let startAtTop = false;
-    let startAtBottom = false;
-    let startFitsOneScreen = false;
-    let edgeAnchorY: number | null = null;
-    let bounceDir: 'top' | 'bottom' | 'both' | null = null;
+    let lastY = 0;
+    let lastMoveTs = 0;
+    // 手指纵向瞬时速度（px/s，向下为正，向上为负）
+    let fingerVelocityY = 0;
+    let rawOverscroll = 0;
     let pullY = 0;
     let pendingPullY: number | null = null;
     let dragRafId: number | null = null;
     let springRafId: number | null = null;
+    let momentumRafId: number | null = null;
+    // 当本次手势调用过 preventDefault 后，浏览器会停止原生滚动直至松手，因此由本视图持续无缝驱动 scrollTop 与弹性回弹
+    let manualScrollActive = false;
     let lockedHorizontal = false;
     let ignoreTouch = false;
-
-    const MAX_PULL = 90;
-    const DAMP_FACTOR = 175;
-    const EDGE_EPS = 4;
-
-    const damp = (delta: number) =>
-      Math.sign(delta) * (MAX_PULL * (1 - Math.exp(-Math.abs(delta) / DAMP_FACTOR)));
 
     const stopAnimations = () => {
       if (dragRafId !== null) {
@@ -102,6 +103,10 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       if (springRafId !== null) {
         cancelAnimationFrame(springRafId);
         springRafId = null;
+      }
+      if (momentumRafId !== null) {
+        cancelAnimationFrame(momentumRafId);
+        momentumRafId = null;
       }
       pendingPullY = null;
     };
@@ -146,6 +151,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         if (Math.abs(pos) < 0.35 && Math.abs(vel) < 4) {
           springRafId = null;
           pullY = 0;
+          rawOverscroll = 0;
           inner.style.transform = '';
           inner.style.willChange = 'auto';
           return;
@@ -159,12 +165,60 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       springRafId = requestAnimationFrame(step);
     };
 
+    // 手势接管模式下松手后的丝滑惯性滑行（遇顶/底边柔和触发微回弹）
+    const runMomentumScroll = (initialFingerVelY: number) => {
+      stopAnimations();
+      // scrollTop 变化方向与手指移动方向相反
+      let scrollVel = -initialFingerVelY;
+      let lastTs = performance.now();
+      const friction = 3.2;
+
+      const step = (now: number) => {
+        const dt = Math.min(0.032, Math.max(0.002, (now - lastTs) / 1000));
+        lastTs = now;
+
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (maxScroll <= ELASTIC_EDGE_EPS) {
+          momentumRafId = null;
+          return;
+        }
+
+        const nextTop = scroller.scrollTop + scrollVel * dt;
+        if (nextTop < 0) {
+          scroller.scrollTop = 0;
+          momentumRafId = null;
+          const bump = dampElasticPull(Math.min(48, Math.abs(scrollVel) * 0.045));
+          if (bump >= 1.5) runSpringBack(bump);
+          return;
+        }
+        if (nextTop > maxScroll) {
+          scroller.scrollTop = maxScroll;
+          momentumRafId = null;
+          const bump = dampElasticPull(-Math.min(48, Math.abs(scrollVel) * 0.045));
+          if (Math.abs(bump) >= 1.5) runSpringBack(bump);
+          return;
+        }
+
+        scroller.scrollTop = nextTop;
+        scrollVel *= Math.exp(-friction * dt);
+
+        if (Math.abs(scrollVel) < 28) {
+          momentumRafId = null;
+          return;
+        }
+
+        momentumRafId = requestAnimationFrame(step);
+      };
+
+      momentumRafId = requestAnimationFrame(step);
+    };
+
     const getScrollState = () => {
-      const fitsOneScreen = scroller.scrollHeight <= scroller.clientHeight + EDGE_EPS;
-      const atTop = scroller.scrollTop <= EDGE_EPS;
-      const atBottom =
-        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - EDGE_EPS;
-      return { fitsOneScreen, atTop, atBottom };
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const fitsOneScreen = maxScroll <= ELASTIC_EDGE_EPS;
+      const atTop = scroller.scrollTop <= ELASTIC_EDGE_EPS;
+      const atBottom = scroller.scrollTop >= maxScroll - ELASTIC_EDGE_EPS;
+      return { maxScroll, fitsOneScreen, atTop, atBottom };
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -177,16 +231,14 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       stopAnimations();
       ignoreTouch = false;
       lockedHorizontal = false;
-      edgeAnchorY = null;
-      bounceDir = null;
+      manualScrollActive = false;
+      rawOverscroll = 0;
       pullY = 0;
+      fingerVelocityY = 0;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
-
-      const st = getScrollState();
-      startFitsOneScreen = st.fitsOneScreen;
-      startAtTop = st.atTop;
-      startAtBottom = st.atBottom;
+      lastY = startY;
+      lastMoveTs = performance.now();
 
       if (inner.style.transform) {
         inner.style.transform = '';
@@ -200,66 +252,85 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       const curY = e.touches[0].clientY;
       const dx = curX - startX;
       const dy = curY - startY;
+      const stepY = curY - lastY;
+      const now = performance.now();
+      const dtSec = Math.max(0.004, (now - lastMoveTs) / 1000);
+      lastY = curY;
+      lastMoveTs = now;
 
-      if (!lockedHorizontal && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (!manualScrollActive && !lockedHorizontal && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         lockedHorizontal = true;
       }
       if (lockedHorizontal) return;
+      if (stepY === 0) return;
+
+      // 指数平滑估算松手前手指速度（供接管态惯性滑动）
+      const instVel = stepY / dtSec;
+      fingerVelocityY = fingerVelocityY * 0.45 + instVel * 0.55;
 
       const st = getScrollState();
 
-      if (!bounceDir) {
-        if (!st.atTop && startAtTop && scroller.scrollTop > EDGE_EPS) {
-          startAtTop = false;
+      if (manualScrollActive) {
+        // 已接管本次触摸：无论滑到顶还是底后不松手反向拖拽，持续驱动 scrollTop 与弹性位移
+        if (e.cancelable) e.preventDefault();
+        const next = stepElasticGesture({
+          scrollTop: scroller.scrollTop,
+          maxScroll: st.maxScroll,
+          rawOverscroll,
+          stepY,
+        });
+        if (next.scrollTop !== scroller.scrollTop) {
+          scroller.scrollTop = next.scrollTop;
         }
-        if (
-          !st.atBottom &&
-          startAtBottom &&
-          scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - EDGE_EPS
-        ) {
-          startAtBottom = false;
-        }
+        rawOverscroll = next.rawOverscroll;
+        pullY = next.pullY;
+        schedulePullTransform(pullY);
+        return;
+      }
 
-        if (startFitsOneScreen || st.fitsOneScreen) {
-          if (Math.abs(dy) >= 3) {
-            bounceDir = 'both';
-            edgeAnchorY = startY;
+      // 尚未接管前，按当前帧滑动方向判断是否触碰边界或单屏弹性区
+      const wantsOverscroll =
+        (st.fitsOneScreen && Math.abs(dy) >= 3) ||
+        (st.atTop && stepY > 0) ||
+        (st.atBottom && stepY < 0);
+
+      if (wantsOverscroll) {
+        if (e.cancelable) {
+          e.preventDefault();
+          manualScrollActive = true;
+          const next = stepElasticGesture({
+            scrollTop: scroller.scrollTop,
+            maxScroll: st.maxScroll,
+            rawOverscroll,
+            stepY,
+          });
+          if (next.scrollTop !== scroller.scrollTop) {
+            scroller.scrollTop = next.scrollTop;
           }
-        } else if ((startAtTop || st.atTop) && dy > 3) {
-          bounceDir = 'top';
-          edgeAnchorY = startAtTop ? startY : curY;
-        } else if ((startAtBottom || st.atBottom) && dy < -3) {
-          bounceDir = 'bottom';
-          edgeAnchorY = startAtBottom ? startY : curY;
-        }
-      }
-
-      if (!bounceDir || edgeAnchorY === null) return;
-
-      const excess = curY - edgeAnchorY;
-
-      if (bounceDir === 'top' && excess <= 0) {
-        bounceDir = null;
-        edgeAnchorY = null;
-        if (pullY !== 0) {
-          pullY = 0;
-          schedulePullTransform(0);
-        }
-        return;
-      }
-      if (bounceDir === 'bottom' && excess >= 0) {
-        bounceDir = null;
-        edgeAnchorY = null;
-        if (pullY !== 0) {
-          pullY = 0;
-          schedulePullTransform(0);
+          rawOverscroll = next.rawOverscroll;
+          pullY = next.pullY;
+          schedulePullTransform(pullY);
+        } else {
+          // 浏览器原生滚动尚在进行且本次 touchmove 不可取消：仅叠加视觉阻尼，不篡改 scrollTop 避免双倍滚动
+          rawOverscroll += stepY;
+          pullY = dampElasticPull(rawOverscroll);
+          schedulePullTransform(pullY);
         }
         return;
       }
 
-      if (e.cancelable) e.preventDefault();
-      pullY = damp(excess);
-      schedulePullTransform(pullY);
+      // 若之前处于不可取消的视觉阻尼态且手指反向回拉，先平滑归零弹性位移再交由原生滚动继续
+      if (rawOverscroll !== 0) {
+        const nextRaw = rawOverscroll + stepY;
+        if (Math.sign(nextRaw) !== Math.sign(rawOverscroll) || Math.abs(nextRaw) < 0.5) {
+          rawOverscroll = 0;
+          pullY = 0;
+        } else {
+          rawOverscroll = nextRaw;
+          pullY = dampElasticPull(rawOverscroll);
+        }
+        schedulePullTransform(pullY);
+      }
     };
 
     const onTouchEnd = () => {
@@ -267,10 +338,20 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         ignoreTouch = false;
         return;
       }
-      bounceDir = null;
-      edgeAnchorY = null;
+      const wasManual = manualScrollActive;
+      const releaseVelY = performance.now() - lastMoveTs < 95 ? fingerVelocityY : 0;
+      manualScrollActive = false;
+      rawOverscroll = 0;
+      fingerVelocityY = 0;
+
       if (Math.abs(pullY) >= 0.5) {
         runSpringBack(pullY);
+      } else if (wasManual && Math.abs(releaseVelY) > 140) {
+        stopAnimations();
+        pullY = 0;
+        inner.style.transform = '';
+        inner.style.willChange = 'auto';
+        runMomentumScroll(releaseVelY);
       } else {
         stopAnimations();
         pullY = 0;

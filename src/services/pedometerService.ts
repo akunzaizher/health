@@ -1,35 +1,62 @@
 import type { CountryCode } from '../types/health';
+import {
+  resolveNativePedometerBridge,
+  type NativeSensorMode,
+  type NativeStepSyncResult,
+} from './nativePedometerBridge';
 
 export type GaitActivityType = 'idle' | 'slow_walk' | 'walk' | 'brisk_walk' | 'run';
+
+export type PedometerSensorMode = NativeSensorMode | 'generic_sensor' | 'devicemotion';
 
 export interface PedometerTelemetry {
   activity: GaitActivityType;
   cadenceSpm: number; // 实时步频（步/分钟）
   isOffline: boolean;
-  sensorMode: 'generic_sensor' | 'devicemotion' | 'native_bridge';
+  sensorMode: PedometerSensorMode;
   wakeLockActive: boolean;
+  /** 是否运行在具备后台/关闭应用持续计步能力的原生硬件协处理器模式 */
+  backgroundCapable: boolean;
+  /** 非致命传感器提示（例如桌面端无加速度计），不会强制关闭计步状态 */
+  sensorWarning?: string | null;
+}
+
+export interface PedometerStopOptions {
+  /**
+   * 仅当用户主动点击“关闭”时设为 true。
+   * 应用卸载、关闭页面或 React 严格模式清理时保持 false，不清除持久化开关且不终止原生后台服务。
+   */
+  persistDisabled?: boolean;
 }
 
 export interface PedometerController {
-  stop: () => void;
+  stop: (options?: PedometerStopOptions) => void;
+  syncNow: () => Promise<void>;
+}
+
+export interface PedometerLifecycleOptions {
+  /** 原生硬件计步器同步回来的按日步数（含退到后台或关闭应用期间走出的全部步数） */
+  onDailyStepsSync?: (dailySteps: Record<string, number>) => void;
+  /** 页面即将进入后台或关闭（visibilitychange->hidden / pagehide），用于同步持久化当前步数 */
+  onBeforeHide?: () => void;
+  /** 传感器探针超时时间（默认 2800ms） */
+  probeTimeoutMs?: number;
 }
 
 export type PedometerSupportState = 'supported' | 'needs_https' | 'unsupported';
 
-const PEDOMETER_PREF_KEY = 'vitallite_pedometer_enabled_v2';
+const PEDOMETER_PREF_KEY = 'vitallite_pedometer_enabled_v3';
 
+/**
+ * 实时计步默认始终开启（无开关关闭入口）。
+ */
 export function getSavedPedometerEnabled(): boolean {
-  try {
-    return window.localStorage.getItem(PEDOMETER_PREF_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return true;
 }
 
-export function setSavedPedometerEnabled(enabled: boolean): void {
+export function setSavedPedometerEnabled(_enabled: boolean): void {
   try {
-    if (enabled) window.localStorage.setItem(PEDOMETER_PREF_KEY, '1');
-    else window.localStorage.removeItem(PEDOMETER_PREF_KEY);
+    window.localStorage.setItem(PEDOMETER_PREF_KEY, '1');
   } catch {
     // 忽略隐私模式存储受限
   }
@@ -37,16 +64,23 @@ export function setSavedPedometerEnabled(enabled: boolean): void {
 
 export function checkPedometerSupport(): PedometerSupportState {
   if (typeof window === 'undefined') return 'unsupported';
-  const hasNativeBridge = Boolean(
-    (window as unknown as { __VITALLITE_NATIVE_PEDOMETER__?: unknown }).__VITALLITE_NATIVE_PEDOMETER__
-  );
-  if (hasNativeBridge) return 'supported';
+  if (resolveNativePedometerBridge()) return 'supported';
   const hasMotion = 'DeviceMotionEvent' in window || 'Accelerometer' in window;
   if (!hasMotion) return 'unsupported';
   if (!window.isSecureContext && window.location.hostname !== 'localhost') {
     return 'needs_https';
   }
   return 'supported';
+}
+
+export function requiresMotionGesturePermission(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (resolveNativePedometerBridge()) return false;
+  const DME =
+    typeof DeviceMotionEvent !== 'undefined'
+      ? (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
+      : null;
+  return Boolean(DME && typeof DME.requestPermission === 'function');
 }
 
 /* ============================================================================
@@ -147,6 +181,13 @@ export class BiomechanicalStepDetector {
     this.recentAmps = [];
     this.currentActivity = 'idle';
     this.currentCadence = 0;
+  }
+
+  /**
+   * 切到后台或重新回到前台时重置瞬态滤波器与时间戳，避免旧时间戳引发误计或卡死
+   */
+  public resetTransientGait(): void {
+    this.reset();
   }
 
   public getStatus(): { activity: GaitActivityType; cadenceSpm: number } {
@@ -420,22 +461,22 @@ interface GenericSensorLike {
   removeEventListener: (ev: string, cb: () => void) => void;
 }
 
-interface NativePedometerBridge {
-  start: (onStepsDelta: (delta: number) => void) => void;
-  stop: () => void;
-}
-
 /**
- * 启动基于人体运动学的实时步态计步器：
- * - 优先使用原生桥接（若未来封装为 Capacitor/原生壳可直连硬件协处理器后台计步）；
- * - 其次使用 Generic Sensor API (Accelerometer 50Hz) 或 DeviceMotionEvent；
- * - 全程本地计算，断网/离线 100% 可用；前台开启期间可选申请 Wake Lock 防自动休眠；
- * - 连续 5 步规律步行/快走/慢走/奔跑确认后才输出步数，彻底消除轻微晃动手机误计步。
+ * 启动实时计步引擎：
+ * 1. 若运行在 Capacitor Android/iOS 原生 App 内，直连硬件计步协处理器（Android TYPE_STEP_COUNTER + 前台服务 / iOS CMPedometer）：
+ *    - 退出到后台、锁屏、甚至彻底关闭应用后硬件协处理器持续计步；
+ *    - 切回前台或重新打开应用时自动同步并补齐期间所有步数；
+ *    - 页面卸载/关闭 WebView 不会停止后台硬件服务，仅用户主动点击“关闭”时停用。
+ * 2. 若运行在纯浏览器 / PWA：
+ *    - 优先使用 Generic Sensor API (Accelerometer 50Hz)，异常或无数据时自动降级 DeviceMotionEvent；
+ *    - 切回前台（visibilitychange / pageshow / focus）自动重建被浏览器挂起的传感器并恢复 Wake Lock；
+ *    - 退后台/关闭前触发 onBeforeHide 同步持久化步数，卸载不清除“默认开启”偏好，下次打开自动续接。
  */
 export async function startRealtimePedometer(
   onStep: (deltaSteps: number, telemetry: PedometerTelemetry) => void,
   onError?: (msg: string) => void,
-  onTelemetry?: (telemetry: PedometerTelemetry) => void
+  onTelemetry?: (telemetry: PedometerTelemetry) => void,
+  options?: PedometerLifecycleOptions
 ): Promise<PedometerController | null> {
   const support = checkPedometerSupport();
   if (support === 'unsupported') {
@@ -443,40 +484,137 @@ export async function startRealtimePedometer(
     return null;
   }
   if (support === 'needs_https') {
-    onError?.(
-      '手机浏览器仅在 HTTPS 安全网址下允许调用计步传感器，请通过 HTTPS 访问（或离线打开已安装的 PWA）'
-    );
+    onError?.('当前设备需在 HTTPS 安全网址下才能使用计步传感器');
     return null;
   }
 
-  // 0. 若运行在支持原生硬件计步桥接的容器（如 Capacitor Android/iOS 原生壳），直连系统硬件步数协处理器
-  const nativeBridge = (
-    window as unknown as { __VITALLITE_NATIVE_PEDOMETER__?: NativePedometerBridge }
-  ).__VITALLITE_NATIVE_PEDOMETER__;
-  if (nativeBridge && typeof nativeBridge.start === 'function') {
+  // 0. 优先走原生硬件协处理器桥接（Capacitor Android/iOS 或自定义原生壳）
+  const nativeBridge = resolveNativePedometerBridge();
+  if (nativeBridge) {
     setSavedPedometerEnabled(true);
-    const baseTel: PedometerTelemetry = {
-      activity: 'walk',
-      cadenceSpm: 0,
-      isOffline: !navigator.onLine,
-      sensorMode: 'native_bridge',
+    let stopped = false;
+    let activeMode: PedometerSensorMode = nativeBridge.sensorMode;
+    let lastActivity: GaitActivityType = 'idle';
+    let lastCadenceSpm = 0;
+    let lastSyncAt = 0;
+
+    const buildNativeTelemetry = (warning?: string | null): PedometerTelemetry => ({
+      activity: lastActivity,
+      cadenceSpm: lastCadenceSpm,
+      isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+      sensorMode: activeMode,
       wakeLockActive: false,
-    };
-    onTelemetry?.(baseTel);
-    nativeBridge.start((delta) => {
-      if (delta > 0) {
-        onStep(delta, { ...baseTel, isOffline: !navigator.onLine });
-      }
+      backgroundCapable: true,
+      sensorWarning: warning ?? null,
     });
+
+    const applySyncResult = (res: NativeStepSyncResult | null | undefined) => {
+      if (!res || stopped) return;
+      if (res.sensorMode) activeMode = res.sensorMode;
+      if (res.permissionState === 'denied') {
+        onError?.('当前设备未获得运动传感器授权，请在系统设置中允许访问身体活动数据');
+        return;
+      }
+      if (res.dailySteps && Object.keys(res.dailySteps).length > 0) {
+        options?.onDailyStepsSync?.(res.dailySteps);
+      }
+      onTelemetry?.(buildNativeTelemetry());
+    };
+
+    const runSync = async (force = false) => {
+      if (stopped || typeof nativeBridge.sync !== 'function') return;
+      const now = Date.now();
+      if (!force && now - lastSyncAt < 800) return;
+      lastSyncAt = now;
+      try {
+        const res = await nativeBridge.sync();
+        applySyncResult(res);
+      } catch {
+        // 静默忽略单次同步异常，下次恢复重试
+      }
+    };
+
+    let detachNativeListener: (() => void) | undefined;
+    try {
+      const started = await nativeBridge.start((ev) => {
+        if (stopped) return;
+        if (ev.activity) lastActivity = ev.activity;
+        if (typeof ev.cadenceSpm === 'number') lastCadenceSpm = ev.cadenceSpm;
+
+        const tel = buildNativeTelemetry();
+        if (ev.date && typeof ev.todaySteps === 'number' && ev.todaySteps > 0) {
+          options?.onDailyStepsSync?.({ [ev.date]: ev.todaySteps });
+          onTelemetry?.(tel);
+        } else if (typeof ev.delta === 'number' && ev.delta > 0) {
+          onStep(ev.delta, tel);
+          onTelemetry?.(tel);
+        } else {
+          onTelemetry?.(tel);
+        }
+      });
+      detachNativeListener = started.detach;
+      if (started.syncResult) {
+        applySyncResult(started.syncResult);
+      } else {
+        await runSync(true);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : '启动原生硬件计步失败，请检查系统运动与健身权限';
+      onError?.(msg);
+      return null;
+    }
+
+    onTelemetry?.(buildNativeTelemetry());
+
+    const onVisibility = () => {
+      if (stopped) return;
+      if (document.visibilityState === 'hidden') {
+        options?.onBeforeHide?.();
+      } else if (document.visibilityState === 'visible') {
+        void runSync(false);
+      }
+    };
+    const onPageHide = () => {
+      if (!stopped) options?.onBeforeHide?.();
+    };
+    const onPageShow = () => {
+      if (!stopped) void runSync(false);
+    };
+    const onFocus = () => {
+      if (!stopped) void runSync(false);
+    };
+    const onNet = () => {
+      if (!stopped) onTelemetry?.(buildNativeTelemetry());
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onNet);
+    window.addEventListener('offline', onNet);
+
     return {
-      stop: () => {
-        setSavedPedometerEnabled(false);
-        nativeBridge.stop();
+      syncNow: async () => {
+        await runSync(true);
+      },
+      stop: (_stopOpts?: PedometerStopOptions) => {
+        stopped = true;
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener('online', onNet);
+        window.removeEventListener('offline', onNet);
+        detachNativeListener?.();
       },
     };
   }
 
-  // iOS 13+ 显式请求运动传感器权限
+  // 1. iOS Safari/PWA 13+ 显式请求运动传感器权限
   const DME = DeviceMotionEvent as unknown as {
     requestPermission?: () => Promise<'granted' | 'denied'>;
   };
@@ -484,23 +622,36 @@ export async function startRealtimePedometer(
     try {
       const perm = await DME.requestPermission();
       if (perm !== 'granted') {
-        onError?.('未获得手机运动传感器授权，请在浏览器设置中允许动作与方向访问');
+        onError?.('当前设备未获得运动传感器授权，请在浏览器设置中允许访问');
         return null;
       }
     } catch {
-      onError?.('请求运动传感器权限失败，请重试');
+      onError?.('当前设备请求运动传感器权限失败');
       return null;
     }
   }
 
   const detector = new BiomechanicalStepDetector();
+  const probeTimeoutMs = options?.probeTimeoutMs ?? 2800;
   let stopped = false;
   let receivedAnyEvent = false;
-  let sensorMode: PedometerTelemetry['sensorMode'] = 'devicemotion';
+  let lastEventAtMs = 0;
+  let wasHidden = false;
+  let sensorMode: PedometerSensorMode = 'devicemotion';
+  let sensorWarning: string | null = null;
   let wakeLockSentinel: { release: () => Promise<void> } | null = null;
   let lastTelPush = 0;
 
+  let accelSensor: GenericSensorLike | null = null;
+  let accelReadingHandler: (() => void) | null = null;
+  let accelErrorHandler: (() => void) | null = null;
+  let usingGenericSensor = false;
+  let motionAttached = false;
+  let probeTimer: number | null = null;
+  let fallbackProbeTimer: number | null = null;
+
   const pushTelemetry = (force = false) => {
+    if (stopped) return;
     const now = performance.now();
     if (!force && now - lastTelPush < 800) return;
     lastTelPush = now;
@@ -511,16 +662,33 @@ export async function startRealtimePedometer(
       isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
       sensorMode,
       wakeLockActive: Boolean(wakeLockSentinel),
+      backgroundCapable: false,
+      sensorWarning,
     });
   };
 
-  // 前台保活：在支持的手机浏览器上请求 Screen Wake Lock，避免锁屏立刻中断传感器
+  const clearProbeTimers = () => {
+    if (probeTimer !== null) {
+      window.clearTimeout(probeTimer);
+      probeTimer = null;
+    }
+    if (fallbackProbeTimer !== null) {
+      window.clearTimeout(fallbackProbeTimer);
+      fallbackProbeTimer = null;
+    }
+  };
+
+  // 前台保活：在支持的手机浏览器上请求 Screen Wake Lock，避免亮屏期间过快息屏中断传感器
   const requestWakeLock = async () => {
     try {
       const nav = navigator as unknown as {
         wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
       };
       if (nav.wakeLock && document.visibilityState === 'visible' && !stopped) {
+        if (wakeLockSentinel) {
+          void wakeLockSentinel.release().catch(() => {});
+          wakeLockSentinel = null;
+        }
         wakeLockSentinel = await nav.wakeLock.request('screen');
         pushTelemetry(true);
       }
@@ -528,22 +696,12 @@ export async function startRealtimePedometer(
       wakeLockSentinel = null;
     }
   };
-  void requestWakeLock();
-
-  const onVisibilityChange = () => {
-    if (document.visibilityState === 'visible' && !stopped) {
-      void requestWakeLock();
-    }
-  };
-  const onNetChange = () => pushTelemetry(true);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('online', onNetChange);
-  window.addEventListener('offline', onNetChange);
-
-  let accelSensor: GenericSensorLike | null = null;
-  let usingGenericSensor = false;
 
   const emitIfStepped = (batch: GaitStepBatch | null) => {
+    if (sensorWarning) {
+      sensorWarning = null;
+      pushTelemetry(true);
+    }
     if (batch && batch.deltaSteps > 0) {
       const tel: PedometerTelemetry = {
         activity: batch.activity,
@@ -551,6 +709,8 @@ export async function startRealtimePedometer(
         isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
         sensorMode,
         wakeLockActive: Boolean(wakeLockSentinel),
+        backgroundCapable: false,
+        sensorWarning: null,
       };
       onStep(batch.deltaSteps, tel);
       onTelemetry?.(tel);
@@ -558,54 +718,6 @@ export async function startRealtimePedometer(
       pushTelemetry(false);
     }
   };
-
-  // 优先尝试 Generic Sensor API（Android Chrome HTTPS 下 50Hz 稳定采样，抗掉帧）
-  const AccelCtor = (
-    window as unknown as {
-      Accelerometer?: new (opts: { frequency: number }) => GenericSensorLike;
-    }
-  ).Accelerometer;
-
-  if (typeof AccelCtor === 'function') {
-    try {
-      const sensor = new AccelCtor({ frequency: 50 });
-      const onReading = () => {
-        if (stopped) return;
-        if (
-          typeof sensor.x !== 'number' ||
-          typeof sensor.y !== 'number' ||
-          typeof sensor.z !== 'number'
-        ) {
-          return;
-        }
-        receivedAnyEvent = true;
-        const batch = detector.processSample({
-          tMs: performance.now(),
-          ax: sensor.x,
-          ay: sensor.y,
-          az: sensor.z,
-          isLinear: false,
-        });
-        emitIfStepped(batch);
-      };
-      sensor.addEventListener('reading', onReading);
-      sensor.addEventListener('error', () => {
-        // 自动无感降级到 DeviceMotionEvent
-        if (usingGenericSensor && !receivedAnyEvent) {
-          usingGenericSensor = false;
-          sensorMode = 'devicemotion';
-          window.addEventListener('devicemotion', motionHandler);
-        }
-      });
-      sensor.start();
-      accelSensor = sensor;
-      usingGenericSensor = true;
-      sensorMode = 'generic_sensor';
-    } catch {
-      usingGenericSensor = false;
-      sensorMode = 'devicemotion';
-    }
-  }
 
   // DeviceMotionEvent 通用运动学监听器（支持带陀螺仪角速度防误触过滤）
   const motionHandler = (ev: DeviceMotionEvent) => {
@@ -628,8 +740,9 @@ export async function startRealtimePedometer(
       typeof withG.z === 'number'
     ) {
       receivedAnyEvent = true;
+      lastEventAtMs = performance.now();
       const batch = detector.processSample({
-        tMs: performance.now(),
+        tMs: lastEventAtMs,
         ax: withG.x,
         ay: withG.y,
         az: withG.z,
@@ -644,8 +757,9 @@ export async function startRealtimePedometer(
       typeof linear.z === 'number'
     ) {
       receivedAnyEvent = true;
+      lastEventAtMs = performance.now();
       const batch = detector.processSample({
-        tMs: performance.now(),
+        tMs: lastEventAtMs,
         ax: linear.x,
         ay: linear.y,
         az: linear.z,
@@ -656,34 +770,190 @@ export async function startRealtimePedometer(
     }
   };
 
-  if (!usingGenericSensor) {
-    window.addEventListener('devicemotion', motionHandler);
-  }
+  const detachWebSensors = () => {
+    clearProbeTimers();
+    if (motionAttached) {
+      window.removeEventListener('devicemotion', motionHandler);
+      motionAttached = false;
+    }
+    if (accelSensor) {
+      try {
+        if (accelReadingHandler) accelSensor.removeEventListener('reading', accelReadingHandler);
+        if (accelErrorHandler) accelSensor.removeEventListener('error', accelErrorHandler);
+        accelSensor.stop();
+      } catch {
+        // ignore
+      }
+      accelSensor = null;
+      accelReadingHandler = null;
+      accelErrorHandler = null;
+    }
+    usingGenericSensor = false;
+  };
 
-  setSavedPedometerEnabled(true);
-  pushTelemetry(true);
+  const attachDeviceMotionFallback = () => {
+    if (stopped) return;
+    if (accelSensor) {
+      try {
+        if (accelReadingHandler) accelSensor.removeEventListener('reading', accelReadingHandler);
+        if (accelErrorHandler) accelSensor.removeEventListener('error', accelErrorHandler);
+        accelSensor.stop();
+      } catch {
+        // ignore
+      }
+      accelSensor = null;
+      accelReadingHandler = null;
+      accelErrorHandler = null;
+    }
+    usingGenericSensor = false;
+    sensorMode = 'devicemotion';
+    if (!motionAttached) {
+      window.addEventListener('devicemotion', motionHandler);
+      motionAttached = true;
+    }
+    pushTelemetry(true);
+  };
 
-  const probeTimer = window.setTimeout(() => {
-    if (!receivedAnyEvent && !stopped) {
-      if (usingGenericSensor) {
-        try {
-          accelSensor?.stop();
-        } catch {
-          // ignore
-        }
-        usingGenericSensor = false;
-        sensorMode = 'devicemotion';
-        window.addEventListener('devicemotion', motionHandler);
-        window.setTimeout(() => {
-          if (!receivedAnyEvent && !stopped) {
-            onError?.('暂未检测到传感器数据（桌面端无加速度计，或浏览器限制了传感器权限）');
+  const attachWebSensor = () => {
+    if (stopped) return;
+    detachWebSensors();
+    receivedAnyEvent = false;
+    sensorWarning = null;
+
+    const AccelCtor = (
+      window as unknown as {
+        Accelerometer?: new (opts: { frequency: number }) => GenericSensorLike;
+      }
+    ).Accelerometer;
+
+    if (typeof AccelCtor === 'function') {
+      try {
+        const sensor = new AccelCtor({ frequency: 50 });
+        const onReading = () => {
+          if (stopped) return;
+          if (
+            typeof sensor.x !== 'number' ||
+            typeof sensor.y !== 'number' ||
+            typeof sensor.z !== 'number'
+          ) {
+            return;
           }
-        }, 2500);
+          receivedAnyEvent = true;
+          lastEventAtMs = performance.now();
+          const batch = detector.processSample({
+            tMs: lastEventAtMs,
+            ax: sensor.x,
+            ay: sensor.y,
+            az: sensor.z,
+            isLinear: false,
+          });
+          emitIfStepped(batch);
+        };
+        const onSensorError = () => {
+          if (usingGenericSensor && !receivedAnyEvent) {
+            attachDeviceMotionFallback();
+          }
+        };
+        sensor.addEventListener('reading', onReading);
+        sensor.addEventListener('error', onSensorError);
+        sensor.start();
+        accelSensor = sensor;
+        accelReadingHandler = onReading;
+        accelErrorHandler = onSensorError;
+        usingGenericSensor = true;
+        sensorMode = 'generic_sensor';
+      } catch {
+        attachDeviceMotionFallback();
+      }
+    } else {
+      attachDeviceMotionFallback();
+    }
+
+    pushTelemetry(true);
+
+    // 探针检测：若 Generic Sensor 无事件则无感降级 DeviceMotion；若仍无数据仅报非致命提示，绝不关掉监听
+    probeTimer = window.setTimeout(() => {
+      if (!receivedAnyEvent && !stopped) {
+        if (usingGenericSensor) {
+          attachDeviceMotionFallback();
+          fallbackProbeTimer = window.setTimeout(() => {
+            if (!receivedAnyEvent && !stopped) {
+              sensorWarning = '当前设备暂未检测到运动传感器数据';
+              pushTelemetry(true);
+            }
+          }, probeTimeoutMs);
+        } else {
+          sensorWarning = '当前设备暂未检测到运动传感器数据';
+          pushTelemetry(true);
+        }
+      }
+    }, probeTimeoutMs);
+  };
+
+  const recoverWebSensor = () => {
+    if (stopped) return;
+    detector.resetTransientGait();
+    void requestWakeLock();
+    attachWebSensor();
+  };
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (document.visibilityState === 'hidden') {
+      wasHidden = true;
+      detector.resetTransientGait();
+      options?.onBeforeHide?.();
+    } else if (document.visibilityState === 'visible') {
+      if (wasHidden) {
+        wasHidden = false;
+        recoverWebSensor();
       } else {
-        onError?.('暂未检测到传感器数据（桌面端无加速度计，或浏览器限制了传感器权限）');
+        void requestWakeLock();
       }
     }
-  }, 2800);
+  };
+
+  const onPageHide = () => {
+    if (stopped) return;
+    wasHidden = true;
+    detector.resetTransientGait();
+    options?.onBeforeHide?.();
+  };
+
+  const onPageShow = (ev: PageTransitionEvent) => {
+    if (stopped) return;
+    if (ev?.persisted || wasHidden) {
+      wasHidden = false;
+      recoverWebSensor();
+    }
+  };
+
+  const onFocus = () => {
+    if (stopped) return;
+    void requestWakeLock();
+    if (wasHidden) {
+      wasHidden = false;
+      recoverWebSensor();
+      return;
+    }
+    // 若此前有传感器事件但切回后停滞 > 3.5 秒，主动重建传感器监听
+    if (lastEventAtMs > 0 && performance.now() - lastEventAtMs > 3500) {
+      recoverWebSensor();
+    }
+  };
+
+  const onNetChange = () => pushTelemetry(true);
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('online', onNetChange);
+  window.addEventListener('offline', onNetChange);
+
+  setSavedPedometerEnabled(true);
+  void requestWakeLock();
+  attachWebSensor();
 
   // 空闲归零状态心跳（停步 2 秒后更新 UI 步态显示回“待机”）
   const idleCheckTimer = window.setInterval(() => {
@@ -691,23 +961,22 @@ export async function startRealtimePedometer(
   }, 1500);
 
   return {
-    stop: () => {
+    syncNow: async () => {
+      if (stopped) return;
+      if (document.visibilityState === 'visible') {
+        recoverWebSensor();
+      }
+    },
+    stop: (_stopOpts?: PedometerStopOptions) => {
       stopped = true;
-      setSavedPedometerEnabled(false);
-      window.clearTimeout(probeTimer);
       window.clearInterval(idleCheckTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onNetChange);
       window.removeEventListener('offline', onNetChange);
-      window.removeEventListener('devicemotion', motionHandler);
-      if (accelSensor) {
-        try {
-          accelSensor.stop();
-        } catch {
-          // ignore
-        }
-        accelSensor = null;
-      }
+      detachWebSensors();
       if (wakeLockSentinel) {
         void wakeLockSentinel.release().catch(() => {});
         wakeLockSentinel = null;
@@ -760,13 +1029,4 @@ export function estimateStepDistanceKm(steps: number, heightCm: number): number 
 export function estimateStepCalories(steps: number, weightKg: number): number {
   const safeW = Math.max(10, weightKg || 65);
   return Math.round(Math.max(0, steps) * safeW * 0.00055);
-}
-
-export function parseWeChatStepText(raw: string): number | null {
-  const cleaned = raw.replace(/[,，\s]/g, '');
-  const match = cleaned.match(/(\d{1,6})/);
-  if (!match) return null;
-  const n = parseInt(match[1], 10);
-  if (!Number.isFinite(n) || n < 0 || n > 200000) return null;
-  return n;
 }

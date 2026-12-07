@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f5f1ea" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="轻衡健康" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
+    <title>下载轻衡健康 · VitalLite</title>
+    <style>
+      :root {
+        --bg: #f4efe6;
+        --card: rgba(255, 255, 255, 0.78);
+        --muted: rgba(255, 255, 255, 0.56);
+        --border: rgba(15, 23, 42, 0.08);
+        --text: #1c1917;
+        --sub: #57534e;
+        --accent: #0f172a;
+        --accent-fg: #ffffff;
+        --emerald: #059669;
+      }
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100dvh;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue",
+          "Microsoft YaHei", sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at 18% 14%, rgba(52, 211, 153, 0.22), transparent 46%),
+          radial-gradient(circle at 86% 24%, rgba(6, 182, 212, 0.16), transparent 44%),
+          radial-gradient(circle at 50% 92%, rgba(217, 119, 6, 0.12), transparent 52%),
+          var(--bg);
+      }
+      .wrap {
+        max-width: 440px;
+        margin: 0 auto;
+        padding: calc(env(safe-area-inset-top, 12px) + 28px) 20px
+          calc(env(safe-area-inset-bottom, 16px) + 32px);
+      }
+      .wechat-mask {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        background: rgba(15, 23, 42, 0.78);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: #fff;
+        padding: 20px 24px;
+      }
+      .wechat-mask.show {
+        display: block;
+      }
+      .wechat-guide {
+        max-width: 340px;
+        margin-left: auto;
+        text-align: right;
+        padding-top: 4px;
+      }
+      .wechat-arrow {
+        display: inline-block;
+        width: 46px;
+        height: 46px;
+        margin-bottom: 6px;
+      }
+      .wechat-box {
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        border-radius: 20px;
+        padding: 16px 18px;
+        text-align: left;
+        line-height: 1.65;
+        font-size: 14px;
+      }
+      .wechat-box strong {
+        color: #34d399;
+      }
+      .wechat-close {
+        margin-top: 12px;
+        width: 100%;
+        padding: 10px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.12);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .hero {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 28px;
+        padding: 28px 22px 24px;
+        backdrop-filter: blur(28px) saturate(200%);
+        -webkit-backdrop-filter: blur(28px) saturate(200%);
+        box-shadow: 0 18px 50px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+        text-align: center;
+      }
+      .app-icon {
+        width: 84px;
+        height: 84px;
+        border-radius: 22px;
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+        margin-bottom: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 23px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        margin: 6px 0 0;
+        font-size: 13px;
+        color: var(--sub);
+      }
+      .badges {
+        margin-top: 14px;
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--muted);
+        border: 1px solid var(--border);
+        color: var(--sub);
+      }
+      .cards {
+        margin-top: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        padding: 18px;
+        backdrop-filter: blur(24px) saturate(190%);
+        -webkit-backdrop-filter: blur(24px) saturate(190%);
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+      }
+      .card.primary {
+        border-color: rgba(5, 150, 105, 0.35);
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      .card-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 15px;
+        font-weight: 800;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(5, 150, 105, 0.12);
+        color: var(--emerald);
+      }
+      .btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        padding: 13px 16px;
+        border-radius: 16px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 700;
+        border: none;
+        cursor: pointer;
+        transition: transform 0.12s ease, opacity 0.12s ease;
+      }
+      .btn:active {
+        transform: scale(0.97);
+      }
+      .btn-primary {
+        background: var(--accent);
+        color: var(--accent-fg);
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
+      }
+      .btn-secondary {
+        margin-top: 8px;
+        background: var(--muted);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      .steps {
+        margin: 12px 0 0;
+        padding-left: 18px;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--sub);
+      }
+      .meta {
+        margin-top: 8px;
+        font-size: 11px;
+        color: var(--sub);
+        text-align: center;
+      }
+      .web-bar {
+        margin-top: 14px;
+        text-align: center;
+      }
+      .web-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--emerald);
+        text-decoration: none;
+        padding: 8px 16px;
+        border-radius: 999px;
+        background: var(--card);
+        border: 1px solid var(--border);
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 微信内置浏览器引导遮罩（微信屏蔽 APK 与 iOS 描述文件直下，需跳出到默认浏览器） -->
+    <div id="wechatMask" class="wechat-mask">
+      <div class="wechat-guide">
+        <svg class="wechat-arrow" viewBox="0 0 64 64" fill="none">
+          <path
+            d="M14 50 C28 42, 42 28, 48 12 M34 14 L48 12 L52 26"
+            stroke="#34d399"
+            stroke-width="4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <div class="wechat-box">
+          <div id="wechatTipText">
+            微信内不支持直接下载安装包，请点击右上角 <strong>···</strong> ，选择
+            <strong>在默认浏览器打开</strong> 即可一键安装「轻衡健康」。
+          </div>
+          <button type="button" class="wechat-close" id="closeMaskBtn">我已了解，先查看下载项</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="wrap">
+      <section class="hero">
+        <img src="/icon-192.png" alt="轻衡健康图标" class="app-icon" />
+        <h1>轻衡健康 · VitalLite</h1>
+        <p class="subtitle">饮食营养 · 硬件计步 · 运动饮水 · 睡眠如厕 · 多模态 AI</p>
+        <div class="badges">
+          <span class="badge">Android 原生 APK</span>
+          <span class="badge">iOS 桌面应用 / IPA</span>
+          <span class="badge">离线可用</span>
+        </div>
+      </section>
+
+      <div id="cards" class="cards">
+        <!-- Android 下载卡 -->
+        <section id="androidCard" class="card">
+          <div class="card-head">
+            <span class="card-title">Android 安卓版</span>
+            <span class="pill" id="androidBadge">原生 APK</span>
+          </div>
+          <a
+            id="androidDownloadBtn"
+            href="/download/android.apk"
+            class="btn btn-primary"
+            download="VitalLite-Health-Android.apk"
+          >
+            下载 Android 安装包 (.apk)
+          </a>
+          <div class="meta" id="androidMeta">支持 Android 7.0+ · 内置硬件后台计步服务</div>
+        </section>
+
+        <!-- iOS 下载卡 -->
+        <section id="iosCard" class="card">
+          <div class="card-head">
+            <span class="card-title">iOS 苹果版</span>
+            <span class="pill">iPhone / iPad</span>
+          </div>
+          <a
+            id="iosProfileBtn"
+            href="/download/vitallite-ios.mobileconfig"
+            class="btn btn-primary"
+          >
+            一键安装 iOS 桌面应用 (.mobileconfig)
+          </a>
+          <a
+            id="iosIpaBtn"
+            href="/download/ios.ipa"
+            class="btn btn-secondary"
+            download="VitalLite-Health-iOS.ipa"
+          >
+            下载原生 iOS 安装包 (.ipa)
+          </a>
+          <ol class="steps">
+            <li>在 Safari 点击上方「一键安装 iOS 桌面应用」并点「允许」</li>
+            <li>打开 iPhone「设置」→「已下载描述文件」→「安装」，桌面即刻生成独立全屏 App</li>
+            <li>如需原生硬件后台计步，可下载 .ipa 通过 AltStore / SideStore / TrollStore 安装</li>
+          </ol>
+        </section>
+      </div>
+
+      <div class="web-bar">
+        <a href="/" class="web-link">直接打开网页版 / 添加到主屏幕 →</a>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var ua = navigator.userAgent || '';
+        var isWeChat = /MicroMessenger/i.test(ua);
+        var isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var isAndroid = /Android/i.test(ua);
+
+        var cards = document.getElementById('cards');
+        var androidCard = document.getElementById('androidCard');
+        var iosCard = document.getElementById('iosCard');
+        var mask = document.getElementById('wechatMask');
+        var tipText = document.getElementById('wechatTipText');
+        var closeBtn = document.getElementById('closeMaskBtn');
+
+        if (isIOS && cards && iosCard) {
+          cards.insertBefore(iosCard, androidCard);
+          iosCard.classList.add('primary');
+        } else if (isAndroid && androidCard) {
+          androidCard.classList.add('primary');
+        }
+
+        if (isWeChat && mask) {
+          if (isIOS && tipText) {
+            tipText.innerHTML =
+              '微信内无法安装苹果应用，请点击右上角 <strong>···</strong> ，选择 <strong>在 Safari 中打开</strong>，即可一键安装到 iPhone 桌面。';
+          }
+          mask.classList.add('show');
+        }
+
+        if (closeBtn && mask) {
+          closeBtn.addEventListener('click', function () {
+            mask.classList.remove('show');
+          });
+        }
+
+        // 在微信里点击下载按钮时重新弹出引导
+        ['androidDownloadBtn', 'iosProfileBtn', 'iosIpaBtn'].forEach(function (id) {
+          var el = document.getElementById(id);
+          if (!el) return;
+          el.addEventListener('click', function (ev) {
+            if (isWeChat && mask) {
+              ev.preventDefault();
+              mask.classList.add('show');
+            }
+          });
+        });
+
+        // 异步读取最新安装包大小与状态
+        fetch('/download/status.json', { cache: 'no-store' })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (info) {
+            if (!info) return;
+            var meta = document.getElementById('androidMeta');
+            if (info.apkReady && info.apkSizeMb && meta) {
+              meta.textContent = '原生 APK · ' + info.apkSizeMb + ' MB · 支持 Android 7.0+ 硬件后台计步';
+            }
+          })
+          .catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

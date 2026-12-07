@@ -26,6 +26,11 @@ import {
   extractJson,
   getActiveVisionModel,
 } from './visionService';
+import { readAiPersistentCache, writeAiPersistentCache } from './aiSkillEngine';
+import { NO_HEALTH_DATA_ERROR } from './aiDailyScheduler';
+
+const STANDARD_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CLINICAL_DAILY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface AiStandardCheckItem {
   metric: string;
@@ -71,6 +76,26 @@ export function hasConfiguredAiModel(settings: VisionApiSettings): boolean {
   return Boolean(m && m.apiKey.trim().length > 0 && m.endpoint.trim().length > 0);
 }
 
+export function getCachedCountryStandardCheck(params: {
+  countryCode: CountryCode;
+  gender: Gender;
+  age?: number;
+  visionSettings: VisionApiSettings;
+}): AiStandardCheckResult | null {
+  const model = getActiveVisionModel(params.visionSettings);
+  if (!model || !model.apiKey.trim()) return null;
+  const effectiveAge = params.age ?? 25;
+  const cacheKey = `${model.id}|${model.model}|${params.countryCode}|${params.gender}|${effectiveAge}`;
+  const memHit = standardCache.get(cacheKey);
+  if (memHit) return memHit;
+  const diskHit = readAiPersistentCache<AiStandardCheckResult>('country_std', cacheKey);
+  if (diskHit) {
+    standardCache.set(cacheKey, diskHit);
+    return diskHit;
+  }
+  return null;
+}
+
 /**
  * 运用用户接入的大模型 API，以目标国家权威临床医师与营养专家视角，
  * 自动核验当前应用给出的分龄 BMI、热量、饮水、钠、睡眠、步数及控糖碳水标准是否符合该国最新官方规范。
@@ -80,8 +105,12 @@ export async function verifyCountryStandardsWithAI(params: {
   gender: Gender;
   age?: number;
   visionSettings: VisionApiSettings;
+  hasUserData?: boolean;
   forceRefresh?: boolean;
 }): Promise<AiStandardCheckResult> {
+  if (params.hasUserData === false) {
+    throw new Error(NO_HEALTH_DATA_ERROR);
+  }
   const model = getActiveVisionModel(params.visionSettings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
@@ -89,8 +118,14 @@ export async function verifyCountryStandardsWithAI(params: {
 
   const effectiveAge = params.age ?? 25;
   const cacheKey = `${model.id}|${model.model}|${params.countryCode}|${params.gender}|${effectiveAge}`;
-  if (!params.forceRefresh && standardCache.has(cacheKey)) {
-    return standardCache.get(cacheKey)!;
+  if (!params.forceRefresh) {
+    const memHit = standardCache.get(cacheKey);
+    if (memHit) return memHit;
+    const diskHit = readAiPersistentCache<AiStandardCheckResult>('country_std', cacheKey);
+    if (diskHit) {
+      standardCache.set(cacheKey, diskHit);
+      return diskHit;
+    }
   }
 
   const country = getCountryStandard(params.countryCode);
@@ -98,56 +133,141 @@ export async function verifyCountryStandardsWithAI(params: {
   const mealCarbs = getCountryMealCarbBudgets(params.countryCode, params.gender, effectiveAge);
   const stepRec = getRecommendedDailySteps(params.countryCode, effectiveAge);
 
-  const genderLabel = params.gender === 'male' ? '男性' : '女性';
-  const carbSummary = mealCarbs.map((m) => `${m.label}≤${m.maxSafeG}g`).join('，');
+  const genderCode = params.gender === 'male' ? 'M' : 'F';
+  const carbSummary = mealCarbs.map((m) => `${m.label}≤${m.maxSafeG}g`).join(',');
+  const appValuesByMetric: Record<string, string> = {
+    BMI区间: `${ageStd.bmiNormalMin}-${ageStd.bmiNormalMax}`,
+    每日热量与营养: `${ageStd.targets.calories} kcal`,
+    饮水与钠上限: `${ageStd.targets.waterMl}ml / ≤${ageStd.targets.sodiumMg}mg钠`,
+    睡眠与步数: `${ageStd.targets.sleepMinH}-${ageStd.targets.sleepMaxH}h / ${stepRec.target}步`,
+    分餐控糖碳水: carbSummary,
+  };
 
-  const prompt = `请你作为${country.name}国家级三甲临床营养与内分泌专家，严格对照${country.name}现行最新官方膳食营养素参考摄入量（DRIs）、临床肥胖/BMI标准、糖尿病食养指南、睡眠与身体活动指南，核验以下面向「${effectiveAge}岁${genderLabel}（${ageStd.stageLabel}）」的参考值是否科学准确、是否符合${country.name}最新权威标准（严禁编造数据，如有版本差异或个体化区间请如实指出）：
-- 所依据指南：${ageStd.guidelineTitle}；${ageStd.glycemicGuideline}
-- 正常 BMI 区间：${ageStd.bmiNormalMin}-${ageStd.bmiNormalMax}
-- 每日参考热量：${ageStd.targets.calories} kcal（蛋白 ${ageStd.targets.protein}g / 碳水 ${ageStd.targets.carbs}g / 脂肪 ${ageStd.targets.fat}g）
-- 每日推荐饮水：${ageStd.targets.waterMl} ml
-- 每日钠上限：${ageStd.targets.sodiumMg} mg
-- 每日睡眠参考：${ageStd.targets.sleepMinH}-${ageStd.targets.sleepMaxH} 小时
-- 每日推荐步数：${stepRec.target} 步
-- 分餐控糖碳水上限：${carbSummary}
+  const prompt = `T:CS\nc=${country.code}(${country.name})|g=${genderCode}|a=${effectiveAge}|st=${ageStd.stageLabel}|gd=${ageStd.guidelineTitle}|bmi=${ageStd.bmiNormalMin}-${ageStd.bmiNormalMax}|k=${ageStd.targets.calories}|p=${ageStd.targets.protein}|cb=${ageStd.targets.carbs}|f=${ageStd.targets.fat}|w=${ageStd.targets.waterMl}|na=${ageStd.targets.sodiumMg}|sl=${ageStd.targets.sleepMinH}-${ageStd.targets.sleepMaxH}|sp=${stepRec.target}|mc=${carbSummary}`;
 
-请用简洁、严谨、儒雅的简体中文，严格输出纯 JSON（不要包含 markdown 代码块以外的解释）：
-{
-  "overallStatus": "consistent" | "minor_diff" | "needs_attention",
-  "headline": "一句话核验结论（20字内）",
-  "items": [
-    {"metric":"BMI区间","appValue":"${ageStd.bmiNormalMin}-${ageStd.bmiNormalMax}","verdict":"符合"|"略有差异"|"建议留意","note":"简短专业说明"},
-    {"metric":"每日热量与营养","appValue":"${ageStd.targets.calories} kcal","verdict":"符合"|"略有差异"|"建议留意","note":"简短专业说明"},
-    {"metric":"饮水与钠上限","appValue":"${ageStd.targets.waterMl}ml / ≤${ageStd.targets.sodiumMg}mg钠","verdict":"符合"|"略有差异"|"建议留意","note":"简短专业说明"},
-    {"metric":"睡眠与步数","appValue":"${ageStd.targets.sleepMinH}-${ageStd.targets.sleepMaxH}h / ${stepRec.target}步","verdict":"符合"|"略有差异"|"建议留意","note":"简短专业说明"},
-    {"metric":"分餐控糖碳水","appValue":"${carbSummary}","verdict":"符合"|"略有差异"|"建议留意","note":"简短专业说明"}
-  ],
-  "summary": "综合专业评述（60字内，温和严谨）"
-}`;
-
-  const rawText = await callMultimodalModel(prompt, model);
+  const rawText = await callMultimodalModel(prompt, model, undefined, {
+    task: 'COUNTRY_STD',
+    thinkingLevel: 'max',
+  });
   const parsed = extractJson<{
+    s?: string;
     overallStatus?: 'consistent' | 'minor_diff' | 'needs_attention';
+    h?: string;
     headline?: string;
-    items?: AiStandardCheckItem[];
+    sm?: string;
     summary?: string;
+    it?: Array<[string, string, string] | AiStandardCheckItem>;
+    items?: AiStandardCheckItem[];
   }>(rawText);
+
+  const rawStatus = parsed.s ?? parsed.overallStatus;
+  const overallStatus: AiStandardCheckResult['overallStatus'] =
+    rawStatus === 'm' || rawStatus === 'minor_diff'
+      ? 'minor_diff'
+      : rawStatus === 'a' || rawStatus === 'needs_attention'
+        ? 'needs_attention'
+        : 'consistent';
+
+  const rawItems = parsed.it ?? parsed.items ?? [];
+  const normalizedItems: AiStandardCheckItem[] = Array.isArray(rawItems)
+    ? rawItems
+        .slice(0, 6)
+        .map((entry): AiStandardCheckItem | null => {
+          if (Array.isArray(entry)) {
+            const metric = String(entry[0] ?? '').trim();
+            if (!metric) return null;
+            const rawV = String(entry[1] ?? '').trim();
+            const verdict: AiStandardCheckItem['verdict'] =
+              rawV === '略有差异' || rawV === '建议留意' ? rawV : '符合';
+            return {
+              metric,
+              appValue: appValuesByMetric[metric] ?? '',
+              verdict,
+              note: String(entry[2] ?? '').trim(),
+            };
+          }
+          if (entry && typeof entry === 'object' && entry.metric) {
+            return {
+              metric: entry.metric,
+              appValue: entry.appValue || appValuesByMetric[entry.metric] || '',
+              verdict:
+                entry.verdict === '略有差异' || entry.verdict === '建议留意'
+                  ? entry.verdict
+                  : '符合',
+              note: entry.note || '',
+            };
+          }
+          return null;
+        })
+        .filter((x): x is AiStandardCheckItem => x !== null)
+    : [];
 
   const result: AiStandardCheckResult = {
     checkedAt: formatNowHm(),
     modelName: model.name,
-    overallStatus:
-      parsed.overallStatus === 'minor_diff' || parsed.overallStatus === 'needs_attention'
-        ? parsed.overallStatus
-        : 'consistent',
-    headline: parsed.headline || '已完成各国权威标准核验',
-    items: Array.isArray(parsed.items) ? parsed.items.slice(0, 6) : [],
-    summary: parsed.summary || '各项参考值整体贴合现行国家指南，个体需求仍可结合活动量灵活微调。',
+    overallStatus,
+    headline: (parsed.h ?? parsed.headline)?.trim() || '已完成各国权威标准核验',
+    items: normalizedItems,
+    summary:
+      (parsed.sm ?? parsed.summary)?.trim() ||
+      '各项参考值整体贴合现行国家指南，个体需求仍可结合活动量灵活微调。',
     disclaimer: STANDARD_DISCLAIMER,
   };
 
   standardCache.set(cacheKey, result);
+  writeAiPersistentCache('country_std', cacheKey, result, STANDARD_CACHE_TTL_MS);
   return result;
+}
+
+function buildToiletReviewSignature(params: {
+  modelId: string;
+  countryCode: CountryCode;
+  gender: Gender;
+  age: number;
+  selectedDate: string;
+  bodyMetrics: Record<string, DailyBodyMetric>;
+  dayFoods: FoodLogEntry[];
+  prevDayFoods: FoodLogEntry[];
+}): string {
+  const todayMetric = params.bodyMetrics[params.selectedDate];
+  const bowelLogs = todayMetric?.bowelLogs ?? [];
+  const urination = todayMetric?.urinationCount ?? 0;
+  const waterMl = todayMetric?.waterMl ?? 0;
+  return JSON.stringify({
+    m: params.modelId,
+    c: params.countryCode,
+    g: params.gender,
+    a: params.age,
+    d: params.selectedDate,
+    u: urination,
+    w: waterMl,
+    b: bowelLogs.map((x) => `${x.time}-${x.form}-${x.color}-${x.feeling ?? ''}`),
+    f: params.dayFoods.map((x) => x.name).slice(0, 12),
+    pf: params.prevDayFoods.map((x) => x.name).slice(0, 8),
+  });
+}
+
+export function getCachedToiletHealthReview(params: {
+  countryCode: CountryCode;
+  gender: Gender;
+  age: number;
+  selectedDate: string;
+  bodyMetrics: Record<string, DailyBodyMetric>;
+  dayFoods: FoodLogEntry[];
+  prevDayFoods: FoodLogEntry[];
+  visionSettings: VisionApiSettings;
+}): AiToiletClinicalResult | null {
+  const model = getActiveVisionModel(params.visionSettings);
+  if (!model || !model.apiKey.trim()) return null;
+  const sig = buildToiletReviewSignature({ ...params, modelId: model.id });
+  const memHit = toiletCache.get(sig);
+  if (memHit) return memHit;
+  const diskHit = readAiPersistentCache<AiToiletClinicalResult>('toilet_review', sig);
+  if (diskHit) {
+    toiletCache.set(sig, diskHit);
+    return diskHit;
+  }
+  return null;
 }
 
 /**
@@ -163,8 +283,12 @@ export async function verifyToiletHealthWithAI(params: {
   dayFoods: FoodLogEntry[];
   prevDayFoods: FoodLogEntry[];
   visionSettings: VisionApiSettings;
+  hasUserData?: boolean;
   forceRefresh?: boolean;
 }): Promise<AiToiletClinicalResult> {
+  if (params.hasUserData === false) {
+    throw new Error(NO_HEALTH_DATA_ERROR);
+  }
   const model = getActiveVisionModel(params.visionSettings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
@@ -182,83 +306,104 @@ export async function verifyToiletHealthWithAI(params: {
   );
   const country = getCountryStandard(params.countryCode);
 
-  const signature = JSON.stringify({
-    m: model.id,
-    c: params.countryCode,
-    g: params.gender,
-    a: params.age,
-    d: params.selectedDate,
-    u: urination,
-    w: waterMl,
-    b: bowelLogs.map((x) => `${x.time}-${x.form}-${x.color}-${x.feeling ?? ''}`),
-    f: params.dayFoods.map((x) => x.name).slice(0, 12),
-    pf: params.prevDayFoods.map((x) => x.name).slice(0, 8),
-  });
+  const signature = buildToiletReviewSignature({ ...params, modelId: model.id });
 
-  if (!params.forceRefresh && toiletCache.has(signature)) {
-    return toiletCache.get(signature)!;
+  if (!params.forceRefresh) {
+    const memHit = toiletCache.get(signature);
+    if (memHit) return memHit;
+    const diskHit = readAiPersistentCache<AiToiletClinicalResult>('toilet_review', signature);
+    if (diskHit) {
+      toiletCache.set(signature, diskHit);
+      return diskHit;
+    }
   }
+
+  const hasClinicalAlert =
+    urination > rec.urinationMax + 2 ||
+    bowelLogs.length >= 3 ||
+    bowelLogs.some(
+      (b) =>
+        b.color === 'reddish' ||
+        b.color === 'dark_tarry' ||
+        b.color === 'pale_clay' ||
+        b.form === 'watery' ||
+        b.form === 'hard_lumps' ||
+        b.feeling === 'cramping' ||
+        b.feeling === 'urgent' ||
+        b.feeling === 'straining'
+    );
 
   const bowelDesc =
     bowelLogs.length === 0
-      ? '今日尚未记录排便'
+      ? '无'
       : bowelLogs
           .map(
-            (b, i) =>
-              `第${i + 1}次(${b.time})：${STOOL_FORM_META[b.form].label}、${STOOL_COLOR_META[b.color].label}${
-                b.feeling ? `、${BOWEL_FEELING_META[b.feeling]}` : ''
+            (b) =>
+              `${b.time}:${STOOL_FORM_META[b.form].label}/${STOOL_COLOR_META[b.color].label}${
+                b.feeling ? `/${BOWEL_FEELING_META[b.feeling]}` : ''
               }`
           )
-          .join('；');
+          .join(';');
 
   const foodDesc =
     params.dayFoods.length > 0
-      ? params.dayFoods.map((f) => `${f.name}(${f.grams}g)`).join('、')
-      : '今日暂无餐食记录';
+      ? params.dayFoods
+          .slice(0, 12)
+          .map((f) => `${f.name}${f.grams}g`)
+          .join(',')
+      : '无';
   const prevFoodDesc =
     params.prevDayFoods.length > 0
-      ? params.prevDayFoods.map((f) => f.name).join('、')
-      : '前日暂无餐食记录';
+      ? params.prevDayFoods
+          .slice(0, 8)
+          .map((f) => f.name)
+          .join(',')
+      : '无';
 
-  const prompt = `请你作为${country.name}资深三甲消化内科与泌尿专科主任医师，用**儒雅、温和、克制、绝不粗俗**的简体中文完成两项医学复核：
-1. 核验系统面向「${params.age}岁${params.gender === 'male' ? '男性' : '女性'}」给出的如厕参考标准是否符合${country.name}及罗马 IV 最新医学标准：
-   - 排尿参考：${rec.urinationMin}-${rec.urinationMax} 次/日
-   - 今日动态排便参考：${rec.bowelMinToday}-${rec.bowelMaxToday} 次（常规节律：${rec.baselineBowelText}；系统说明：${rec.dynamicNote}）
-2. 结合今日记录（排尿 ${urination} 次、饮水 ${waterMl} ml、排便情况：${bowelDesc}）与近两日餐食零食（今日：${foodDesc}；前日：${prevFoodDesc}），综合评析是否存在饮食欠妥、脾胃受凉、肠道滞涩（偏便秘）或需及时就医排查的消化道警示信号（注意先鉴别火龙果/黑米/绿叶菜等食物天然色素影响）。
+  const genderCode = params.gender === 'male' ? 'M' : 'F';
+  const prompt = `T:TR\nc=${country.code}(${country.name})|g=${genderCode}|a=${params.age}|ur=${rec.urinationMin}-${rec.urinationMax}|br=${rec.bowelMinToday}-${rec.bowelMaxToday}|u=${urination}|w=${waterMl}|bl=${bowelDesc}|df=${foodDesc}|pf=${prevFoodDesc}`;
 
-严格输出纯 JSON：
-{
-  "standardVerdict": "符合" | "略有差异" | "建议留意",
-  "standardNote": "对上述分龄推荐值是否符合最新标准的简短核验（35字内）",
-  "clinicalSummary": "儒雅温和的综合医学评定（60字内）",
-  "dietLinkNote": "与近两日餐食、零食或饮水的关联分析（50字内）",
-  "gentleAdvice": "具体可行的温和调养或就医建议（60字内）"
-}`;
-
-  const rawText = await callMultimodalModel(prompt, model);
+  const rawText = await callMultimodalModel(prompt, model, undefined, {
+    task: 'TOILET_REVIEW',
+    thinkingContext: {
+      hasClinicalAlert,
+      bowelCount: bowelLogs.length,
+      urinationCount: urination,
+      foodCount: params.dayFoods.length + params.prevDayFoods.length,
+    },
+  });
   const parsed = extractJson<{
+    v?: string;
     standardVerdict?: '符合' | '略有差异' | '建议留意';
+    sn?: string;
     standardNote?: string;
+    cs?: string;
     clinicalSummary?: string;
+    dl?: string;
     dietLinkNote?: string;
+    ga?: string;
     gentleAdvice?: string;
   }>(rawText);
 
+  const rawVerdict = parsed.v ?? parsed.standardVerdict;
   const result: AiToiletClinicalResult = {
     checkedAt: formatNowHm(),
     modelName: model.name,
     standardVerdict:
-      parsed.standardVerdict === '略有差异' || parsed.standardVerdict === '建议留意'
-        ? parsed.standardVerdict
-        : '符合',
-    standardNote: parsed.standardNote || '当前分龄如厕参考区间符合国际罗马 IV 与本国临床共识。',
-    clinicalSummary: parsed.clinicalSummary || '整体如厕节律尚属平稳，建议持续观察自身体感。',
-    dietLinkNote: parsed.dietLinkNote || '建议结合每日饮水与蔬果膳食纤维均衡调理。',
-    gentleAdvice: parsed.gentleAdvice || '饮食宜温润清淡、作息有度，如遇持续异常请及时线下就医。',
+      rawVerdict === '略有差异' || rawVerdict === '建议留意' ? rawVerdict : '符合',
+    standardNote:
+      (parsed.sn ?? parsed.standardNote)?.trim() || '当前分龄如厕参考区间符合国际罗马 IV 与本国临床共识。',
+    clinicalSummary:
+      (parsed.cs ?? parsed.clinicalSummary)?.trim() || '整体如厕节律尚属平稳，建议持续观察自身体感。',
+    dietLinkNote:
+      (parsed.dl ?? parsed.dietLinkNote)?.trim() || '建议结合每日饮水与蔬果膳食纤维均衡调理。',
+    gentleAdvice:
+      (parsed.ga ?? parsed.gentleAdvice)?.trim() || '饮食宜温润清淡、作息有度，如遇持续异常请及时线下就医。',
     disclaimer: STANDARD_DISCLAIMER,
   };
 
   toiletCache.set(signature, result);
+  writeAiPersistentCache('toilet_review', signature, result, CLINICAL_DAILY_CACHE_TTL_MS);
   return result;
 }
 
@@ -330,7 +475,14 @@ export function getCachedAiExerciseRecommendation(
   const model = getActiveVisionModel(profile.visionSettings);
   if (!model || !model.apiKey.trim() || !rec.isActive) return null;
   const sig = buildExerciseSignature(model.id, model.model, profile, rec);
-  return exerciseCache.get(sig) ?? null;
+  const memHit = exerciseCache.get(sig);
+  if (memHit) return memHit;
+  const diskHit = readAiPersistentCache<AiExerciseRecommendationResult>('exercise_rec', sig);
+  if (diskHit) {
+    exerciseCache.set(sig, diskHit);
+    return diskHit;
+  }
+  return null;
 }
 
 /**
@@ -346,99 +498,81 @@ export async function getAiExerciseRecommendation(params: {
   scientificRec: DailyExerciseRecommendation;
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
+  hasUserData?: boolean;
   forceRefresh?: boolean;
 }): Promise<AiExerciseRecommendationResult> {
-  const { profile, targets, scientificRec, dayFoods, dayExercises, forceRefresh } = params;
+  const { profile, targets, scientificRec, dayFoods, dayExercises, hasUserData, forceRefresh } = params;
+  if (hasUserData === false || !scientificRec.isActive) {
+    throw new Error(NO_HEALTH_DATA_ERROR);
+  }
   const model = getActiveVisionModel(profile.visionSettings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
 
   const sig = buildExerciseSignature(model.id, model.model, profile, scientificRec);
-  if (!forceRefresh && exerciseCache.has(sig)) {
-    return exerciseCache.get(sig)!;
+  if (!forceRefresh) {
+    const memHit = exerciseCache.get(sig);
+    if (memHit) return memHit;
+    const diskHit = readAiPersistentCache<AiExerciseRecommendationResult>('exercise_rec', sig);
+    if (diskHit) {
+      exerciseCache.set(sig, diskHit);
+      return diskHit;
+    }
   }
 
   const country = getCountryStandard(profile.countryCode);
-  const genderLabel = profile.gender === 'male' ? '男性' : '女性';
+  const genderCode = profile.gender === 'male' ? 'M' : 'F';
   const foodSummary =
     dayFoods.length > 0
       ? dayFoods
-          .slice(0, 12)
-          .map((f) => `${f.name}(${f.grams}g,${f.calories}kcal)`)
-          .join('、')
-      : '当日暂未记录餐食';
+          .slice(0, 10)
+          .map((f) => `${f.name}${f.grams}g(${f.calories}k)`)
+          .join(',')
+      : '无';
   const exSummary =
     dayExercises.length > 0
       ? dayExercises
-          .slice(0, 8)
-          .map((e) => `${e.name}(${e.durationMin}分钟,-${e.caloriesBurned}kcal)`)
-          .join('、')
-      : '当日暂无专项运动';
+          .slice(0, 6)
+          .map((e) => `${e.name}${e.durationMin}m(${e.caloriesBurned}k)`)
+          .join(',')
+      : '无';
 
   const goalsParts: string[] = [];
-  if (profile.healthGoals?.targetWeightKg) {
-    goalsParts.push(`目标体重 ${profile.healthGoals.targetWeightKg}kg`);
-  }
-  if (profile.healthGoals?.targetBodyFatPct) {
-    goalsParts.push(`目标体脂 ${profile.healthGoals.targetBodyFatPct}%`);
-  }
-  if (profile.healthGoals?.targetWaistCm) {
-    goalsParts.push(`目标腰围 ${profile.healthGoals.targetWaistCm}cm`);
-  }
-  if (profile.healthGoals?.targetSteps) {
-    goalsParts.push(`自设步数目标 ${profile.healthGoals.targetSteps}步`);
-  }
+  if (profile.healthGoals?.targetWeightKg) goalsParts.push(`w${profile.healthGoals.targetWeightKg}`);
+  if (profile.healthGoals?.targetBodyFatPct) goalsParts.push(`bf${profile.healthGoals.targetBodyFatPct}`);
+  if (profile.healthGoals?.targetWaistCm) goalsParts.push(`wa${profile.healthGoals.targetWaistCm}`);
+  if (profile.healthGoals?.targetSteps) goalsParts.push(`s${profile.healthGoals.targetSteps}`);
 
-  const prompt = `请你作为${country.name}国家级权威运动医学与临床内分泌主任医师，严格遵循${country.name}现行最新官方身体活动指南（${scientificRec.guidelineSource}），结合以下用户真实健康参数与当日记录，综合推荐「今日科学运动量（含步行步数与专项运动）」：
+  const bfSeg = profile.bodyFatPct !== undefined ? `|bf=${profile.bodyFatPct}` : '';
+  const waSeg = profile.waistCm !== undefined ? `|wa=${profile.waistCm}` : '';
+  const glSeg = goalsParts.length > 0 ? `|gl=${goalsParts.join(',')}` : '';
+  const slSeg = scientificRec.sleepHours
+    ? `${scientificRec.sleepHours}h(${scientificRec.sleepQuality ?? '-'})`
+    : '无';
 
-【用户身体参数】
-- 国家标准：${country.name}（${scientificRec.stageLabel}）
-- 身高 ${profile.heightCm}cm，体重 ${profile.weightKg}kg，BMI ${scientificRec.bmiValue}（${scientificRec.bmiStatus}）${
-    profile.bodyFatPct !== undefined ? `，体脂 ${profile.bodyFatPct}%` : ''
-  }${profile.waistCm !== undefined ? `，腰围 ${profile.waistCm}cm` : ''}
-- 性别与年龄：${profile.age !== undefined ? `${profile.age}岁` : '成年(未填)'}${genderLabel}
-- 个人目标：${goalsParts.length > 0 ? goalsParts.join('、') : '未单独设定（按本国健康标准）'}
+  const prompt = `T:ER\nc=${country.code}(${country.name})|g=${genderCode}|a=${profile.age ?? 25}|h=${profile.heightCm}|w=${profile.weightKg}|bmi=${scientificRec.bmiValue}(${scientificRec.bmiStatus})${bfSeg}${waSeg}${glSeg}|gd=${scientificRec.guidelineSource}|tg=k${targets.calories},w${targets.waterMl}|in=k${scientificRec.dayIntakeKcal},p${scientificRec.dayIntakeProtein},cb${scientificRec.dayIntakeCarbs},f${scientificRec.dayIntakeFat},na${scientificRec.dayIntakeSodiumMg},sn${scientificRec.daySnackKcal},ln${scientificRec.dayLateNightKcal}|fd=${foodSummary}|st=${scientificRec.completedSteps}(${scientificRec.completedStepKcal}k)|ex=${exSummary}|sl=${slSeg}|wt=${scientificRec.waterMl}|gi=${scientificRec.giCautionActive ? 1 : 0}|7d=s${scientificRec.recentContext.avgDailySteps},m${scientificRec.recentContext.avgDailyExerciseMin},hl${scientificRec.recentContext.consecutiveHighLoadDays}|rb=s${scientificRec.recommendedSteps},m${scientificRec.recommendedActiveMin},k${scientificRec.recommendedTotalKcal},w${scientificRec.recommendedWaterMl}`;
 
-【当日实际数据（记录起始日：${scientificRec.firstDataDate ?? scientificRec.selectedDate}，累计已记录 ${scientificRec.recentContext.trackedDaysCount} 天）】
-- 当日饮食摄入：${scientificRec.dayIntakeKcal} kcal（目标 ${targets.calories} kcal；蛋白 ${scientificRec.dayIntakeProtein}g / 碳水 ${scientificRec.dayIntakeCarbs}g / 脂肪 ${scientificRec.dayIntakeFat}g / 钠 ${scientificRec.dayIntakeSodiumMg}mg；零食 ${scientificRec.daySnackKcal} kcal，宵夜 ${scientificRec.dayLateNightKcal} kcal）
-- 当日食物明细：${foodSummary}
-- 当日已完成步数：${scientificRec.completedSteps} 步（约消耗 ${scientificRec.completedStepKcal} kcal）
-- 当日已完成专项运动：${scientificRec.completedStructuredMin} 分钟，消耗 ${scientificRec.completedStructuredKcal} kcal（${exSummary}）
-- 当日恢复体征：睡眠 ${scientificRec.sleepHours ? `${scientificRec.sleepHours}h(${scientificRec.sleepQuality ?? '未评'})` : '未记录'}，饮水 ${scientificRec.waterMl} ml（国家基准目标 ${targets.waterMl} ml），肠胃不适休养保护：${scientificRec.giCautionActive ? '已触发（严禁推荐高强度，注意补液）' : '无'}
-- 近 7 日趋势：日均步数 ${scientificRec.recentContext.avgDailySteps} 步，日均专项运动 ${scientificRec.recentContext.avgDailyExerciseMin} 分钟，连续高负荷 ${scientificRec.recentContext.consecutiveHighLoadDays} 天
-
-【系统规则引擎给出的科学基准】
-- 推荐总步数：${scientificRec.recommendedSteps} 步（含步数消耗约 ${scientificRec.recommendedStepKcal} kcal）
-- 推荐主动/专项运动时长：${scientificRec.recommendedActiveMin} 分钟
-- 推荐总活动消耗（步数+运动）：${scientificRec.recommendedTotalKcal} kcal（强度：${scientificRec.intensityLabel}）
-- 推荐每日饮水量：${scientificRec.recommendedWaterMl} ml（已结合国家饮水指南、运动出汗补液、体重及膳食钠/蛋白负荷）
-
-请严禁编造极端不安全数值，确保符合年龄与医学安全底线（未成年人不以减重为导向；老年/高BMI护膝低冲击；睡眠不足或肠胃不适降为舒缓恢复；饮水量防过量低钠），用简洁儒雅的简体中文严格输出纯 JSON：
-{
-  "standardVerdict": "符合" | "略有差异" | "建议微调",
-  "recommendedSteps": 整数(今日综合推荐总步数),
-  "recommendedActiveMin": 整数(今日综合推荐主动运动总分钟数),
-  "recommendedTotalKcal": 整数(今日综合推荐总活动消耗kcal，含步行与运动),
-  "recommendedWaterMl": 整数(今日综合推荐饮水量ml，含运动补水),
-  "intensityLabel": "简短强度标签（如舒缓恢复/轻度有氧/中度有氧/重度有氧）",
-  "headline": "一句话综合推荐核心结论（26字内）",
-  "rationale": "结合今日摄入、运动量、饮水补液与恢复状态的医学推理（75字内）",
-  "suggestedPlan": [
-    {"name": "方案名称（如餐后控糖快走）", "target": "具体步数或时长", "benefit": "简短医学益处（18字内）"}
-  ],
-  "cautionNote": "温和安全的运动与补水提示（40字内）"
-}`;
-
-  const rawText = await callMultimodalModel(prompt, model);
+  const rawText = await callMultimodalModel(prompt, model, undefined, {
+    task: 'EXERCISE_REC',
+    thinkingLevel: 'max',
+  });
   const parsed = extractJson<{
+    v?: string;
     standardVerdict?: '符合' | '略有差异' | '建议微调';
+    s?: number;
     recommendedSteps?: number;
+    m?: number;
     recommendedActiveMin?: number;
+    k?: number;
     recommendedTotalKcal?: number;
+    w?: number;
     recommendedWaterMl?: number;
+    il?: string;
     intensityLabel?: string;
+    h?: string;
     headline?: string;
+    r?: string;
     rationale?: string;
     suggestedPlan?: AiExercisePlanItem[];
     cautionNote?: string;
@@ -454,26 +588,30 @@ export async function getAiExerciseRecommendation(params: {
   const maxWaterBound =
     effectiveAge <= 3 ? 1300 : effectiveAge <= 10 ? 2000 : effectiveAge <= 17 || effectiveAge >= 65 ? 2800 : 4000;
 
+  const rawSteps = parsed.s ?? parsed.recommendedSteps;
   const safeSteps =
-    typeof parsed.recommendedSteps === 'number' && Number.isFinite(parsed.recommendedSteps)
-      ? Math.round(Math.max(minStepsBound, Math.min(maxStepsBound, parsed.recommendedSteps)) / 100) * 100
+    typeof rawSteps === 'number' && Number.isFinite(rawSteps)
+      ? Math.round(Math.max(minStepsBound, Math.min(maxStepsBound, rawSteps)) / 100) * 100
       : scientificRec.recommendedSteps;
 
+  const rawActiveMin = parsed.m ?? parsed.recommendedActiveMin;
   const safeActiveMin =
-    typeof parsed.recommendedActiveMin === 'number' && Number.isFinite(parsed.recommendedActiveMin)
-      ? Math.round(Math.max(minMinBound, Math.min(maxMinBound, parsed.recommendedActiveMin)))
+    typeof rawActiveMin === 'number' && Number.isFinite(rawActiveMin)
+      ? Math.round(Math.max(minMinBound, Math.min(maxMinBound, rawActiveMin)))
       : scientificRec.recommendedActiveMin;
 
   const maxKcalBound = Math.max(250, Math.round(scientificRec.recommendedTotalKcal * 1.65));
   const minKcalBound = Math.max(60, Math.round(scientificRec.recommendedTotalKcal * 0.45));
+  const rawTotalKcal = parsed.k ?? parsed.recommendedTotalKcal;
   const safeTotalKcal =
-    typeof parsed.recommendedTotalKcal === 'number' && Number.isFinite(parsed.recommendedTotalKcal)
-      ? Math.round(Math.max(minKcalBound, Math.min(maxKcalBound, parsed.recommendedTotalKcal)))
+    typeof rawTotalKcal === 'number' && Number.isFinite(rawTotalKcal)
+      ? Math.round(Math.max(minKcalBound, Math.min(maxKcalBound, rawTotalKcal)))
       : scientificRec.recommendedTotalKcal;
 
+  const rawWaterMl = parsed.w ?? parsed.recommendedWaterMl;
   const safeWaterMl =
-    typeof parsed.recommendedWaterMl === 'number' && Number.isFinite(parsed.recommendedWaterMl)
-      ? Math.round(Math.max(minWaterBound, Math.min(maxWaterBound, parsed.recommendedWaterMl)) / 50) * 50
+    typeof rawWaterMl === 'number' && Number.isFinite(rawWaterMl)
+      ? Math.round(Math.max(minWaterBound, Math.min(maxWaterBound, rawWaterMl)) / 50) * 50
       : scientificRec.recommendedWaterMl;
 
   const cleanPlan: AiExercisePlanItem[] = Array.isArray(parsed.suggestedPlan)
@@ -487,28 +625,27 @@ export async function getAiExerciseRecommendation(params: {
         }))
     : [];
 
+  const rawVerdict = parsed.v ?? parsed.standardVerdict;
   const result: AiExerciseRecommendationResult = {
     checkedAt: formatNowHm(),
     modelName: model.name,
     standardVerdict:
-      parsed.standardVerdict === '略有差异' || parsed.standardVerdict === '建议微调'
-        ? parsed.standardVerdict
-        : '符合',
+      rawVerdict === '略有差异' || rawVerdict === '建议微调' ? rawVerdict : '符合',
     recommendedSteps: safeSteps,
     recommendedActiveMin: safeActiveMin,
     recommendedTotalKcal: safeTotalKcal,
     recommendedWaterMl: safeWaterMl,
-    intensityLabel: parsed.intensityLabel?.trim() || scientificRec.intensityLabel,
-    headline: parsed.headline?.trim() || '已完成结合饮食、体征与国家标准的综合运动评估',
+    intensityLabel: (parsed.il ?? parsed.intensityLabel)?.trim() || scientificRec.intensityLabel,
+    headline: (parsed.h ?? parsed.headline)?.trim() || '已完成结合饮食、体征与国家标准的综合运动评估',
     rationale:
-      parsed.rationale?.trim() ||
+      (parsed.r ?? parsed.rationale)?.trim() ||
       '综合今日能量摄入、当前活动完成度与身体基线参数，建议循序渐进完成步行与温和有氧搭配。',
     suggestedPlan: cleanPlan,
-    cautionNote:
-      parsed.cautionNote?.trim() || '运动前后注意热身、拉伸与分次补水，若感不适请立即暂停休息。',
+    cautionNote: parsed.cautionNote?.trim() || '',
     disclaimer: STANDARD_DISCLAIMER,
   };
 
   exerciseCache.set(sig, result);
+  writeAiPersistentCache('exercise_rec', sig, result, CLINICAL_DAILY_CACHE_TTL_MS);
   return result;
 }

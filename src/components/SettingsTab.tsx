@@ -1,9 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
   Calendar,
-  Check,
   ChevronDown,
   Download,
   Loader2,
@@ -58,15 +56,17 @@ import {
   useImeFreqVersion,
 } from '../services/imeFreqStore';
 import {
-  detectModelVisionSupport,
-  probeModelVisionSupport,
-} from '../services/visionService';
-import {
+  getCachedCountryStandardCheck,
   hasConfiguredAiModel,
   verifyCountryStandardsWithAI,
   type AiStandardCheckResult,
 } from '../services/standardVerifierService';
-import { createInitialState, exportStateAsJson } from '../services/storage';
+import {
+  AI_DAILY_SYNC_EVENT,
+  hasAnyAppStateHealthData,
+  NO_HEALTH_DATA_ERROR,
+} from '../services/aiDailyScheduler';
+import { exportStateAsJson, normalizeAppState } from '../services/storage';
 import { COLOR_THEMES, FONT_STYLES, UI_LAYOUTS } from '../config/uiSchemes';
 import {
   COUNTRY_STANDARDS,
@@ -273,13 +273,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const toggleDesign = (key: 'layout' | 'theme' | 'font' | 'keyboard') => togglePanel(key);
   const toggleDrawer = (key: 'ai' | 'data') => togglePanel(key);
 
-  // 清空数据归零：应用自研液态玻璃确认弹窗
+  // 清空数据归零与删除模型：应用自研液态玻璃二次确认弹窗
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  // 保存并启用非多模态模型时的友好提示弹窗（不拒绝保存与启用）
-  const [nonVisionNotice, setNonVisionNotice] = useState<{
-    modelName: string;
-    reason?: string;
-  } | null>(null);
+  const [pendingDeleteModel, setPendingDeleteModel] = useState<VisionModelItem | null>(null);
   const [imeCacheTip, setImeCacheTip] = useState<string | null>(null);
 
   // 从运动页「去配置」或拍照识食「前往添加」跳转过来时，自动展开并平滑滚动至 AI 模型配置卡
@@ -322,15 +318,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   // 出生日期统一选择弹窗（替代零散三格输入，并避免小屏溢出）
   const [birthPickerOpen, setBirthPickerOpen] = useState(false);
 
-  // 大模型自动核验各国最新权威标准状态
+  // 大模型权威标准核验状态（仅读取缓存 / 凌晨 3 点定时同步 / 手动触发，切页绝不自动请求）
   const hasAiApi = hasConfiguredAiModel(profile.visionSettings);
-  const [aiCheck, setAiCheck] = useState<AiStandardCheckResult | null>(null);
+  const hasAnyUserData = hasAnyAppStateHealthData(state);
+  const [aiCheck, setAiCheck] = useState<AiStandardCheckResult | null>(() =>
+    getCachedCountryStandardCheck({
+      countryCode: profile.countryCode,
+      gender: profile.gender,
+      age: profile.age,
+      visionSettings: profile.visionSettings,
+    })
+  );
   const [aiChecking, setAiChecking] = useState(false);
   const [aiCheckErr, setAiCheckErr] = useState<string | null>(null);
   const [aiCheckExpanded, setAiCheckExpanded] = useState(false);
 
-  const runAiStandardVerify = async (forceRefresh = false) => {
+  const runAiStandardVerify = async (forceRefresh = true) => {
     if (!hasAiApi) return;
+    if (!hasAnyUserData) {
+      setAiChecking(false);
+      setAiCheckErr(NO_HEALTH_DATA_ERROR);
+      return;
+    }
     setAiChecking(true);
     setAiCheckErr(null);
     try {
@@ -339,6 +348,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         gender: profile.gender,
         age: profile.age,
         visionSettings: profile.visionSettings,
+        hasUserData: hasAnyUserData,
         forceRefresh,
       });
       setAiCheck(res);
@@ -353,28 +363,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     if (!hasAiApi) {
       setAiCheck(null);
       setAiCheckErr(null);
+      setAiChecking(false);
       return;
     }
-    let cancelled = false;
-    setAiChecking(true);
-    setAiCheckErr(null);
-    verifyCountryStandardsWithAI({
-      countryCode: profile.countryCode,
-      gender: profile.gender,
-      age: profile.age,
-      visionSettings: profile.visionSettings,
-    })
-      .then((res) => {
-        if (!cancelled) setAiCheck(res);
-      })
-      .catch((err) => {
-        if (!cancelled) setAiCheckErr(err instanceof Error ? err.message : 'AI 核验暂时不可用');
-      })
-      .finally(() => {
-        if (!cancelled) setAiChecking(false);
+    const syncFromCache = () => {
+      const cached = getCachedCountryStandardCheck({
+        countryCode: profile.countryCode,
+        gender: profile.gender,
+        age: profile.age,
+        visionSettings: profile.visionSettings,
       });
+      setAiCheck(cached);
+      if (cached) setAiCheckErr(null);
+    };
+    setAiCheckErr(null);
+    syncFromCache();
+    window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     return () => {
-      cancelled = true;
+      window.removeEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     };
   }, [
     hasAiApi,
@@ -399,7 +405,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     | 'goalSleep';
   const [activeMetricKey, setActiveMetricKey] = useState<MetricFieldKey | null>(null);
 
-  // 新增自定义多模态模型表单
+  // 已配置模型展开态（与启用/停用解耦）与新增自定义多模态模型表单
+  const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
   const [addingModel, setAddingModel] = useState(false);
   const [newName, setNewName] = useState('');
   const [newProvider, setNewProvider] = useState<VisionProviderType>('openai_compatible');
@@ -416,19 +423,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setNewKey('');
   };
 
-  // 收起「多模态AI配置」后自动还原至默认状态，再展开时不再停留在新增模型表单
+  // 收起「多模态AI配置」后自动还原至默认状态，再展开时不再停留在新增模型表单或展开项
   useEffect(() => {
     if (openDrawer !== 'ai') {
       resetAddModelForm();
+      setExpandedModelId(null);
     }
   }, [openDrawer]);
 
-  // 仅在用户主动展开各折叠面板时，平滑滚动完整展现展开内容
+  const activeModelId = profile.visionSettings.activeModelId;
+  const aiCheckReady = Boolean(aiCheck || aiCheckErr);
+
+  // 仅在用户主动展开各折叠面板、展开模型或启用模型触发上方标准卡变化时，平滑滚动完整展现展开内容
   const prevOpenRef = useRef({
     addingModel: false,
     bodyGoals: bodyGoalsOpen,
     design: openDesign,
     drawer: openDrawer,
+    expandedModelId: null as string | null,
+    activeModelId,
+    aiCheckReady,
   });
 
   useEffect(() => {
@@ -447,7 +461,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       cleanup = smoothRevealElement(fontBodyRef.current);
     } else if (openDesign === 'keyboard' && prev.design !== 'keyboard') {
       cleanup = smoothRevealElement(keyboardBodyRef.current);
-    } else if (openDrawer === 'ai' && prev.drawer !== 'ai') {
+    } else if (
+      openDrawer === 'ai' &&
+      (prev.drawer !== 'ai' ||
+        (expandedModelId !== null && expandedModelId !== prev.expandedModelId) ||
+        (Boolean(activeModelId) && activeModelId !== prev.activeModelId) ||
+        (aiCheckReady && !prev.aiCheckReady))
+    ) {
       cleanup = smoothRevealElement(aiBodyRef.current);
     } else if (openDrawer === 'data' && prev.drawer !== 'data') {
       cleanup = smoothRevealElement(dataBodyRef.current);
@@ -458,10 +478,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       bodyGoals: bodyGoalsOpen,
       design: openDesign,
       drawer: openDrawer,
+      expandedModelId,
+      activeModelId,
+      aiCheckReady,
     };
 
     return cleanup;
-  }, [addingModel, bodyGoalsOpen, openDesign, openDrawer]);
+  }, [addingModel, bodyGoalsOpen, openDesign, openDrawer, expandedModelId, activeModelId, aiCheckReady]);
 
   const clock = getCountryClockInfo(profile.countryCode, nowSec);
   const ageStd = resolveCountryAgeStandard(profile.countryCode, profile.gender, profile.age);
@@ -492,22 +515,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     try {
       const parsed = JSON.parse(await file.text()) as AppState;
       if (!parsed || !parsed.profile) return alert('文件格式无效');
-      onImportState({ ...createInitialState(), ...parsed, version: 7 });
+      onImportState(normalizeAppState(parsed));
       alert('导入成功');
     } catch {
       alert('文件解析失败');
     }
   };
 
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
-
   const updateModelField = (id: string, patch: Partial<VisionModelItem>) => {
     const models = profile.visionSettings.models.map((m) => {
       if (m.id !== id) return m;
       const merged = { ...m, ...patch };
       if (patch.model !== undefined || patch.provider !== undefined || patch.endpoint !== undefined) {
-        merged.supportsVision = detectModelVisionSupport(merged).supportsVision;
+        merged.supportsVision = undefined;
       }
       return merged;
     });
@@ -516,7 +536,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleCreateCustomModel = () => {
     if (!newName.trim() || !newModelId.trim()) return;
-    const draft: VisionModelItem = {
+    const item: VisionModelItem = {
       id: `model-${Date.now()}`,
       name: newName.trim(),
       provider: newProvider,
@@ -524,13 +544,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       model: newModelId.trim(),
       apiKey: newKey.trim(),
     };
-    const staticCheck = detectModelVisionSupport(draft);
-    const item: VisionModelItem = {
-      ...draft,
-      supportsVision: staticCheck.supportsVision,
-    };
 
-    // 无论是否具备多模态视觉能力，均允许保存并启用；若不具备则弹出友好提示
     patchProfile({
       visionSettings: {
         ...profile.visionSettings,
@@ -542,32 +556,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setNewName('');
     setNewModelId('');
     setNewKey('');
-
-    if (!staticCheck.supportsVision) {
-      setNonVisionNotice({ modelName: item.name, reason: staticCheck.reason });
-      return;
-    }
-
-    // 对未知/自定义模型 ID 异步做一次轻量视觉探针校验，若接口明确拒绝图片则同步更新标记并提示
-    if (item.apiKey.trim()) {
-      void probeModelVisionSupport(item).then((probeRes) => {
-        if (!probeRes.supportsVision) {
-          const latest = profileRef.current;
-          const updatedModels = latest.visionSettings.models.map((m) =>
-            m.id === item.id ? { ...m, supportsVision: false } : m
-          );
-          onUpdateProfile({
-            ...latest,
-            visionSettings: { ...latest.visionSettings, models: updatedModels },
-          });
-          setNonVisionNotice({ modelName: item.name, reason: probeRes.reason });
-        }
-      });
-    }
   };
 
   const handleDeleteModel = (id: string) => {
     const remaining = profile.visionSettings.models.filter((m) => m.id !== id);
+    if (expandedModelId === id) {
+      setExpandedModelId(null);
+    }
     patchProfile({
       visionSettings: {
         ...profile.visionSettings,
@@ -578,6 +573,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             : profile.visionSettings.activeModelId,
       },
     });
+  };
+
+  const handleToggleModelExpand = (id: string) => {
+    setExpandedModelId((prev) => (prev === id ? null : id));
   };
 
   const handleToggleModelActive = (id: string) => {
@@ -923,8 +922,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setAiCheckExpanded((v) => !v)}
-                className="flex items-center gap-1.5 font-bold text-left min-w-0"
+                onClick={() =>
+                  aiCheck ? setAiCheckExpanded((v) => !v) : void runAiStandardVerify(true)
+                }
+                disabled={aiChecking}
+                className="flex items-center gap-1.5 font-bold text-left min-w-0 disabled:opacity-60"
               >
                 {aiChecking ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--t-protein)' }} />
@@ -933,7 +935,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 )}
                 <span className="truncate">
                   {aiChecking
-                    ? 'AI 正在核验该国最新权威标准...'
+                    ? 'AI 标准核验中...'
                     : aiCheck
                       ? `AI 标准核验 · ${aiCheck.headline}`
                       : 'AI 权威标准核验'}
@@ -1002,7 +1004,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </div>
                 )}
                 <div className="text-[10px] opacity-60 leading-snug">
-                  由 {aiCheck.modelName} 核验（{aiCheck.checkedAt}）· 大模型结论不一定正确，仅供参考
+                  {aiCheck.modelName} · {aiCheck.checkedAt}
                 </div>
               </>
             )}
@@ -1501,7 +1503,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     type="button"
                     onClick={() => {
                       clearImeCandidateCache();
-                      setImeCacheTip('已清除词频缓存，恢复默认排序');
+                      setImeCacheTip('已清除词频缓存');
                       window.setTimeout(() => setImeCacheTip(null), 2200);
                     }}
                     className="px-2.5 py-1 rounded-xl t-card font-semibold inline-flex items-center gap-1 shrink-0"
@@ -1539,8 +1541,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <div className="space-y-2">
                 {profile.visionSettings.models.map((m) => {
                   const isActive = m.id === profile.visionSettings.activeModelId;
-                  const lacksVision =
-                    m.supportsVision === false || !detectModelVisionSupport(m).supportsVision;
+                  const isExpanded = m.id === expandedModelId;
                   return (
                     <div
                       key={m.id}
@@ -1552,30 +1553,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => handleToggleModelActive(m.id)}
-                          className="flex items-center gap-2 text-xs font-bold text-left min-w-0 flex-1"
+                          onClick={() => handleToggleModelExpand(m.id)}
+                          className="flex items-center gap-1.5 text-xs font-bold text-left min-w-0 flex-1"
                         >
-                          <span
-                            className="w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0"
-                            style={{
-                              backgroundColor: isActive ? 'var(--t-accent)' : 'var(--t-card-bg)',
-                              color: 'var(--t-accent-fg)',
-                            }}
-                          >
-                            {isActive && <Check className="w-2.5 h-2.5" />}
-                          </span>
                           <span className="truncate">{m.name}</span>
-                          {lacksVision && (
-                            <span
-                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: 'rgba(189, 132, 56, 0.16)',
-                                color: 'var(--t-fat)',
-                              }}
-                            >
-                              仅文本
-                            </span>
-                          )}
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 opacity-45 shrink-0 transition ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
                         </button>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1591,7 +1577,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteModel(m.id)}
+                            onClick={() => setPendingDeleteModel(m)}
                             className="p-1 opacity-45 hover:opacity-100"
                             style={{ color: 'var(--t-danger)' }}
                             aria-label="删除模型"
@@ -1601,7 +1587,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                       </div>
 
-                      {isActive && (
+                      {isExpanded && (
                         <div className="space-y-1.5 pt-1">
                           <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl t-input">
                             {(
@@ -1668,7 +1654,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   <input
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="显示名称（如 智谱 GLM-4V / Claude）"
+                    placeholder="显示名称"
                     className="w-full t-input rounded-xl px-2.5 py-1.5 text-xs"
                   />
                   <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl t-input">
@@ -1814,6 +1800,74 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         onClose={() => setActiveMetricKey(null)}
       />
 
+      {/* 应用风格液态玻璃弹窗：删除已配置大模型二次确认 */}
+      {pendingDeleteModel &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] t-modal-backdrop flex items-center justify-center p-5"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPendingDeleteModel(null);
+            }}
+          >
+            <div className="w-full max-w-[332px] rounded-3xl t-modal-glass p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: 'rgba(201, 68, 58, 0.14)',
+                      color: 'var(--t-danger)',
+                    }}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-[15px] font-bold truncate">
+                    删除「{pendingDeleteModel.name}」？
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteModel(null)}
+                  aria-label="关闭"
+                  className="p-1.5 rounded-full t-card-muted active:scale-95 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p
+                className="text-xs leading-relaxed"
+                style={{ color: 'var(--t-text-secondary)' }}
+              >
+                删除后将移除该模型的接口与密钥配置。
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteModel(null)}
+                  className="py-2.5 rounded-2xl t-card-muted text-xs font-semibold active:scale-95 transition"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = pendingDeleteModel.id;
+                    setPendingDeleteModel(null);
+                    handleDeleteModel(targetId);
+                  }}
+                  className="py-2.5 rounded-2xl text-xs font-bold text-white active:scale-95 transition"
+                  style={{ backgroundColor: 'var(--t-danger)' }}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.getElementById('app-modal-root') ?? document.body
+        )}
+
       {/* 应用风格液态玻璃弹窗：清空数据归零确认 */}
       {resetConfirmOpen &&
         createPortal(
@@ -1846,7 +1900,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 className="text-xs leading-relaxed"
                 style={{ color: 'var(--t-text-secondary)' }}
               >
-                将清空全部饮食、专项运动、步数、饮水、睡眠与如厕历史记录且无法恢复（您的身体基线、外观与 AI 配置会保留）。建议先点击「备份 JSON」留存副本。
+                将清空全部历史记录且不可恢复。
               </p>
 
               <div className="grid grid-cols-2 gap-2 pt-1">
@@ -1869,61 +1923,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   确认清空
                 </button>
               </div>
-            </div>
-          </div>,
-          document.getElementById('app-modal-root') ?? document.body
-        )}
-
-      {/* 应用风格液态玻璃提示弹窗：所保存模型暂不具备多模态视觉能力（不拒绝保存与启用） */}
-      {nonVisionNotice &&
-        createPortal(
-          <div className="fixed inset-0 z-[70] t-modal-backdrop flex items-center justify-center p-5">
-            <div className="w-full max-w-[336px] rounded-3xl t-modal-glass p-5 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: 'rgba(189, 132, 56, 0.16)',
-                      color: 'var(--t-fat)',
-                    }}
-                  >
-                    <AlertTriangle className="w-4 h-4" />
-                  </span>
-                  <h3 className="text-[15px] font-bold">已保存启用（仅文本模型提示）</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setNonVisionNotice(null)}
-                  aria-label="关闭"
-                  className="p-1.5 rounded-full t-card-muted active:scale-95 transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div
-                className="text-xs leading-relaxed space-y-1.5"
-                style={{ color: 'var(--t-text-secondary)' }}
-              >
-                <p>
-                  已为您保存并启用 <b>「{nonVisionNotice.modelName}」</b>。
-                  {nonVisionNotice.reason
-                    ? `${nonVisionNotice.reason}。`
-                    : '经检测该模型暂不具备多模态视觉识图能力。'}
-                </p>
-                <p>
-                  您仍可正常用于 <b>AI 寻食查营养、权威标准核验与每日运动/饮水综合推荐</b>；若后续需要使用拍照识食、拍照识水等识图功能，可随时在此更换支持视觉识图的模型。
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setNonVisionNotice(null)}
-                className="w-full py-2.5 rounded-2xl t-btn-accent text-xs font-bold active:scale-95 transition"
-              >
-                我知道了
-              </button>
             </div>
           </div>,
           document.getElementById('app-modal-root') ?? document.body
