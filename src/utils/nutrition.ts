@@ -11,7 +11,6 @@ import type {
 } from '../types/health';
 import {
   getCountryMealCarbBudgets,
-  getNationalDailyTargets,
   resolveCountryAgeStandard,
   type MealCarbBudget,
 } from '../data/countries';
@@ -160,14 +159,24 @@ export interface BmiAssessment {
 }
 
 export function calculateBmiAssessment(
-  weightKg: number,
-  heightCm: number,
+  weightKg: number | undefined,
+  heightCm: number | undefined,
   countryCode: CountryCode,
   age = 25
-): BmiAssessment {
+): BmiAssessment | null {
+  if (
+    typeof weightKg !== 'number' ||
+    !Number.isFinite(weightKg) ||
+    weightKg <= 0 ||
+    typeof heightCm !== 'number' ||
+    !Number.isFinite(heightCm) ||
+    heightCm <= 0
+  ) {
+    return null;
+  }
   const ageStd = resolveCountryAgeStandard(countryCode, 'male', age);
-  const safeWeight = Math.max(1, weightKg || 1);
-  const hM = Math.max(0.01, (heightCm || 1) / 100);
+  const safeWeight = Math.max(1, weightKg);
+  const hM = Math.max(0.01, heightCm / 100);
   const raw = safeWeight / (hM * hM);
   const value = round1(Math.min(999.9, raw));
 
@@ -185,8 +194,71 @@ export function calculateBmiAssessment(
   };
 }
 
+export interface DynamicMetabolicEstimate {
+  formula: 'katch_mcardle' | 'mifflin_st_jeor';
+  bmrKcal: number;
+  tdeeKcal: number;
+  waterMl: number;
+}
+
+/**
+ * 动态代谢与基础饮水引擎：
+ * - 具备有效体脂率（3%–65%）时优先采用 Katch-McArdle 去脂体重公式；
+ * - 否则在具备身高与体重时采用 Mifflin-St Jeor 公式；
+ * - 身高/体重未填写时返回 null，自动回落至各国官方分龄膳食参考标准。
+ */
+export function calculateDynamicMetabolicEstimate(
+  profile: Pick<UserProfile, 'gender' | 'age' | 'heightCm' | 'weightKg' | 'bodyFatPct'>
+): DynamicMetabolicEstimate | null {
+  const w = profile.weightKg;
+  if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) return null;
+
+  const bf = profile.bodyFatPct;
+  let formula: DynamicMetabolicEstimate['formula'];
+  let bmr: number;
+
+  if (typeof bf === 'number' && Number.isFinite(bf) && bf >= 3 && bf <= 65) {
+    formula = 'katch_mcardle';
+    const leanMassKg = w * (1 - bf / 100);
+    bmr = 370 + 21.6 * leanMassKg;
+  } else {
+    const h = profile.heightCm;
+    if (typeof h !== 'number' || !Number.isFinite(h) || h <= 0) return null;
+    formula = 'mifflin_st_jeor';
+    const age = profile.age ?? 25;
+    bmr = 10 * w + 6.25 * h - 5 * age + (profile.gender === 'male' ? 5 : -161);
+  }
+
+  const safeBmr = Math.max(800, Math.round(bmr));
+  const tdeeKcal = Math.min(4200, Math.max(1100, Math.round((safeBmr * 1.375) / 10) * 10));
+  const waterMl = Math.min(3200, Math.max(1200, Math.round((w * 32) / 50) * 50));
+
+  return {
+    formula,
+    bmrKcal: safeBmr,
+    tdeeKcal,
+    waterMl,
+  };
+}
+
 export function getEffectiveTargets(profile: UserProfile): DailyTargets {
-  const base = getNationalDailyTargets(profile.countryCode, profile.gender, profile.age);
+  const ageStd = resolveCountryAgeStandard(profile.countryCode, profile.gender, profile.age);
+  const nationalBase = ageStd.targets;
+  const dynamic = !ageStd.isMinor ? calculateDynamicMetabolicEstimate(profile) : null;
+
+  const dynamicCalories = dynamic ? dynamic.tdeeKcal : nationalBase.calories;
+  const dynamicRatio = dynamicCalories / Math.max(1, nationalBase.calories);
+  const base: DailyTargets = dynamic
+    ? {
+        ...nationalBase,
+        calories: dynamicCalories,
+        protein: Math.round(nationalBase.protein * dynamicRatio),
+        carbs: Math.round(nationalBase.carbs * dynamicRatio),
+        fat: Math.round(nationalBase.fat * dynamicRatio),
+        waterMl: Math.max(nationalBase.waterMl, dynamic.waterMl),
+      }
+    : nationalBase;
+
   const g = profile.healthGoals;
   if (!g) return base;
 
@@ -221,9 +293,12 @@ export function getEffectiveTargets(profile: UserProfile): DailyTargets {
 export function getRecommendedBodyGoals(profile: UserProfile) {
   const ageStd = resolveCountryAgeStandard(profile.countryCode, profile.gender, profile.age);
   const midBmi = (ageStd.bmiNormalMin + ageStd.bmiNormalMax) / 2;
-  const hM = Math.max(0.45, Math.min(2.5, profile.heightCm / 100));
+  const weightKg =
+    typeof profile.heightCm === 'number' && Number.isFinite(profile.heightCm) && profile.heightCm > 0
+      ? round1(midBmi * Math.pow(Math.max(0.45, Math.min(2.5, profile.heightCm / 100)), 2))
+      : undefined;
   return {
-    weightKg: round1(midBmi * hM * hM),
+    weightKg,
     bodyFatPct: profile.gender === 'male' ? 15.0 : 22.0,
     waistCm: profile.gender === 'male' ? 85.0 : 78.0,
     calories: ageStd.targets.calories,
@@ -258,7 +333,7 @@ export interface MonthlyLateNightAdvice {
 export function getMonthlyLateNightAdvice(
   foodLogs: FoodLogEntry[],
   referenceDate: string,
-  bmi: BmiAssessment
+  bmi: BmiAssessment | null
 ): MonthlyLateNightAdvice {
   const monthKey = referenceDate.slice(0, 7);
   const monthLateLogs = foodLogs.filter(
@@ -267,8 +342,9 @@ export function getMonthlyLateNightAdvice(
   const distinctDays = new Set(monthLateLogs.map((f) => f.date)).size;
   const totalMonthKcal = monthLateLogs.reduce((s, f) => s + f.calories, 0);
 
-  const recommendedMaxNights = bmi.status === '偏瘦' ? 6 : bmi.status === '正常' ? 4 : 2;
-  const maxKcalPerNight = bmi.status === '偏瘦' ? 280 : bmi.status === '正常' ? 200 : 150;
+  const bmiStatus = bmi?.status ?? '正常';
+  const recommendedMaxNights = bmiStatus === '偏瘦' ? 6 : bmiStatus === '正常' ? 4 : 2;
+  const maxKcalPerNight = bmiStatus === '偏瘦' ? 280 : bmiStatus === '正常' ? 200 : 150;
   const isOver = distinctDays > recommendedMaxNights;
 
   const statusText = isOver

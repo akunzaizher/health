@@ -5,10 +5,8 @@ import {
   ChevronDown,
   Clock,
   Leaf,
-  Loader2,
   Minus,
   Plus,
-  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -18,33 +16,35 @@ import {
 import type {
   BowelFeeling,
   BowelMovementEntry,
+  BristolType,
   CountryCode,
   DailyBodyMetric,
   FoodLogEntry,
   Gender,
   StoolColor,
-  StoolForm,
+  UrineColorLevel,
+  UrineSymptom,
   VisionApiSettings,
 } from '../types/health';
 import {
   BOWEL_FEELING_META,
+  BRISTOL_SCALE_META,
   STOOL_COLOR_META,
-  STOOL_FORM_META,
+  URINE_COLOR_META,
+  URINE_SYMPTOM_META,
   assessToiletAndDietHealth,
+  bristolToStoolForm,
   getToiletDailyRecommendation,
+  resolveBowelBristol,
 } from '../utils/toiletHealth';
 import { TimePickerModal } from './TimePickerModal';
 import { getCountryClockInfo } from '../data/countries';
 import {
   getCachedToiletHealthReview,
   hasConfiguredAiModel,
-  verifyToiletHealthWithAI,
   type AiToiletClinicalResult,
 } from '../services/standardVerifierService';
-import {
-  AI_DAILY_SYNC_EVENT,
-  NO_HEALTH_DATA_ERROR,
-} from '../services/aiDailyScheduler';
+import { AI_DAILY_SYNC_EVENT } from '../services/aiDailyScheduler';
 
 interface ToiletModalProps {
   isOpen: boolean;
@@ -62,9 +62,10 @@ interface ToiletModalProps {
   onClose: () => void;
 }
 
-const FORM_OPTIONS: StoolForm[] = ['ideal_smooth', 'hard_lumps', 'soft_mushy', 'watery'];
+const BRISTOL_OPTIONS: BristolType[] = [1, 2, 3, 4, 5, 6, 7];
 const COLOR_OPTIONS: StoolColor[] = [
   'normal_brown',
+  'dark_brown',
   'greenish',
   'pale_clay',
   'dark_tarry',
@@ -77,6 +78,94 @@ const FEELING_OPTIONS: BowelFeeling[] = [
   'straining',
   'urgent',
 ];
+const URINE_LEVELS: UrineColorLevel[] = [1, 2, 3, 4, 5, 6, 7, 8];
+const URINE_SYMPTOM_OPTIONS: UrineSymptom[] = ['foamy', 'dysuria', 'hematuria'];
+
+const BristolMiniGlyph: React.FC<{ type: BristolType }> = ({ type }) => {
+  switch (type) {
+    case 1:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <circle cx="6" cy="7" r="2.6" fill="currentColor" opacity="0.85" />
+          <circle cx="14" cy="5.5" r="2.4" fill="currentColor" opacity="0.85" />
+          <circle cx="21" cy="8.5" r="2.5" fill="currentColor" opacity="0.85" />
+          <circle cx="29" cy="6.5" r="2.4" fill="currentColor" opacity="0.85" />
+        </svg>
+      );
+    case 2:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <circle cx="8" cy="7" r="3.4" fill="currentColor" opacity="0.85" />
+          <circle cx="14.5" cy="6.5" r="3.6" fill="currentColor" opacity="0.85" />
+          <circle cx="21.5" cy="7.5" r="3.6" fill="currentColor" opacity="0.85" />
+          <circle cx="28" cy="7" r="3.3" fill="currentColor" opacity="0.85" />
+        </svg>
+      );
+    case 3:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <rect x="3" y="3.5" width="30" height="7" rx="3.5" fill="currentColor" opacity="0.85" />
+          <path d="M12 4.5 L14 9.5 M22 4.5 L20 9.5" stroke="var(--t-card-bg)" strokeWidth="1.2" />
+        </svg>
+      );
+    case 4:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <path
+            d="M4 8.5 C10 3.5, 26 3.5, 32 7.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="5.2"
+            strokeLinecap="round"
+            opacity="0.9"
+          />
+        </svg>
+      );
+    case 5:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <rect x="3" y="4" width="8.5" height="6" rx="3" fill="currentColor" opacity="0.82" />
+          <rect x="13.5" y="4.5" width="9" height="5.5" rx="2.7" fill="currentColor" opacity="0.82" />
+          <rect x="24.5" y="4" width="8.5" height="6" rx="3" fill="currentColor" opacity="0.82" />
+        </svg>
+      );
+    case 6:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <path
+            d="M3 9 Q7 4 11 7 Q15 3 19 8 Q23 4 27 8 Q30 5 33 9"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity="0.8"
+          />
+        </svg>
+      );
+    case 7:
+      return (
+        <svg viewBox="0 0 36 14" className="w-8 h-3.5 shrink-0">
+          <path
+            d="M3 7 Q8 3.5 13 7 T23 7 T33 7"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            opacity="0.85"
+          />
+          <path
+            d="M6 10.5 Q12 8.5 18 10.5 T30 10.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            opacity="0.55"
+          />
+        </svg>
+      );
+  }
+};
 
 export const ToiletModal: React.FC<ToiletModalProps> = ({
   isOpen,
@@ -94,7 +183,9 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
   onClose,
 }) => {
   const [addingBowel, setAddingBowel] = useState(false);
-  const [bTime, setBTime] = useState(() => getCountryClockInfo(countryCode, new Date()).timeStr || currentTimeStr);
+  const [bTime, setBTime] = useState(
+    () => getCountryClockInfo(countryCode, new Date()).timeStr || currentTimeStr
+  );
   const [isCustomBTime, setIsCustomBTime] = useState(false);
   const [timePickerOpen, setTimePickerOpen] = useState(false);
 
@@ -118,20 +209,21 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
       if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [isOpen, addingBowel, isCustomBTime, timePickerOpen, countryCode]);
-  const [bForm, setBForm] = useState<StoolForm>('ideal_smooth');
+
+  const [bBristol, setBBristol] = useState<BristolType>(4);
   const [bColor, setBColor] = useState<StoolColor>('normal_brown');
   const [bFeeling, setBFeeling] = useState<BowelFeeling>('comfortable');
 
   const hasAiApi = hasConfiguredAiModel(visionSettings);
   const [aiReview, setAiReview] = useState<AiToiletClinicalResult | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiErr, setAiErr] = useState<string | null>(null);
 
   const metric: DailyBodyMetric = bodyMetrics[selectedDate] ?? {
     date: selectedDate,
     waterMl: 0,
   };
   const urinationCount = metric.urinationCount ?? 0;
+  const urineColorLevel = metric.urineColorLevel;
+  const urineSymptoms = metric.urineSymptoms ?? [];
   const bowelLogs = metric.bowelLogs ?? [];
 
   const rec = useMemo(
@@ -153,52 +245,16 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
     [countryCode, gender, age, selectedDate, bodyMetrics, dayFoods, prevDayFoods]
   );
 
-  const bowelSig = bowelLogs.map((b) => `${b.id}-${b.form}-${b.color}-${b.feeling ?? ''}`).join('|');
+  const bowelSig = bowelLogs
+    .map((b) => `${b.id}-${resolveBowelBristol(b)}-${b.color}-${b.feeling ?? ''}`)
+    .join('|');
+  const urineSig = `${urinationCount}-${urineColorLevel ?? ''}-${urineSymptoms.join(',')}`;
   const foodSig = dayFoods.map((f) => f.id).join(',');
-  const effectiveHasUserData =
-    hasUserData ??
-    (bowelLogs.length > 0 ||
-      urinationCount > 0 ||
-      dayFoods.length > 0 ||
-      prevDayFoods.length > 0 ||
-      (metric.waterMl ?? 0) > 0);
+  void hasUserData;
 
-  const runAiToiletReview = async (forceRefresh = true) => {
-    if (!hasAiApi) return;
-    if (!effectiveHasUserData) {
-      setAiLoading(false);
-      setAiErr(NO_HEALTH_DATA_ERROR);
-      return;
-    }
-    setAiLoading(true);
-    setAiErr(null);
-    try {
-      const res = await verifyToiletHealthWithAI({
-        countryCode,
-        gender,
-        age,
-        selectedDate,
-        bodyMetrics,
-        dayFoods,
-        prevDayFoods,
-        visionSettings,
-        hasUserData: effectiveHasUserData,
-        forceRefresh,
-      });
-      setAiReview(res);
-    } catch (err) {
-      setAiErr(err instanceof Error ? err.message : 'AI 复核暂时不可用');
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
-  // 打开如厕弹窗或记录排尿/排便时仅读取本地缓存，绝不自动消耗大模型 API
   useEffect(() => {
     if (!hasAiApi) {
       setAiReview(null);
-      setAiErr(null);
-      setAiLoading(false);
       return;
     }
     if (!isOpen) return;
@@ -214,16 +270,14 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         visionSettings,
       });
       setAiReview(cached);
-      if (cached) setAiErr(null);
     };
-    setAiErr(null);
     syncFromCache();
     window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     return () => {
       window.removeEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, hasAiApi, countryCode, gender, age, selectedDate, urinationCount, bowelSig, foodSig]);
+  }, [isOpen, hasAiApi, countryCode, gender, age, selectedDate, urineSig, bowelSig, foodSig]);
 
   if (!isOpen) return null;
 
@@ -232,18 +286,35 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
     onSaveMetric({ ...metric, urinationCount: next });
   };
 
+  const handleSelectUrineColor = (lvl: UrineColorLevel) => {
+    onSaveMetric({
+      ...metric,
+      urineColorLevel: urineColorLevel === lvl ? undefined : lvl,
+    });
+  };
+
+  const handleToggleUrineSymptom = (sym: UrineSymptom) => {
+    const exists = urineSymptoms.includes(sym);
+    const next = exists ? urineSymptoms.filter((s) => s !== sym) : [...urineSymptoms, sym];
+    onSaveMetric({
+      ...metric,
+      urineSymptoms: next.length > 0 ? next : undefined,
+    });
+  };
+
   const handleAddBowel = () => {
     const entry: BowelMovementEntry = {
       id: `bowel-${Date.now()}`,
       time: bTime || currentTimeStr,
-      form: bForm,
+      form: bristolToStoolForm(bBristol),
+      bristolType: bBristol,
       color: bColor,
       feeling: bFeeling,
     };
     const nextLogs = [...bowelLogs, entry].sort((a, b) => a.time.localeCompare(b.time));
     onSaveMetric({ ...metric, bowelLogs: nextLogs });
     setAddingBowel(false);
-    setBForm('ideal_smooth');
+    setBBristol(4);
     setBColor('normal_brown');
     setBFeeling('comfortable');
   };
@@ -301,7 +372,36 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-          {/* 当前国家分龄推荐参考（含跨日动态排便推荐） */}
+          {/* 硬编码高危医学红旗置顶警示卡 */}
+          {assessment.redFlagReport.hasRedFlag && (
+            <div
+              className="rounded-2xl p-3.5 space-y-2"
+              style={{
+                backgroundColor: 'rgba(201, 68, 58, 0.16)',
+                border: '1px solid rgba(201, 68, 58, 0.35)',
+              }}
+            >
+              <div
+                className="text-xs font-extrabold flex items-center gap-1.5"
+                style={{ color: 'var(--t-danger)' }}
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>建议尽快线下就医</span>
+              </div>
+              <div className="text-xs leading-relaxed font-semibold">
+                {assessment.redFlagReport.reasons.join('；')}
+              </div>
+              {assessment.redFlagReport.preVisitChecklist.length > 0 && (
+                <ul className="space-y-1 text-[11px] opacity-85 list-disc pl-4">
+                  {assessment.redFlagReport.preVisitChecklist.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* 当前国家分龄推荐参考 */}
           <div className="t-card-muted p-3.5 space-y-2">
             <div className="grid grid-cols-2 gap-2 text-center tabular-nums">
               <div className="t-card py-2.5 px-2">
@@ -327,7 +427,6 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
 
           {/* 当日快速计数：排尿 + 排便 */}
           <div className="grid grid-cols-2 gap-2.5">
-            {/* 排尿计数 */}
             <div className="t-card-muted p-3.5 flex flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold">排尿</span>
@@ -352,7 +451,6 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
               </div>
             </div>
 
-            {/* 排便计数与详录入口 */}
             <div className="t-card-muted p-3.5 flex flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold">排便</span>
@@ -371,7 +469,66 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
             </div>
           </div>
 
-          {/* 录入单次排便形态、色泽与体感 */}
+          {/* 1-8 级尿液色卡 + 伴随泌尿症状 */}
+          <div className="t-card-muted p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold">尿液色卡 (1–8级)</span>
+              <span className="opacity-70 tabular-nums">
+                {urineColorLevel
+                  ? `${urineColorLevel}级 · ${URINE_COLOR_META[urineColorLevel].label}`
+                  : '未选择'}
+              </span>
+            </div>
+            <div className="grid grid-cols-8 gap-1.5">
+              {URINE_LEVELS.map((lvl) => {
+                const meta = URINE_COLOR_META[lvl];
+                const active = urineColorLevel === lvl;
+                return (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => handleSelectUrineColor(lvl)}
+                    aria-label={`${lvl}级 ${meta.label}`}
+                    className="h-8 rounded-xl flex items-center justify-center text-[11px] font-extrabold tabular-nums transition active:scale-95"
+                    style={{
+                      backgroundColor: meta.swatch,
+                      color: lvl >= 6 ? '#FFFFFF' : '#2E2614',
+                      border: active ? '2px solid var(--t-accent)' : '1px solid rgba(0,0,0,0.12)',
+                      transform: active ? 'scale(1.06)' : undefined,
+                    }}
+                  >
+                    {lvl}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+              {URINE_SYMPTOM_OPTIONS.map((sym) => {
+                const active = urineSymptoms.includes(sym);
+                const meta = URINE_SYMPTOM_META[sym];
+                return (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => handleToggleUrineSymptom(sym)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition active:scale-95 ${
+                      active ? 't-btn-accent' : 't-card'
+                    }`}
+                    style={
+                      active && meta.isRedFlag
+                        ? { backgroundColor: 'var(--t-danger)', color: '#FFFFFF' }
+                        : undefined
+                    }
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 录入单次排便：Bristol 1-7 型 + 6 色 + 体感 */}
           {addingBowel && (
             <div className="t-card-muted p-3.5 space-y-3">
               <div className="flex items-center justify-between">
@@ -387,24 +544,28 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                 </button>
               </div>
 
-              {/* 形态 */}
+              {/* Bristol 1-7 型分类选择 */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold" style={{ color: 'var(--t-text-secondary)' }}>
-                  性状参考
+                  布里斯托分类 (1–7型)
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {FORM_OPTIONS.map((fk) => {
-                    const meta = STOOL_FORM_META[fk];
-                    const active = bForm === fk;
+                  {BRISTOL_OPTIONS.map((bt) => {
+                    const meta = BRISTOL_SCALE_META[bt];
+                    const active = bBristol === bt;
                     return (
                       <button
-                        key={fk}
-                        onClick={() => setBForm(fk)}
+                        key={bt}
+                        type="button"
+                        onClick={() => setBBristol(bt)}
                         className={`p-2 rounded-xl text-left transition ${
                           active ? 't-btn-accent' : 't-card'
-                        }`}
+                        } ${bt === 7 ? 'col-span-2' : ''}`}
                       >
-                        <div className="text-xs font-bold">{meta.label}</div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-bold truncate">{meta.label}</span>
+                          <BristolMiniGlyph type={bt} />
+                        </div>
                         <div className="text-[10px] opacity-75 mt-0.5 leading-snug">
                           {meta.desc}
                         </div>
@@ -414,7 +575,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                 </div>
               </div>
 
-              {/* 色泽 */}
+              {/* 6 色标签 */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold" style={{ color: 'var(--t-text-secondary)' }}>
                   色泽参考
@@ -426,6 +587,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                     return (
                       <button
                         key={ck}
+                        type="button"
                         onClick={() => setBColor(ck)}
                         className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
                           active ? 't-btn-accent' : 't-card'
@@ -451,6 +613,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                   {FEELING_OPTIONS.map((flk) => (
                     <button
                       key={flk}
+                      type="button"
                       onClick={() => setBFeeling(flk)}
                       className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition ${
                         bFeeling === flk ? 't-btn-accent' : 't-card'
@@ -463,6 +626,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
               </div>
 
               <button
+                type="button"
                 onClick={handleAddBowel}
                 className="w-full py-2.5 rounded-2xl t-btn-accent text-xs font-bold"
               >
@@ -478,8 +642,9 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                 今日排便明细
               </div>
               {bowelLogs.map((entry, idx) => {
-                const fMeta = STOOL_FORM_META[entry.form];
-                const cMeta = STOOL_COLOR_META[entry.color];
+                const bt = resolveBowelBristol(entry);
+                const bMeta = BRISTOL_SCALE_META[bt];
+                const cMeta = STOOL_COLOR_META[entry.color] ?? STOOL_COLOR_META.normal_brown;
                 return (
                   <div
                     key={entry.id}
@@ -489,7 +654,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                       <span className="tabular-nums font-bold opacity-65">
                         #{idx + 1} · {entry.time}
                       </span>
-                      <span className="font-bold">{fMeta.label}</span>
+                      <span className="font-bold">{bMeta.label}</span>
                       <span className="inline-flex items-center gap-1 text-[11px] opacity-80">
                         <span
                           className="w-2 h-2 rounded-full"
@@ -517,98 +682,91 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
             </div>
           )}
 
-          {/* 结合当日饮食/零食的综合健康评定（有记录或异常警示时展示） */}
-          {(bowelLogs.length > 0 || urinationCount > 0 || assessment.level !== 'calm') && (
-            <div
-              className="rounded-2xl p-3.5 space-y-2"
-              style={{ backgroundColor: assessmentStyle.bg }}
-            >
+          {/* 综合健康评定（未触发顶部红旗时展示） */}
+          {!assessment.redFlagReport.hasRedFlag &&
+            (bowelLogs.length > 0 ||
+              urinationCount > 0 ||
+              urineColorLevel !== undefined ||
+              urineSymptoms.length > 0 ||
+              assessment.level !== 'calm') && (
               <div
-                className="text-xs font-bold flex items-center gap-1.5"
-                style={{ color: assessmentStyle.color }}
+                className="rounded-2xl p-3.5 space-y-2"
+                style={{ backgroundColor: assessmentStyle.bg }}
               >
-                <AssessIcon className="w-4 h-4 shrink-0" />
-                <span>{assessment.title}</span>
-              </div>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-primary)' }}>
-                {assessment.summary}
-              </p>
-              {assessment.dietCorrelation && (
-                <p
-                  className="text-[11px] leading-relaxed font-medium"
-                  style={{ color: 'var(--t-text-secondary)' }}
+                <div
+                  className="text-xs font-bold flex items-center gap-1.5"
+                  style={{ color: assessmentStyle.color }}
                 >
-                  {assessment.dietCorrelation}
-                </p>
-              )}
-              <p
-                className="text-[11px] leading-relaxed pt-1.5"
-                style={{
-                  borderTop: '1px solid var(--t-border)',
-                  color: 'var(--t-text-primary)',
-                }}
-              >
-                调养建议：{assessment.advice}
-              </p>
-            </div>
-          )}
-
-          {/* 若用户已接入自定义大模型 API，自动灵活调用 AI 核验标准与饮食关联（明确标注仅供参考） */}
-          {hasAiApi && (
-            <div className="t-card-muted rounded-2xl p-3.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold flex items-center gap-1.5">
-                  {aiLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--t-protein)' }} />
-                  ) : (
-                    <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
-                  )}
-                  AI 临床标准与饮食复核
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void runAiToiletReview(true)}
-                  disabled={aiLoading}
-                  className="text-[11px] font-semibold opacity-70 hover:opacity-100 inline-flex items-center gap-1 disabled:opacity-35"
-                >
-                  <RefreshCw className={`w-3 h-3 ${aiLoading ? 'animate-spin' : ''}`} />
-                  {aiReview ? '重新复核' : '立即复核'}
-                </button>
-              </div>
-
-              {aiLoading && !aiReview && (
-                <div className="text-[11px] opacity-65">复核中...</div>
-              )}
-
-              {aiErr && (
-                <div className="text-[11px]" style={{ color: 'var(--t-danger)' }}>
-                  {aiErr}
+                  <AssessIcon className="w-4 h-4 shrink-0" />
+                  <span>{assessment.title}</span>
                 </div>
-              )}
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-primary)' }}>
+                  {assessment.summary}
+                </p>
+                {assessment.dietCorrelation && (
+                  <p
+                    className="text-[11px] leading-relaxed font-medium"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {assessment.dietCorrelation}
+                  </p>
+                )}
+                <p
+                  className="text-[11px] leading-relaxed pt-1.5"
+                  style={{
+                    borderTop: '1px solid var(--t-border)',
+                    color: 'var(--t-text-primary)',
+                  }}
+                >
+                  调养建议：{assessment.advice}
+                </p>
+              </div>
+            )}
 
-              {aiReview && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <span className="px-2 py-0.5 rounded-full t-pill-soft font-bold shrink-0">
-                      标准核验：{aiReview.standardVerdict}
-                    </span>
-                    <span style={{ color: 'var(--t-text-secondary)' }}>{aiReview.standardNote}</span>
-                  </div>
-                  <p className="text-xs leading-relaxed">{aiReview.clinicalSummary}</p>
-                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
-                    {aiReview.dietLinkNote}
-                  </p>
-                  <p className="text-[11px] leading-relaxed font-medium">
-                    参考建议：{aiReview.gentleAdvice}
-                  </p>
+          {/* AI 临床标准与饮食复核（仅展示每日定时复盘缓存结果） */}
+          {hasAiApi && aiReview && (
+            <div className="t-card-muted rounded-2xl p-3.5 space-y-2 text-xs">
+              <div className="flex items-center gap-1.5 font-bold">
+                <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
+                <span>AI 临床标准与饮食复核</span>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="px-2 py-0.5 rounded-full t-pill-soft font-bold shrink-0">
+                    标准核验：{aiReview.standardVerdict}
+                  </span>
+                  <span style={{ color: 'var(--t-text-secondary)' }}>{aiReview.standardNote}</span>
+                </div>
+                <p className="text-xs leading-relaxed">{aiReview.clinicalSummary}</p>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
+                  {aiReview.dietLinkNote}
+                </p>
+                <p className="text-[11px] leading-relaxed font-medium">
+                  参考建议：{aiReview.gentleAdvice}
+                </p>
+                {aiReview.preVisitChecklist && aiReview.preVisitChecklist.length > 0 && (
                   <div
-                    className="text-[10px] opacity-60 pt-1.5 leading-snug"
+                    className="pt-1.5 space-y-1 text-[11px]"
                     style={{ borderTop: '1px solid var(--t-border)' }}
                   >
-                    {aiReview.modelName} · {aiReview.checkedAt}
+                    <div className="font-bold" style={{ color: 'var(--t-danger)' }}>
+                      就医前记录要点
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 opacity-85">
+                      {aiReview.preVisitChecklist.map((it, i) => (
+                        <li key={i}>{it}</li>
+                      ))}
+                    </ul>
                   </div>
+                )}
+                <div
+                  className="text-[10px] opacity-60 pt-1.5 leading-snug"
+                  style={{ borderTop: '1px solid var(--t-border)' }}
+                >
+                  {aiReview.modelName} · {aiReview.checkedAt}
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>

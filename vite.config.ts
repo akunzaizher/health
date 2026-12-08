@@ -80,6 +80,24 @@ function aiDevProxyPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), aiDevProxyPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes('src/data/catalog') ||
+            id.includes('src/data/brandProducts') ||
+            id.includes('src/data/worldFoodsExpanded') ||
+            id.includes('src/data/globalMealsCatalog') ||
+            id.includes('src/data/snackCatalog')
+          ) {
+            return 'food-catalog';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: true,
     port: 5173,

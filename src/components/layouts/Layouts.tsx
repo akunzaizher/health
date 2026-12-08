@@ -661,10 +661,21 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
                 {ev.food ? (
                   <button
                     onClick={() => p.onEditFood(ev.food!)}
-                    className="truncate pr-2 text-left flex-1 active:opacity-75 transition"
+                    className="min-w-0 pr-2 text-left flex-1 flex items-center gap-1.5 active:opacity-75 transition"
                   >
-                    <span className="tabular-nums text-[11px] mr-2 opacity-50">{ev.time}</span>
-                    <span className="font-semibold">{ev.title}</span>
+                    <span className="tabular-nums text-[11px] opacity-50 shrink-0">{ev.time}</span>
+                    <span className="font-semibold truncate">{ev.title}</span>
+                    {(ev.food.isSnack || ev.food.mealType === 'snack' || ev.food.source === 'snack_photo') && (
+                      <span
+                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                          color: 'var(--t-carbs)',
+                        }}
+                      >
+                        零食
+                      </span>
+                    )}
                   </button>
                 ) : (
                   <div className="truncate pr-2">
@@ -734,14 +745,13 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </section>
 
-      <div className="grid grid-cols-5 gap-1">
+      <div className="grid grid-cols-4 gap-1.5">
         {(
           [
             ['breakfast', '早餐'],
             ['lunch', '午餐'],
             ['dinner', '晚餐'],
             ['late_night', '宵夜'],
-            ['snack', '零食'],
           ] as Array<[MealType, string]>
         ).map(([mt, label]) => {
           const kcal = p.dayFoods.filter((f) => f.mealType === mt).reduce((s, f) => s + f.calories, 0);
@@ -854,7 +864,6 @@ export const TopDeckLayout: React.FC<LayoutHomeProps> = (p) => {
             ['lunch', '午餐'],
             ['dinner', '晚餐'],
             ['late_night', '宵夜'],
-            ['snack', '零食'],
           ] as Array<[MealType, string]>
         ).map(([mt, label]) => {
           const items = p.dayFoods.filter((f) => f.mealType === mt);
@@ -1037,9 +1046,22 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
               <div key={f.id} className="flex items-center justify-between text-xs py-1">
                 <button
                   onClick={() => p.onEditFood(f)}
-                  className="truncate pr-2 text-left flex-1 active:opacity-75 transition"
+                  className="min-w-0 pr-2 text-left flex-1 flex items-center gap-1.5 active:opacity-75 transition"
                 >
-                  {f.name} · {f.grams}g
+                  <span className="truncate">
+                    {f.name} · {f.grams}g
+                  </span>
+                  {(f.isSnack || f.mealType === 'snack' || f.source === 'snack_photo') && (
+                    <span
+                      className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                        color: 'var(--t-carbs)',
+                      }}
+                    >
+                      零食
+                    </span>
+                  )}
                 </button>
                 <div className="flex items-center gap-2 shrink-0 tabular-nums">
                   <b>{f.calories}</b>
@@ -1197,7 +1219,22 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
             onClick={() => p.onEditFood(f)}
             className="w-full t-card px-3.5 py-2.5 flex justify-between items-center text-xs active:scale-[0.99] transition"
           >
-            <span className="truncate pr-2">{f.name} · {f.grams}g</span>
+            <span className="min-w-0 pr-2 flex items-center gap-1.5">
+              <span className="truncate">
+                {f.name} · {f.grams}g
+              </span>
+              {(f.isSnack || f.mealType === 'snack' || f.source === 'snack_photo') && (
+                <span
+                  className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                    color: 'var(--t-carbs)',
+                  }}
+                >
+                  零食
+                </span>
+              )}
+            </span>
             <span className="flex items-center gap-1.5 tabular-nums font-bold shrink-0">
               {f.calories}
               <Pencil className="w-3 h-3 opacity-45" />
@@ -1362,15 +1399,14 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </div>
 
-      {/* 底部 5 餐横向胶囊条 */}
-      <div className="t-card p-2.5 grid grid-cols-5 gap-1.5 text-center">
+      {/* 底部 4 餐横向胶囊条 */}
+      <div className="t-card p-2.5 grid grid-cols-4 gap-1.5 text-center">
         {(
           [
             ['breakfast', '早餐'],
             ['lunch', '午餐'],
             ['dinner', '晚餐'],
             ['late_night', '宵夜'],
-            ['snack', '零食'],
           ] as Array<[MealType, string]>
         ).map(([mt, label]) => {
           const c = p.dayFoods.filter((f) => f.mealType === mt).reduce((s, f) => s + f.calories, 0);
@@ -1568,6 +1604,17 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
             >
               <span className="opacity-50">{f.time}</span>
               <span className="font-bold">{f.name}</span>
+              {(f.isSnack || f.mealType === 'snack' || f.source === 'snack_photo') && (
+                <span
+                  className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                    color: 'var(--t-carbs)',
+                  }}
+                >
+                  零食
+                </span>
+              )}
               <span className="opacity-65">{f.calories}</span>
             </button>
           ))}

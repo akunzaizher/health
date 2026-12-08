@@ -17,9 +17,12 @@ import {
 import { getRecommendedDailySteps } from './pedometerService';
 import {
   BOWEL_FEELING_META,
+  BRISTOL_SCALE_META,
   STOOL_COLOR_META,
-  STOOL_FORM_META,
+  URINE_SYMPTOM_META,
+  detectClinicalRedFlags,
   getToiletDailyRecommendation,
+  resolveBowelBristol,
 } from '../utils/toiletHealth';
 import {
   callMultimodalModel,
@@ -57,6 +60,7 @@ export interface AiToiletClinicalResult {
   clinicalSummary: string;
   dietLinkNote: string;
   gentleAdvice: string;
+  preVisitChecklist?: string[];
   disclaimer: string;
 }
 
@@ -240,8 +244,10 @@ function buildToiletReviewSignature(params: {
     a: params.age,
     d: params.selectedDate,
     u: urination,
+    uc: todayMetric?.urineColorLevel ?? null,
+    us: todayMetric?.urineSymptoms ?? [],
     w: waterMl,
-    b: bowelLogs.map((x) => `${x.time}-${x.form}-${x.color}-${x.feeling ?? ''}`),
+    b: bowelLogs.map((x) => `${x.time}-B${resolveBowelBristol(x)}-${x.color}-${x.feeling ?? ''}`),
     f: params.dayFoods.map((x) => x.name).slice(0, 12),
     pf: params.prevDayFoods.map((x) => x.name).slice(0, 8),
   });
@@ -318,16 +324,27 @@ export async function verifyToiletHealthWithAI(params: {
     }
   }
 
+  const redFlags = detectClinicalRedFlags({
+    selectedDate: params.selectedDate,
+    bodyMetrics: params.bodyMetrics,
+    recentFoods: [...params.dayFoods, ...params.prevDayFoods],
+  });
+  const urineColor = todayMetric?.urineColorLevel;
+  const urineSymptoms = todayMetric?.urineSymptoms ?? [];
+
   const hasClinicalAlert =
+    redFlags.hasRedFlag ||
     urination > rec.urinationMax + 2 ||
+    (urineColor !== undefined && urineColor >= 6) ||
+    urineSymptoms.length > 0 ||
     bowelLogs.length >= 3 ||
     bowelLogs.some(
       (b) =>
         b.color === 'reddish' ||
         b.color === 'dark_tarry' ||
         b.color === 'pale_clay' ||
-        b.form === 'watery' ||
-        b.form === 'hard_lumps' ||
+        resolveBowelBristol(b) === 7 ||
+        resolveBowelBristol(b) <= 2 ||
         b.feeling === 'cramping' ||
         b.feeling === 'urgent' ||
         b.feeling === 'straining'
@@ -336,12 +353,13 @@ export async function verifyToiletHealthWithAI(params: {
   const bowelDesc =
     bowelLogs.length > 0
       ? bowelLogs
-          .map(
-            (b) =>
-              `${b.time}:${STOOL_FORM_META[b.form].label}/${STOOL_COLOR_META[b.color].label}${
-                b.feeling ? `/${BOWEL_FEELING_META[b.feeling]}` : ''
-              }`
-          )
+          .map((b) => {
+            const bt = resolveBowelBristol(b);
+            const cMeta = STOOL_COLOR_META[b.color] ?? STOOL_COLOR_META.normal_brown;
+            return `${b.time}:B${bt}(${BRISTOL_SCALE_META[bt].shortLabel})/${cMeta.label}${
+              b.feeling ? `/${BOWEL_FEELING_META[b.feeling]}` : ''
+            }`;
+          })
           .join(';')
       : '';
 
@@ -361,10 +379,16 @@ export async function verifyToiletHealthWithAI(params: {
       : '';
 
   const genderCode = params.gender === 'male' ? 'M' : 'F';
+  const ucSeg = urineColor !== undefined ? `|uc=${urineColor}` : '';
+  const usSeg =
+    urineSymptoms.length > 0
+      ? `|us=${urineSymptoms.map((s) => URINE_SYMPTOM_META[s].label).join(',')}`
+      : '';
   const blSeg = bowelDesc ? `|bl=${bowelDesc}` : '';
   const dfSeg = foodDesc ? `|df=${foodDesc}` : '';
   const pfSeg = prevFoodDesc ? `|pf=${prevFoodDesc}` : '';
-  const prompt = `T:TR\nc=${country.code}(${country.name})|g=${genderCode}|a=${params.age}|ur=${rec.urinationMin}-${rec.urinationMax}|br=${rec.bowelMinToday}-${rec.bowelMaxToday}|u=${urination}|w=${waterMl}${blSeg}${dfSeg}${pfSeg}`;
+  const rfSeg = redFlags.hasRedFlag ? '|rf=1' : '';
+  const prompt = `T:TR\nc=${country.code}(${country.name})|g=${genderCode}|a=${params.age}|ur=${rec.urinationMin}-${rec.urinationMax}|br=${rec.bowelMinToday}-${rec.bowelMaxToday}|u=${urination}${ucSeg}${usSeg}|w=${waterMl}${blSeg}${dfSeg}${pfSeg}${rfSeg}`;
 
   const rawText = await callMultimodalModel(prompt, model, undefined, {
     task: 'TOILET_REVIEW',
@@ -386,7 +410,14 @@ export async function verifyToiletHealthWithAI(params: {
     dietLinkNote?: string;
     ga?: string;
     gentleAdvice?: string;
+    cl?: string[];
+    preVisitChecklist?: string[];
   }>(rawText);
+
+  const rawChecklist = parsed.cl ?? parsed.preVisitChecklist;
+  const parsedChecklist = Array.isArray(rawChecklist)
+    ? rawChecklist.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 4)
+    : undefined;
 
   const rawVerdict = parsed.v ?? parsed.standardVerdict;
   const result: AiToiletClinicalResult = {
@@ -402,6 +433,12 @@ export async function verifyToiletHealthWithAI(params: {
       (parsed.dl ?? parsed.dietLinkNote)?.trim() || '建议结合每日饮水与蔬果膳食纤维均衡调理。',
     gentleAdvice:
       (parsed.ga ?? parsed.gentleAdvice)?.trim() || '饮食宜温润清淡、作息有度，如遇持续异常请及时线下就医。',
+    preVisitChecklist:
+      parsedChecklist && parsedChecklist.length > 0
+        ? parsedChecklist
+        : redFlags.hasRedFlag
+          ? redFlags.preVisitChecklist
+          : undefined,
     disclaimer: STANDARD_DISCLAIMER,
   };
 
@@ -501,10 +538,22 @@ export async function getAiExerciseRecommendation(params: {
   scientificRec: DailyExerciseRecommendation;
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
+  compressedTrendsSegment?: string;
+  urineColorLevel?: number;
   hasUserData?: boolean;
   forceRefresh?: boolean;
 }): Promise<AiExerciseRecommendationResult> {
-  const { profile, targets, scientificRec, dayFoods, dayExercises, hasUserData, forceRefresh } = params;
+  const {
+    profile,
+    targets,
+    scientificRec,
+    dayFoods,
+    dayExercises,
+    compressedTrendsSegment,
+    urineColorLevel,
+    hasUserData,
+    forceRefresh,
+  } = params;
   if (hasUserData === false || !scientificRec.isActive) {
     throw new Error(NO_HEALTH_DATA_ERROR);
   }
@@ -556,8 +605,17 @@ export async function getAiExerciseRecommendation(params: {
     ? `|sl=${scientificRec.sleepHours}h(${scientificRec.sleepQuality ?? '-'})`
     : '';
   const giSeg = scientificRec.giCautionActive ? '|gi=1' : '';
+  const ucSeg = urineColorLevel !== undefined ? `|uc=${urineColorLevel}` : '';
+  const trendSeg = compressedTrendsSegment
+    ? `|${compressedTrendsSegment}`
+    : `|7d=s${scientificRec.recentContext.avgDailySteps},m${scientificRec.recentContext.avgDailyExerciseMin},hl${scientificRec.recentContext.consecutiveHighLoadDays}`;
 
-  const prompt = `T:ER\nc=${country.code}(${country.name})|g=${genderCode}|a=${profile.age ?? 25}|h=${profile.heightCm}|w=${profile.weightKg}|bmi=${scientificRec.bmiValue}(${scientificRec.bmiStatus})${bfSeg}${waSeg}${glSeg}|gd=${scientificRec.guidelineSource}|tg=k${targets.calories},w${targets.waterMl}|in=k${scientificRec.dayIntakeKcal},p${scientificRec.dayIntakeProtein},cb${scientificRec.dayIntakeCarbs},f${scientificRec.dayIntakeFat},na${scientificRec.dayIntakeSodiumMg},sn${scientificRec.daySnackKcal},ln${scientificRec.dayLateNightKcal}${fdSeg}|st=${scientificRec.completedSteps}(${scientificRec.completedStepKcal}k)${exSeg}${slSeg}|wt=${scientificRec.waterMl}${giSeg}|7d=s${scientificRec.recentContext.avgDailySteps},m${scientificRec.recentContext.avgDailyExerciseMin},hl${scientificRec.recentContext.consecutiveHighLoadDays}|rb=s${scientificRec.recommendedSteps},m${scientificRec.recommendedActiveMin},k${scientificRec.recommendedTotalKcal},w${scientificRec.recommendedWaterMl}`;
+  const bmiSeg =
+    scientificRec.bmiValue !== undefined && scientificRec.bmiStatus
+      ? `${scientificRec.bmiValue}(${scientificRec.bmiStatus})`
+      : '-';
+
+  const prompt = `T:ER\nc=${country.code}(${country.name})|g=${genderCode}|a=${profile.age ?? 25}|h=${profile.heightCm ?? '-'}|w=${profile.weightKg ?? '-'}|bmi=${bmiSeg}${bfSeg}${waSeg}${glSeg}|gd=${scientificRec.guidelineSource}|tg=k${targets.calories},w${targets.waterMl}|in=k${scientificRec.dayIntakeKcal},p${scientificRec.dayIntakeProtein},cb${scientificRec.dayIntakeCarbs},f${scientificRec.dayIntakeFat},na${scientificRec.dayIntakeSodiumMg},sn${scientificRec.daySnackKcal},ln${scientificRec.dayLateNightKcal}${fdSeg}|st=${scientificRec.completedSteps}(${scientificRec.completedStepKcal}k)${exSeg}${slSeg}|wt=${scientificRec.waterMl}${giSeg}${ucSeg}${trendSeg}|rb=s${scientificRec.recommendedSteps},m${scientificRec.recommendedActiveMin},k${scientificRec.recommendedTotalKcal},w${scientificRec.recommendedWaterMl}`;
 
   const rawText = await callMultimodalModel(prompt, model, undefined, {
     task: 'EXERCISE_REC',

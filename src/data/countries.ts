@@ -63,6 +63,7 @@ export interface ResolvedAgeStandard {
 
 /**
  * 5 国最新官方膳食、饮水、睡眠、BMI、法定成年年龄与全年龄段稳糖标准（核验至 2025/2026）
+ * 展示顺序严格固定为：中国、日本、韩国、美国、英国（默认中国）。
  */
 export const COUNTRY_STANDARDS: CountryHealthStandard[] = [
   {
@@ -102,6 +103,76 @@ export const COUNTRY_STANDARDS: CountryHealthStandard[] = [
     ],
   },
   {
+    code: 'JP',
+    name: '日本',
+    shortCode: 'JP',
+    timeZone: 'Asia/Tokyo',
+    timeZoneLabel: '日本标准时 JST',
+    legalAdultAge: 18,
+    guidelineTitle: '日本食事基准 (2025)',
+    minorGuidelineTitle: '日本食事基准 (2025)',
+    seniorGuidelineTitle: '日本食事基准 (2025)',
+    glycemicGuideline: '成年人糖尿病食养指南 · 先菜后主食、碳水前移',
+    minorGlycemicGuideline: '未成年人糖尿病食养指南 · 先菜后主食、护发育',
+    seniorGlycemicGuideline: '成年人糖尿病食养指南 · 足量蛋白防虚弱、防低血糖',
+    bmiNormalMin: 18.5,
+    bmiNormalMax: 24.9,
+    bmiOverweightMax: 29.9,
+    dailyCalories: { male: 2300, female: 1750 },
+    macroRatio: { protein: 0.17, carbs: 0.55, fat: 0.28 },
+    dailyWaterMl: { male: 1500, female: 1200 },
+    sodiumLimitMg: 2360,
+    sleepRangeH: [6.0, 8.0],
+    meals: [
+      { meal: 'breakfast', label: '早餐', startMin: 390, endMin: 510, rangeText: '06:30-08:30' },
+      { meal: 'lunch', label: '午餐', startMin: 720, endMin: 780, rangeText: '12:00-13:00' },
+      { meal: 'dinner', label: '晚餐', startMin: 1080, endMin: 1200, rangeText: '18:00-20:00' },
+      { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1410, rangeText: '21:30-23:30' },
+    ],
+    mealCarbRules: [
+      { meal: 'breakfast', label: '早餐', timeRange: '06:30-08:30', targetRatio: 0.29, maxRatio: 0.32, tip: '晨间敏感度高，适度前移全天碳水', minorTip: '一汁三菜早膳，保证发育与学习' },
+      { meal: 'lunch', label: '午餐', timeRange: '12:00-13:00', targetRatio: 0.37, maxRatio: 0.40, tip: '先蔬菜蛋白后米面（Vege-first）', minorTip: '养成先菜后饭习惯，平缓血糖峰' },
+      { meal: 'dinner', label: '晚餐', timeRange: '18:00-20:00', targetRatio: 0.24, maxRatio: 0.26, tip: 'JDS 建议晚餐适度减碳，稳住夜间血糖', minorTip: '鱼豆蔬果均衡，避免睡前暴食碳水' },
+      { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:30', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '夜间碳水≤10g，忌拉面/饭团过量', minorTip: '温习夜宵以豆乳/煮蛋为主，控碳≤10g' },
+      { meal: 'snack', label: '零食', timeRange: '两餐间', targetRatio: 0.04, maxRatio: 0.05, hardCapG: 12, tip: '单次加餐碳水≤12g，选无糖茶饮', minorTip: '远离甜饮和果子，选奶制品/坚果' },
+    ],
+  },
+  {
+    code: 'KR',
+    name: '韩国',
+    shortCode: 'KR',
+    timeZone: 'Asia/Seoul',
+    timeZoneLabel: '韩国标准时 KST',
+    legalAdultAge: 19,
+    guidelineTitle: '韩国 KDRIs (2025)',
+    minorGuidelineTitle: '韩国 KDRIs (2025)',
+    seniorGuidelineTitle: '韩国 KDRIs (2025)',
+    glycemicGuideline: '成年人糖尿病食养指南 · 三餐定时定量、杂谷控糖',
+    minorGlycemicGuideline: '未成年人糖尿病食养指南 · 三餐定时、杂谷护生长',
+    seniorGlycemicGuideline: '成年人糖尿病食养指南 · 强化蛋白与膳食纤维、稳糖护肌',
+    bmiNormalMin: 18.5,
+    bmiNormalMax: 22.9,
+    bmiOverweightMax: 24.9,
+    dailyCalories: { male: 2400, female: 1900 },
+    macroRatio: { protein: 0.18, carbs: 0.55, fat: 0.27 },
+    dailyWaterMl: { male: 1600, female: 1300 },
+    sodiumLimitMg: 2300,
+    sleepRangeH: [7.0, 8.0],
+    meals: [
+      { meal: 'breakfast', label: '早餐', startMin: 420, endMin: 540, rangeText: '07:00-09:00' },
+      { meal: 'lunch', label: '午餐', startMin: 720, endMin: 810, rangeText: '12:00-13:30' },
+      { meal: 'dinner', label: '晚餐', startMin: 1110, endMin: 1230, rangeText: '18:30-20:30' },
+      { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1435, rangeText: '21:30-23:55' },
+    ],
+    mealCarbRules: [
+      { meal: 'breakfast', label: '早餐', timeRange: '07:00-09:00', targetRatio: 0.28, maxRatio: 0.30, tip: '定时进餐，选杂谷与蛋白稳血糖', minorTip: '不跳过早餐，杂谷搭牛奶鸡蛋' },
+      { meal: 'lunch', label: '午餐', timeRange: '12:00-13:30', targetRatio: 0.36, maxRatio: 0.38, tip: '先小菜蔬菜再吃主食，平缓餐后峰', minorTip: '少高糖辣酱，先吃蔬菜再吃饭' },
+      { meal: 'dinner', label: '晚餐', timeRange: '18:30-20:30', targetRatio: 0.26, maxRatio: 0.28, tip: '晚餐控精致米面，避免甜辣高糖酱料', minorTip: '鱼蛋豆菜均衡，减少高钠高糖酱料' },
+      { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:55', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '韩式夜宵限碳≤10g，远离年糕/泡面', minorTip: '学习加餐禁泡面年糕，选纯奶/鸡蛋' },
+      { meal: 'snack', label: '零食', timeRange: '两餐间', targetRatio: 0.05, maxRatio: 0.06, hardCapG: 15, tip: 'KDA 标准：两餐间加餐碳水≤15g', minorTip: '两餐间选无糖酸奶/坚果，控碳≤15g' },
+    ],
+  },
+  {
     code: 'US',
     name: '美国',
     shortCode: 'US',
@@ -123,13 +194,13 @@ export const COUNTRY_STANDARDS: CountryHealthStandard[] = [
     sodiumLimitMg: 2300,
     sleepRangeH: [7.0, 9.0],
     meals: [
-      { meal: 'breakfast', label: '早餐', startMin: 420, endMin: 570, rangeText: '07:00-09:30' },
+      { meal: 'breakfast', label: '早餐', startMin: 420, endMin: 540, rangeText: '07:00-09:00' },
       { meal: 'lunch', label: '午餐', startMin: 720, endMin: 810, rangeText: '12:00-13:30' },
       { meal: 'dinner', label: '晚餐', startMin: 1080, endMin: 1200, rangeText: '18:00-20:00' },
       { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1410, rangeText: '21:30-23:30' },
     ],
     mealCarbRules: [
-      { meal: 'breakfast', label: '早餐', timeRange: '07:00-09:30', targetRatio: 0.27, maxRatio: 0.30, tip: '高蛋白搭全谷物，防晨间血糖骤升', minorTip: '全谷物+蛋白开篇，拒高糖麦片' },
+      { meal: 'breakfast', label: '早餐', timeRange: '07:00-09:00', targetRatio: 0.27, maxRatio: 0.30, tip: '高蛋白搭全谷物，防晨间血糖骤升', minorTip: '全谷物+蛋白开篇，拒高糖麦片' },
       { meal: 'lunch', label: '午餐', timeRange: '12:00-13:30', targetRatio: 0.35, maxRatio: 0.38, tip: '优选全食物与膳食纤维，稳住午后精力', minorTip: '复合碳水配蔬果，稳住校园专注力' },
       { meal: 'dinner', label: '晚餐', timeRange: '18:00-20:00', targetRatio: 0.27, maxRatio: 0.30, tip: '减少精制淀粉与添加糖，防夜间峰谷', minorTip: '足量蛋白与蔬菜，控制精制主食' },
       { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:30', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '睡前碳水≤10g，以蛋白/无糖酸奶为主', minorTip: '夜间低糖轻蛋白，护生长激素分泌' },
@@ -160,91 +231,30 @@ export const COUNTRY_STANDARDS: CountryHealthStandard[] = [
     meals: [
       { meal: 'breakfast', label: '早餐', startMin: 420, endMin: 540, rangeText: '07:00-09:00' },
       { meal: 'lunch', label: '午餐', startMin: 720, endMin: 840, rangeText: '12:00-14:00' },
-      { meal: 'dinner', label: '晚餐', startMin: 1110, endMin: 1230, rangeText: '18:30-20:30' },
+      { meal: 'dinner', label: '晚餐', startMin: 1080, endMin: 1200, rangeText: '18:00-20:00' },
       { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1410, rangeText: '21:30-23:30' },
     ],
     mealCarbRules: [
       { meal: 'breakfast', label: '早餐', timeRange: '07:00-09:00', targetRatio: 0.27, maxRatio: 0.30, tip: '燕麦/全麦慢碳为主，控游离糖', minorTip: '燕麦/全麦配乳品，控游离糖≤19-24g' },
       { meal: 'lunch', label: '午餐', timeRange: '12:00-14:00', targetRatio: 0.34, maxRatio: 0.38, tip: '高纤主食配蔬菜蛋白，延缓吸收', minorTip: '三明治/全谷搭蔬果，不喝含糖果汁' },
-      { meal: 'dinner', label: '晚餐', timeRange: '18:30-20:30', targetRatio: 0.28, maxRatio: 0.31, tip: '控制精制碳水分量，避免睡前飙升', minorTip: '均衡主食鱼肉蔬菜，少油炸薯条' },
+      { meal: 'dinner', label: '晚餐', timeRange: '18:00-20:00', targetRatio: 0.28, maxRatio: 0.31, tip: '控制精制碳水分量，避免睡前飙升', minorTip: '均衡主食鱼肉蔬菜，少油炸薯条' },
       { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:30', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '夜间限碳≤10g，防空腹血糖反跳', minorTip: '夜间如饥饿仅配温奶或纯酸奶' },
       { meal: 'snack', label: '零食', timeRange: '两餐间', targetRatio: 0.05, maxRatio: 0.06, hardCapG: 15, tip: '单次碳水≤15g，避开高糖零食', minorTip: '遵循 NHS 低糖加餐，单次≤15g碳水' },
-    ],
-  },
-  {
-    code: 'JP',
-    name: '日本',
-    shortCode: 'JP',
-    timeZone: 'Asia/Tokyo',
-    timeZoneLabel: '日本标准时 JST',
-    legalAdultAge: 18,
-    guidelineTitle: '日本食事基准 (2025)',
-    minorGuidelineTitle: '日本食事基准 (2025)',
-    seniorGuidelineTitle: '日本食事基准 (2025)',
-    glycemicGuideline: '成年人糖尿病食养指南 · 先菜后主食、碳水前移',
-    minorGlycemicGuideline: '未成年人糖尿病食养指南 · 先菜后主食、护发育',
-    seniorGlycemicGuideline: '成年人糖尿病食养指南 · 足量蛋白防虚弱、防低血糖',
-    bmiNormalMin: 18.5,
-    bmiNormalMax: 24.9,
-    bmiOverweightMax: 29.9,
-    dailyCalories: { male: 2300, female: 1750 },
-    macroRatio: { protein: 0.17, carbs: 0.55, fat: 0.28 },
-    dailyWaterMl: { male: 1500, female: 1200 },
-    sodiumLimitMg: 2360,
-    sleepRangeH: [6.0, 8.0],
-    meals: [
-      { meal: 'breakfast', label: '早餐', startMin: 390, endMin: 510, rangeText: '06:30-08:30' },
-      { meal: 'lunch', label: '午餐', startMin: 690, endMin: 780, rangeText: '11:30-13:00' },
-      { meal: 'dinner', label: '晚餐', startMin: 1080, endMin: 1200, rangeText: '18:00-20:00' },
-      { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1410, rangeText: '21:30-23:30' },
-    ],
-    mealCarbRules: [
-      { meal: 'breakfast', label: '早餐', timeRange: '06:30-08:30', targetRatio: 0.29, maxRatio: 0.32, tip: '晨间敏感度高，适度前移全天碳水', minorTip: '一汁三菜早膳，保证发育与学习' },
-      { meal: 'lunch', label: '午餐', timeRange: '11:30-13:00', targetRatio: 0.37, maxRatio: 0.40, tip: '先蔬菜蛋白后米面（Vege-first）', minorTip: '养成先菜后饭习惯，平缓血糖峰' },
-      { meal: 'dinner', label: '晚餐', timeRange: '18:00-20:00', targetRatio: 0.24, maxRatio: 0.26, tip: 'JDS 建议晚餐适度减碳，稳住夜间血糖', minorTip: '鱼豆蔬果均衡，避免睡前暴食碳水' },
-      { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:30', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '夜间碳水≤10g，忌拉面/饭团过量', minorTip: '温习夜宵以豆乳/煮蛋为主，控碳≤10g' },
-      { meal: 'snack', label: '零食', timeRange: '两餐间', targetRatio: 0.04, maxRatio: 0.05, hardCapG: 12, tip: '单次加餐碳水≤12g，选无糖茶饮', minorTip: '远离甜饮和果子，选奶制品/坚果' },
-    ],
-  },
-  {
-    code: 'KR',
-    name: '韩国',
-    shortCode: 'KR',
-    timeZone: 'Asia/Seoul',
-    timeZoneLabel: '韩国标准时 KST',
-    legalAdultAge: 19,
-    guidelineTitle: '韩国 KDRIs (2025)',
-    minorGuidelineTitle: '韩国 KDRIs (2025)',
-    seniorGuidelineTitle: '韩国 KDRIs (2025)',
-    glycemicGuideline: '成年人糖尿病食养指南 · 三餐定时定量、杂谷控糖',
-    minorGlycemicGuideline: '未成年人糖尿病食养指南 · 三餐定时、杂谷护生长',
-    seniorGlycemicGuideline: '成年人糖尿病食养指南 · 强化蛋白与膳食纤维、稳糖护肌',
-    bmiNormalMin: 18.5,
-    bmiNormalMax: 22.9,
-    bmiOverweightMax: 24.9,
-    dailyCalories: { male: 2400, female: 1900 },
-    macroRatio: { protein: 0.18, carbs: 0.55, fat: 0.27 },
-    dailyWaterMl: { male: 1600, female: 1300 },
-    sodiumLimitMg: 2300,
-    sleepRangeH: [7.0, 8.0],
-    meals: [
-      { meal: 'breakfast', label: '早餐', startMin: 420, endMin: 540, rangeText: '07:00-09:00' },
-      { meal: 'lunch', label: '午餐', startMin: 700, endMin: 810, rangeText: '11:40-13:30' },
-      { meal: 'dinner', label: '晚餐', startMin: 1080, endMin: 1200, rangeText: '18:00-20:00' },
-      { meal: 'late_night', label: '宵夜', startMin: 1290, endMin: 1435, rangeText: '21:30-23:55' },
-    ],
-    mealCarbRules: [
-      { meal: 'breakfast', label: '早餐', timeRange: '07:00-09:00', targetRatio: 0.28, maxRatio: 0.30, tip: '定时进餐，选杂谷与蛋白稳血糖', minorTip: '不跳过早餐，杂谷搭牛奶鸡蛋' },
-      { meal: 'lunch', label: '午餐', timeRange: '11:40-13:30', targetRatio: 0.36, maxRatio: 0.38, tip: '先小菜蔬菜再吃主食，平缓餐后峰', minorTip: '少高糖辣酱，先吃蔬菜再吃饭' },
-      { meal: 'dinner', label: '晚餐', timeRange: '18:00-20:00', targetRatio: 0.26, maxRatio: 0.28, tip: '晚餐控精致米面，避免甜辣高糖酱料', minorTip: '鱼蛋豆菜均衡，减少高钠高糖酱料' },
-      { meal: 'late_night', label: '宵夜', timeRange: '21:30-23:55', targetRatio: 0.03, maxRatio: 0.04, hardCapG: 10, tip: '韩式夜宵限碳≤10g，远离年糕/泡面', minorTip: '学习加餐禁泡面年糕，选纯奶/鸡蛋' },
-      { meal: 'snack', label: '零食', timeRange: '两餐间', targetRatio: 0.05, maxRatio: 0.06, hardCapG: 15, tip: 'KDA 标准：两餐间加餐碳水≤15g', minorTip: '两餐间选无糖酸奶/坚果，控碳≤15g' },
     ],
   },
 ];
 
 export function getCountryStandard(code?: string): CountryHealthStandard {
   return COUNTRY_STANDARDS.find((c) => c.code === code) ?? COUNTRY_STANDARDS[0];
+}
+
+/**
+ * 获取所选国家的早餐初始时间（以当日分钟数计，如中国/日本 06:30 = 390，美/英/韩 07:00 = 420）。
+ */
+export function getCountryBreakfastStartMinutes(code?: CountryCode): number {
+  const std = getCountryStandard(code);
+  const breakfast = std.meals.find((m) => m.meal === 'breakfast');
+  return breakfast ? breakfast.startMin : 390;
 }
 
 /**
@@ -466,6 +476,45 @@ export function getCountryMealCarbBudgets(
   });
 }
 
+/**
+ * 按所在国家标准用餐起点判定任意时刻所属餐点：
+ * - 两餐之间记录的餐食归属「上一个餐点」（如中国 10:00 -> 早餐，15:00 -> 午餐，20:00 -> 晚餐）；
+ * - 宵夜起点至次日早餐起点前（如中国 21:00 ~ 次日 06:29，含凌晨 04:00）归属「宵夜」。
+ */
+export function resolveMealTypeForMinutes(
+  countryCode: CountryCode | undefined,
+  minutesOfDay: number
+): Exclude<MealType, 'snack'> {
+  const std = getCountryStandard(countryCode);
+  const norm = ((Math.floor(minutesOfDay) % 1440) + 1440) % 1440;
+  const breakfast = std.meals.find((m) => m.meal === 'breakfast') ?? std.meals[0];
+  const lunch = std.meals.find((m) => m.meal === 'lunch') ?? std.meals[1];
+  const dinner = std.meals.find((m) => m.meal === 'dinner') ?? std.meals[2];
+  const lateNight = std.meals.find((m) => m.meal === 'late_night') ?? std.meals[3];
+
+  if (norm < breakfast.startMin || norm >= lateNight.startMin) {
+    return 'late_night';
+  }
+  if (norm < lunch.startMin) {
+    return 'breakfast';
+  }
+  if (norm < dinner.startMin) {
+    return 'lunch';
+  }
+  return 'dinner';
+}
+
+export function resolveMealTypeForTimeStr(
+  countryCode: CountryCode | undefined,
+  timeStr: string
+): Exclude<MealType, 'snack'> {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!m) return 'lunch';
+  const hh = Number(m[1]) % 24;
+  const mm = Number(m[2]) % 60;
+  return resolveMealTypeForMinutes(countryCode, hh * 60 + mm);
+}
+
 export interface CountryClockInfo {
   dateStr: string;
   timeStr: string;
@@ -524,20 +573,7 @@ export function getCountryClockInfo(countryCode?: CountryCode, now = new Date())
   const coreMeals = std.meals.filter((w) => w.meal !== 'late_night');
   const passedCoreMeals = coreMeals.filter((w) => minutesOfDay > w.endMin);
 
-  let recommendedMealType: MealType = 'snack';
-  if (activeMealWindow) {
-    recommendedMealType = activeMealWindow.meal;
-  } else if (minutesOfDay < coreMeals[0].endMin) {
-    recommendedMealType = 'breakfast';
-  } else if (minutesOfDay < coreMeals[1].endMin) {
-    recommendedMealType = 'lunch';
-  } else if (minutesOfDay < coreMeals[2].endMin) {
-    recommendedMealType = 'dinner';
-  } else if (minutesOfDay >= std.meals[3].startMin) {
-    recommendedMealType = 'late_night';
-  } else {
-    recommendedMealType = 'snack';
-  }
+  const recommendedMealType: MealType = resolveMealTypeForMinutes(countryCode, minutesOfDay);
 
   return {
     dateStr,

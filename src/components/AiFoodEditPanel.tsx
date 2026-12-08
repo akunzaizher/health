@@ -13,6 +13,7 @@ import {
 } from '../data/foodDatabase';
 import { kcalToKj } from '../utils/nutrition';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { SegmentedControl } from './SegmentedControl';
 
 interface AiFoodEditPanelProps {
   item: FoodItem;
@@ -24,22 +25,16 @@ interface AiFoodEditPanelProps {
 
 function mapLibCatToLegacy(cat: FoodLibraryCategory): FoodCategory {
   switch (cat) {
-    case '主食':
+    case '主食菜肴':
       return '主食';
-    case '海鲜':
-    case '肉禽':
-    case '豆蛋':
+    case '肉蛋蔬果':
       return '蛋白质';
-    case '蔬菜':
-    case '水果':
-      return '蔬果';
-    case '乳品':
-    case '饮料':
+    case '快餐速食':
+      return '快餐外食';
+    case '乳品饮品':
       return '饮品';
-    case '零食':
+    case '零食冰品':
       return '包装零食';
-    case '汤羹':
-      return '国际餐食';
   }
 }
 
@@ -60,7 +55,7 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
   const currentGi = resolveFoodGi(item);
 
   const updateCategory = (nextCat: FoodLibraryCategory) => {
-    const isSnack = nextCat === '零食';
+    const isSnack = nextCat === '零食冰品';
     onUpdate({
       ...item,
       libraryCategory: nextCat,
@@ -232,26 +227,23 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
         <span className="text-[10px]" style={{ color: 'var(--t-text-secondary)' }}>
           升糖指数
         </span>
-        <div className="flex items-center gap-1">
-          {(
-            [
-              ['low', '低GI'],
-              ['medium', '中GI'],
-              ['high', '高GI'],
-            ] as const
-          ).map(([gVal, gLabel]) => (
-            <button
-              key={gVal}
-              type="button"
-              onClick={() => updateGi(gVal)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                currentGi === gVal ? 't-btn-accent' : 't-card'
-              }`}
-            >
-              {gLabel}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl<GlycemicLevel>
+          options={[
+            { value: 'low', label: '低GI' },
+            { value: 'medium', label: '中GI' },
+            { value: 'high', label: '高GI' },
+          ]}
+          value={currentGi}
+          onChange={updateGi}
+          surface="muted"
+          fullWidth={false}
+          radiusClass="rounded-xl"
+          thumbRadiusClass="rounded-lg"
+          className="p-0.5 gap-1"
+          itemClassName="px-2.5 py-1 text-[11px] font-semibold"
+          inactiveClassName="opacity-70 hover:opacity-100"
+          ariaLabel="升糖指数"
+        />
       </div>
 
       {/* 营养成分数值格（点击弹出 MetricInputModal） */}

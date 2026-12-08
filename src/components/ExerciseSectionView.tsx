@@ -30,8 +30,8 @@ interface ExerciseSectionViewProps {
   hasUserData?: boolean;
   steps: number;
   recommendedSteps: number;
-  heightCm: number;
-  weightKg: number;
+  heightCm?: number;
+  weightKg?: number;
   onOpenDietModal: () => void;
   onOpenStepsModal: () => void;
   onOpenExerciseModal: () => void;

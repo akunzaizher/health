@@ -4,9 +4,8 @@ import {
   Calendar,
   ChevronDown,
   Download,
-  Loader2,
+  Lock,
   Plus,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -18,11 +17,11 @@ import type {
   ColorThemeId,
   CountryCode,
   FontStyleId,
+  Gender,
   HealthGoals,
   LayoutId,
   UserProfile,
   VisionModelItem,
-  VisionProviderType,
 } from '../types/health';
 import {
   calculateAgeFromBirthDate,
@@ -31,8 +30,19 @@ import {
   MAX_SELECTABLE_AGE,
   syncBirthDateYearToAge,
 } from '../utils/nutrition';
+import {
+  DEEPSEEK_MODEL_PRESET,
+  buildModelDraftPatch,
+  buildNewMultimodalModel,
+  canSaveModelDraft,
+  createModelEditDraft,
+  hasModelDraftChanges,
+  isSavedApiKeyLocked,
+  type ModelEditDraft,
+} from '../utils/aiModelConfig';
 import { BirthDatePickerModal } from './BirthDatePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { SegmentedControl } from './SegmentedControl';
 import {
   BodyBaselineIcon,
   ColorPaletteIcon,
@@ -58,14 +68,9 @@ import {
 import {
   getCachedCountryStandardCheck,
   hasConfiguredAiModel,
-  verifyCountryStandardsWithAI,
   type AiStandardCheckResult,
 } from '../services/standardVerifierService';
-import {
-  AI_DAILY_SYNC_EVENT,
-  hasAnyAppStateHealthData,
-  NO_HEALTH_DATA_ERROR,
-} from '../services/aiDailyScheduler';
+import { AI_DAILY_SYNC_EVENT } from '../services/aiDailyScheduler';
 import { exportStateAsJson, normalizeAppState } from '../services/storage';
 import { COLOR_THEMES, FONT_STYLES, UI_LAYOUTS } from '../config/uiSchemes';
 import {
@@ -173,6 +178,8 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
   }
 };
 
+import { smartScrollExpandedIntoView } from '../utils/smartExpandScroll';
+
 // 仅在设置页内切换「界面架构」触发外壳重挂的瞬间短暂保留「界面架构」展开态；
 // 切换到其他底导页面再切回设置页时，所有折叠板块一律恢复收回状态。
 let preserveLayoutOpenOnce = false;
@@ -180,30 +187,20 @@ let preserveLayoutOpenOnce = false;
 function smoothRevealElement(el: HTMLElement | null) {
   if (!el) return;
   let raf2 = 0;
+  let cancelSmart: (() => void) | undefined;
   const raf1 = requestAnimationFrame(() => {
     raf2 = requestAnimationFrame(() => {
       const scroller = el.closest('.app-scroll') as HTMLElement | null;
+      const card = (el.closest('section, .t-card > div') as HTMLElement | null) ?? el;
       if (scroller) {
-        const cardRect = el.getBoundingClientRect();
-        const scrollerRect = scroller.getBoundingClientRect();
-        const inner = scroller.firstElementChild as HTMLElement | null;
-        const bottomInset = inner ? parseFloat(getComputedStyle(inner).paddingBottom) || 24 : 24;
-        const visibleBottom = scrollerRect.bottom - Math.max(20, bottomInset - 8);
-        const overflowBottom = cardRect.bottom - visibleBottom + 16;
-        if (overflowBottom > 0) {
-          scroller.scrollTo({
-            top: scroller.scrollTop + overflowBottom,
-            behavior: 'smooth',
-          });
-        }
-      } else {
-        el.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        cancelSmart = smartScrollExpandedIntoView(scroller, card, null, 10);
       }
     });
   });
   return () => {
     cancelAnimationFrame(raf1);
     if (raf2) cancelAnimationFrame(raf2);
+    cancelSmart?.();
   };
 }
 
@@ -318,9 +315,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   // 出生日期统一选择弹窗（替代零散三格输入，并避免小屏溢出）
   const [birthPickerOpen, setBirthPickerOpen] = useState(false);
 
-  // 大模型权威标准核验状态（仅读取缓存 / 凌晨 3 点定时同步 / 手动触发，切页绝不自动请求）
+  // 大模型权威标准核验状态（仅展示每日定时复盘缓存结果，无手动刷新入口）
   const hasAiApi = hasConfiguredAiModel(profile.visionSettings);
-  const hasAnyUserData = hasAnyAppStateHealthData(state);
   const [aiCheck, setAiCheck] = useState<AiStandardCheckResult | null>(() =>
     getCachedCountryStandardCheck({
       countryCode: profile.countryCode,
@@ -329,41 +325,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       visionSettings: profile.visionSettings,
     })
   );
-  const [aiChecking, setAiChecking] = useState(false);
-  const [aiCheckErr, setAiCheckErr] = useState<string | null>(null);
   const [aiCheckExpanded, setAiCheckExpanded] = useState(false);
-
-  const runAiStandardVerify = async (forceRefresh = true) => {
-    if (!hasAiApi) return;
-    if (!hasAnyUserData) {
-      setAiChecking(false);
-      setAiCheckErr(NO_HEALTH_DATA_ERROR);
-      return;
-    }
-    setAiChecking(true);
-    setAiCheckErr(null);
-    try {
-      const res = await verifyCountryStandardsWithAI({
-        countryCode: profile.countryCode,
-        gender: profile.gender,
-        age: profile.age,
-        visionSettings: profile.visionSettings,
-        hasUserData: hasAnyUserData,
-        forceRefresh,
-      });
-      setAiCheck(res);
-    } catch (err) {
-      setAiCheckErr(err instanceof Error ? err.message : 'AI 核验暂时不可用');
-    } finally {
-      setAiChecking(false);
-    }
-  };
 
   useEffect(() => {
     if (!hasAiApi) {
       setAiCheck(null);
-      setAiCheckErr(null);
-      setAiChecking(false);
       return;
     }
     const syncFromCache = () => {
@@ -374,9 +340,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         visionSettings: profile.visionSettings,
       });
       setAiCheck(cached);
-      if (cached) setAiCheckErr(null);
     };
-    setAiCheckErr(null);
     syncFromCache();
     window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     return () => {
@@ -405,21 +369,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     | 'goalSleep';
   const [activeMetricKey, setActiveMetricKey] = useState<MetricFieldKey | null>(null);
 
-  // 已配置模型展开态（与启用/停用解耦）与新增自定义多模态模型表单
+  // 已配置模型展开态（与启用/停用解耦）、本地编辑草稿（仅变更时展示取消/保存）与添加多模态模型表单（仅支持 DeepSeek）
   const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<ModelEditDraft | null>(null);
   const [addingModel, setAddingModel] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newProvider, setNewProvider] = useState<VisionProviderType>('openai_compatible');
-  const [newEndpoint, setNewEndpoint] = useState('https://api.openai.com/v1/chat/completions');
-  const [newModelId, setNewModelId] = useState('');
+  const [newEndpoint, setNewEndpoint] = useState(DEEPSEEK_MODEL_PRESET.defaultBaseUrl);
+  const [newModelId, setNewModelId] = useState(DEEPSEEK_MODEL_PRESET.defaultModelId);
   const [newKey, setNewKey] = useState('');
 
   const resetAddModelForm = () => {
     setAddingModel(false);
     setNewName('');
-    setNewProvider('openai_compatible');
-    setNewEndpoint('https://api.openai.com/v1/chat/completions');
-    setNewModelId('');
+    setNewEndpoint(DEEPSEEK_MODEL_PRESET.defaultBaseUrl);
+    setNewModelId(DEEPSEEK_MODEL_PRESET.defaultModelId);
     setNewKey('');
   };
 
@@ -428,11 +391,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     if (openDrawer !== 'ai') {
       resetAddModelForm();
       setExpandedModelId(null);
+      setEditingDraft(null);
     }
   }, [openDrawer]);
 
   const activeModelId = profile.visionSettings.activeModelId;
-  const aiCheckReady = Boolean(aiCheck || aiCheckErr);
+  const aiCheckReady = Boolean(aiCheck);
 
   // 仅在用户主动展开各折叠面板、展开模型或启用模型触发上方标准卡变化时，平滑滚动完整展现展开内容
   const prevOpenRef = useRef({
@@ -534,16 +498,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     patchProfile({ visionSettings: { ...profile.visionSettings, models } });
   };
 
+  const canCreateModel = Boolean(newEndpoint.trim() && newModelId.trim() && newKey.trim());
+
   const handleCreateCustomModel = () => {
-    if (!newName.trim() || !newModelId.trim()) return;
-    const item: VisionModelItem = {
-      id: `model-${Date.now()}`,
-      name: newName.trim(),
-      provider: newProvider,
-      endpoint: newEndpoint.trim(),
-      model: newModelId.trim(),
-      apiKey: newKey.trim(),
-    };
+    const item = buildNewMultimodalModel({
+      name: newName,
+      endpoint: newEndpoint,
+      model: newModelId,
+      apiKey: newKey,
+    });
+    if (!item) return;
 
     patchProfile({
       visionSettings: {
@@ -552,16 +516,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         models: [item, ...profile.visionSettings.models],
       },
     });
-    setAddingModel(false);
-    setNewName('');
-    setNewModelId('');
-    setNewKey('');
+    resetAddModelForm();
   };
 
   const handleDeleteModel = (id: string) => {
     const remaining = profile.visionSettings.models.filter((m) => m.id !== id);
     if (expandedModelId === id) {
       setExpandedModelId(null);
+      setEditingDraft(null);
     }
     patchProfile({
       visionSettings: {
@@ -575,8 +537,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     });
   };
 
-  const handleToggleModelExpand = (id: string) => {
-    setExpandedModelId((prev) => (prev === id ? null : id));
+  const handleToggleModelExpand = (model: VisionModelItem) => {
+    if (expandedModelId === model.id) {
+      setExpandedModelId(null);
+      setEditingDraft(null);
+      return;
+    }
+    resetAddModelForm();
+    setExpandedModelId(model.id);
+    setEditingDraft(createModelEditDraft(model));
+  };
+
+  const handleSaveModelDraft = (model: VisionModelItem) => {
+    if (!editingDraft || !canSaveModelDraft(model, editingDraft)) return;
+    const patch = buildModelDraftPatch(model, editingDraft);
+    updateModelField(model.id, patch);
+    setEditingDraft(createModelEditDraft({ ...model, ...patch }));
   };
 
   const handleToggleModelActive = (id: string) => {
@@ -635,6 +611,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           step: 1,
           allowDecimal: false,
           optional: true,
+          defaultFallback: 25,
         };
       case 'height':
         return {
@@ -647,8 +624,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           max: 250,
           step: 1,
           allowDecimal: true,
-          optional: false,
-          defaultFallback: 1,
+          optional: true,
+          defaultFallback: 170,
         };
       case 'weight':
         return {
@@ -661,8 +638,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           max: 300,
           step: 0.5,
           allowDecimal: true,
-          optional: false,
-          defaultFallback: 1,
+          optional: true,
+          defaultFallback: 60,
         };
       case 'bodyFat':
         return {
@@ -786,10 +763,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         applyAgeWithBirthLink(val);
         break;
       case 'height':
-        patchProfile({ heightCm: val ?? 1 });
+        patchProfile({ heightCm: val });
         break;
       case 'weight':
-        patchProfile({ weightKg: val ?? 1 });
+        patchProfile({ weightKg: val });
         break;
       case 'bodyFat':
         patchProfile({ bodyFatPct: val });
@@ -853,22 +830,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-5 gap-1.5">
-          {COUNTRY_STANDARDS.map((c) => {
-            const active = profile.countryCode === c.code;
-            return (
-              <button
-                key={c.code}
-                onClick={() => patchProfile({ countryCode: c.code as CountryCode })}
-                className={`py-2 rounded-xl text-xs font-bold transition ${
-                  active ? 't-btn-accent' : 't-card-muted'
-                }`}
-              >
-                {c.name}
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedControl
+          options={COUNTRY_STANDARDS.map((c) => ({
+            value: c.code as CountryCode,
+            label: c.name,
+          }))}
+          value={profile.countryCode}
+          onChange={(code) => patchProfile({ countryCode: code })}
+          surface="muted"
+          fullWidth
+          radiusClass="rounded-xl"
+          thumbRadiusClass="rounded-lg"
+          className="p-0.5 gap-1"
+          itemClassName="py-1.5 text-xs font-bold"
+          inactiveClassName="opacity-65 hover:opacity-100"
+          ariaLabel="国家选择"
+        />
 
         {/* 精简版国家标准信息条（带出版年份，所有 9 种界面架构下完整展示不截断） */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[10px]">
@@ -916,98 +893,56 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         )}
 
-        {/* AI 大模型自动核验当前国家最新权威医学/营养标准（仅在接入 API 时展示，无冗余静态备注） */}
-        {hasAiApi && (
+        {/* AI 大模型自动核验当前国家最新权威医学/营养标准（仅展示每日定时复盘缓存结果） */}
+        {hasAiApi && aiCheck && (
           <div className="t-card-muted p-3 space-y-2 text-[11px]">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  aiCheck ? setAiCheckExpanded((v) => !v) : void runAiStandardVerify(true)
-                }
-                disabled={aiChecking}
-                className="flex items-center gap-1.5 font-bold text-left min-w-0 disabled:opacity-60"
-              >
-                {aiChecking ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--t-protein)' }} />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
-                )}
-                <span className="truncate">
-                  {aiChecking
-                    ? 'AI 标准核验中...'
-                    : aiCheck
-                      ? `AI 标准核验 · ${aiCheck.headline}`
-                      : 'AI 权威标准核验'}
-                </span>
-              </button>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void runAiStandardVerify(true)}
-                  disabled={aiChecking}
-                  className="p-1 rounded-lg opacity-65 hover:opacity-100 disabled:opacity-30"
-                  title="重新核验"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${aiChecking ? 'animate-spin' : ''}`} />
-                </button>
-                {aiCheck && (
-                  <button
-                    type="button"
-                    onClick={() => setAiCheckExpanded((v) => !v)}
-                    className="p-1 rounded-lg opacity-65 hover:opacity-100"
-                  >
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition ${aiCheckExpanded ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                )}
-              </div>
+            <button
+              type="button"
+              onClick={() => setAiCheckExpanded((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 font-bold text-left"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
+                <span className="truncate">AI 标准核验 · {aiCheck.headline}</span>
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 opacity-65 transition ${aiCheckExpanded ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
+              {aiCheck.summary}
             </div>
-
-            {aiCheckErr && (
-              <div className="text-[10px]" style={{ color: 'var(--t-danger)' }}>
-                {aiCheckErr}
+            {aiCheckExpanded && aiCheck.items.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {aiCheck.items.map((it, i) => (
+                  <div key={i} className="t-card px-2.5 py-1.5 space-y-0.5 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">{it.metric}</span>
+                      <span
+                        className="px-1.5 py-0.5 rounded-full font-bold shrink-0"
+                        style={{
+                          backgroundColor:
+                            it.verdict === '建议留意'
+                              ? 'rgba(201, 68, 58, 0.14)'
+                              : 'var(--t-accent-soft)',
+                          color:
+                            it.verdict === '建议留意'
+                              ? 'var(--t-danger)'
+                              : 'var(--t-accent-soft-text)',
+                        }}
+                      >
+                        {it.verdict}
+                      </span>
+                    </div>
+                    <div style={{ color: 'var(--t-text-secondary)' }}>{it.note}</div>
+                  </div>
+                ))}
               </div>
             )}
-
-            {aiCheck && (
-              <>
-                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
-                  {aiCheck.summary}
-                </div>
-                {aiCheckExpanded && aiCheck.items.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    {aiCheck.items.map((it, i) => (
-                      <div key={i} className="t-card px-2.5 py-1.5 space-y-0.5 text-[10px]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold">{it.metric}</span>
-                          <span
-                            className="px-1.5 py-0.5 rounded-full font-bold shrink-0"
-                            style={{
-                              backgroundColor:
-                                it.verdict === '建议留意'
-                                  ? 'rgba(201, 68, 58, 0.14)'
-                                  : 'var(--t-accent-soft)',
-                              color:
-                                it.verdict === '建议留意'
-                                  ? 'var(--t-danger)'
-                                  : 'var(--t-accent-soft-text)',
-                            }}
-                          >
-                            {it.verdict}
-                          </span>
-                        </div>
-                        <div style={{ color: 'var(--t-text-secondary)' }}>{it.note}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className="text-[10px] opacity-60 leading-snug">
-                  {aiCheck.modelName} · {aiCheck.checkedAt}
-                </div>
-              </>
-            )}
+            <div className="text-[10px] opacity-60 leading-snug">
+              {aiCheck.modelName} · {aiCheck.checkedAt}
+            </div>
           </div>
         )}
       </section>
@@ -1024,15 +959,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <span className="truncate">健康档案</span>
           </span>
           <span className="flex items-center gap-1.5 shrink-0">
-            <span
-              className="text-[11px] font-extrabold tabular-nums px-2 py-0.5 rounded-full"
-              style={{
-                backgroundColor: bmi.isHealthy ? 'var(--t-accent-soft)' : 'rgba(201,68,58,0.14)',
-                color: bmi.isHealthy ? 'var(--t-accent-soft-text)' : 'var(--t-danger)',
-              }}
-            >
-              BMI {bmi.value} · {bmi.status}
-            </span>
+            {bmi ? (
+              <span
+                className="text-[11px] font-extrabold tabular-nums px-2 py-0.5 rounded-full"
+                style={{
+                  backgroundColor: bmi.isHealthy ? 'var(--t-accent-soft)' : 'rgba(201,68,58,0.14)',
+                  color: bmi.isHealthy ? 'var(--t-accent-soft-text)' : 'var(--t-danger)',
+                }}
+              >
+                BMI {bmi.value} · {bmi.status}
+              </span>
+            ) : (
+              <span className="text-[11px] font-semibold tabular-nums px-2 py-0.5 rounded-full t-card-muted opacity-60">
+                BMI --
+              </span>
+            )}
             <ChevronDown
               className={`w-4 h-4 opacity-60 transition ${bodyGoalsOpen ? 'rotate-180' : ''}`}
             />
@@ -1049,28 +990,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-2 tabular-nums">
-                {/* 性别：液态玻璃柔光二选一分段胶囊 */}
+                {/* 性别：液态玻璃左右流畅滑动分段胶囊 */}
                 <div className="block">
                   <span className="text-[10px] opacity-55 block mb-1">性别</span>
-                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl t-input">
-                    {(
-                      [
-                        ['male', '男'],
-                        ['female', '女'],
-                      ] as const
-                    ).map(([val, lbl]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => patchProfile({ gender: val })}
-                        className={`py-1.5 rounded-lg text-xs font-bold transition ${
-                          profile.gender === val ? 't-btn-accent' : 'opacity-60 hover:opacity-100'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl<Gender>
+                    options={[
+                      { value: 'male', label: '男' },
+                      { value: 'female', label: '女' },
+                    ]}
+                    value={profile.gender}
+                    onChange={(gender) => patchProfile({ gender })}
+                    surface="input"
+                    fullWidth
+                    radiusClass="rounded-xl"
+                    thumbRadiusClass="rounded-lg"
+                    className="p-0.5 gap-1"
+                    itemClassName="py-1.5 text-xs font-bold"
+                    inactiveClassName="opacity-60 hover:opacity-100"
+                    ariaLabel="性别"
+                  />
                 </div>
 
                 <button
@@ -1094,7 +1032,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 >
                   <span className="text-[10px] opacity-55 block mb-1">身高 cm</span>
                   <div className="w-full t-input rounded-xl px-2.5 py-2 text-xs font-bold flex items-center justify-between active:scale-[0.98] transition">
-                    <span>{profile.heightCm}</span>
+                    <span className={profile.heightCm !== undefined ? '' : 'opacity-45 font-normal'}>
+                      {profile.heightCm !== undefined ? profile.heightCm : '--'}
+                    </span>
                     <ChevronDown className="w-3 h-3 opacity-35" />
                   </div>
                 </button>
@@ -1106,7 +1046,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 >
                   <span className="text-[10px] opacity-55 block mb-1">体重 kg</span>
                   <div className="w-full t-input rounded-xl px-2.5 py-2 text-xs font-bold flex items-center justify-between active:scale-[0.98] transition">
-                    <span>{profile.weightKg}</span>
+                    <span className={profile.weightKg !== undefined ? '' : 'opacity-45 font-normal'}>
+                      {profile.weightKg !== undefined ? profile.weightKg : '--'}
+                    </span>
                     <ChevronDown className="w-3 h-3 opacity-35" />
                   </div>
                 </button>
@@ -1185,7 +1127,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       key: 'goalWeight' as const,
                       label: '目标体重 kg',
                       val: profile.healthGoals?.targetWeightKg,
-                      placeholder: String(recGoals.weightKg),
+                      placeholder:
+                        recGoals.weightKg !== undefined ? String(recGoals.weightKg) : '--',
                       suffix: '',
                     },
                     {
@@ -1553,7 +1496,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => handleToggleModelExpand(m.id)}
+                          onClick={() => handleToggleModelExpand(m)}
                           className="flex items-center gap-1.5 text-xs font-bold text-left min-w-0 flex-1"
                         >
                           <span className="truncate">{m.name}</span>
@@ -1587,113 +1530,134 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                       </div>
 
-                      {isExpanded && (
-                        <div className="space-y-1.5 pt-1">
-                          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl t-input">
-                            {(
-                              [
-                                ['openai_compatible', 'OpenAI'],
-                                ['gemini', 'Gemini'],
-                                ['anthropic', 'Claude'],
-                              ] as Array<[VisionProviderType, string]>
-                            ).map(([pv, lbl]) => (
-                              <button
-                                key={pv}
-                                type="button"
-                                onClick={() => updateModelField(m.id, { provider: pv })}
-                                className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
-                                  m.provider === pv ? 't-btn-accent' : 'opacity-65'
-                                }`}
-                              >
-                                {lbl}
-                              </button>
-                            ))}
+                      {isExpanded && (() => {
+                        const draft = editingDraft ?? createModelEditDraft(m);
+                        const keyLocked = isSavedApiKeyLocked(m.apiKey);
+                        const isDirty = hasModelDraftChanges(m, draft);
+                        const canSave = canSaveModelDraft(m, draft);
+                        return (
+                          <div className="space-y-2 pt-1">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="opacity-55">BaseURL</span>
+                                <span className="px-1.5 py-0.5 rounded-md t-pill-soft font-bold text-[10px]">
+                                  OpenAI
+                                </span>
+                              </div>
+                              <input
+                                value={draft.endpoint}
+                                onChange={(e) =>
+                                  setEditingDraft({ ...draft, endpoint: e.target.value })
+                                }
+                                placeholder="BaseURL"
+                                className="w-full t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                value={draft.model}
+                                onChange={(e) =>
+                                  setEditingDraft({ ...draft, model: e.target.value })
+                                }
+                                placeholder="模型 ID"
+                                className="t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
+                              />
+                              {keyLocked ? (
+                                <div
+                                  className="t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono flex items-center justify-between gap-1.5 select-none opacity-70 cursor-not-allowed"
+                                  style={{ WebkitUserSelect: 'none', userSelect: 'none' }}
+                                  draggable={false}
+                                  onCopy={(e) => e.preventDefault()}
+                                  onCut={(e) => e.preventDefault()}
+                                  onContextMenu={(e) => e.preventDefault()}
+                                  aria-label="API Key"
+                                >
+                                  <span className="tracking-widest truncate">••••••••</span>
+                                  <Lock className="w-3 h-3 shrink-0 opacity-60" />
+                                </div>
+                              ) : (
+                                <input
+                                  type="password"
+                                  value={draft.apiKey}
+                                  onChange={(e) =>
+                                    setEditingDraft({ ...draft, apiKey: e.target.value })
+                                  }
+                                  placeholder="API Key"
+                                  autoComplete="new-password"
+                                  className="t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
+                                />
+                              )}
+                            </div>
+                            {isDirty && (
+                              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDraft(createModelEditDraft(m))}
+                                  className="py-1.5 rounded-xl t-card text-xs font-bold active:scale-95 transition"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canSave}
+                                  onClick={() => handleSaveModelDraft(m)}
+                                  className="py-1.5 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition disabled:opacity-40"
+                                >
+                                  保存
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          <input
-                            value={m.endpoint}
-                            onChange={(e) => updateModelField(m.id, { endpoint: e.target.value })}
-                            placeholder="接口地址 Endpoint"
-                            className="w-full t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
-                          />
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <input
-                              value={m.model}
-                              onChange={(e) => updateModelField(m.id, { model: e.target.value })}
-                              placeholder="模型 ID"
-                              className="t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
-                            />
-                            <input
-                              type="password"
-                              value={m.apiKey}
-                              onChange={(e) => updateModelField(m.id, { apiKey: e.target.value })}
-                              placeholder="API Key"
-                              className="t-input rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
-                            />
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
               </div>
               )}
 
-              {/* 新增自定义模型 */}
+              {/* 添加多模态模型 */}
               {!addingModel ? (
                 <button
                   type="button"
-                  onClick={() => setAddingModel(true)}
+                  onClick={() => {
+                    setExpandedModelId(null);
+                    setEditingDraft(null);
+                    setAddingModel(true);
+                  }}
                   className="w-full py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1"
                   style={{ border: '1px dashed var(--t-border)' }}
                 >
-                  <Plus className="w-3.5 h-3.5" /> 添加自定义多模态模型
+                  <Plus className="w-3.5 h-3.5" /> 添加多模态模型
                 </button>
               ) : (
                 <div ref={addModelCardRef} className="t-card p-3 space-y-2 scroll-mb-6">
-                  <div className="text-xs font-bold">新增模型</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">添加多模态模型</span>
+                    <span className="px-2 py-0.5 rounded-full t-pill-soft text-[10px] font-bold">
+                      DeepSeek
+                    </span>
+                  </div>
                   <input
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="显示名称"
                     className="w-full t-input rounded-xl px-2.5 py-1.5 text-xs"
                   />
-                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl t-input">
-                    {(
-                      [
-                        ['openai_compatible', 'OpenAI'],
-                        ['gemini', 'Gemini'],
-                        ['anthropic', 'Claude'],
-                      ] as Array<[VisionProviderType, string]>
-                    ).map(([pv, lbl]) => (
-                      <button
-                        key={pv}
-                        type="button"
-                        onClick={() => {
-                          setNewProvider(pv);
-                          if (pv === 'gemini') {
-                            setNewEndpoint(
-                              'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'
-                            );
-                          } else if (pv === 'anthropic') {
-                            setNewEndpoint('https://api.anthropic.com/v1/messages');
-                          } else {
-                            setNewEndpoint('https://api.openai.com/v1/chat/completions');
-                          }
-                        }}
-                        className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
-                          newProvider === pv ? 't-btn-accent' : 'opacity-65'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="opacity-55">BaseURL</span>
+                      <span className="px-1.5 py-0.5 rounded-md t-pill-soft font-bold text-[10px]">
+                        OpenAI
+                      </span>
+                    </div>
+                    <input
+                      value={newEndpoint}
+                      onChange={(e) => setNewEndpoint(e.target.value)}
+                      placeholder="BaseURL"
+                      className="w-full t-input rounded-xl px-2.5 py-1.5 text-xs font-mono"
+                    />
                   </div>
-                  <input
-                    value={newEndpoint}
-                    onChange={(e) => setNewEndpoint(e.target.value)}
-                    placeholder="Endpoint URL"
-                    className="w-full t-input rounded-xl px-2.5 py-1.5 text-xs font-mono"
-                  />
                   <div className="grid grid-cols-2 gap-1.5">
                     <input
                       value={newModelId}
@@ -1706,14 +1670,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       value={newKey}
                       onChange={(e) => setNewKey(e.target.value)}
                       placeholder="API Key"
+                      autoComplete="new-password"
                       className="t-input rounded-xl px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <button type="button" onClick={resetAddModelForm} className="py-1.5 rounded-xl t-card-muted text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={resetAddModelForm}
+                      className="py-1.5 rounded-xl t-card-muted text-xs font-bold active:scale-95 transition"
+                    >
                       取消
                     </button>
-                    <button onClick={handleCreateCustomModel} className="py-1.5 rounded-xl t-btn-accent text-xs font-bold">
+                    <button
+                      type="button"
+                      disabled={!canCreateModel}
+                      onClick={handleCreateCustomModel}
+                      className="py-1.5 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition disabled:opacity-40"
+                    >
                       保存启用
                     </button>
                   </div>
@@ -1772,7 +1746,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 className="w-full py-2 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition"
                 style={{ color: 'var(--t-danger)' }}
               >
-                <Trash2 className="w-3.5 h-3.5" /> 清空数据归零
+                <Trash2 className="w-3.5 h-3.5" /> 清空数据
               </button>
             </div>
           )}
@@ -1868,7 +1842,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           document.getElementById('app-modal-root') ?? document.body
         )}
 
-      {/* 应用风格液态玻璃弹窗：清空数据归零确认 */}
+      {/* 应用风格液态玻璃弹窗：清空数据确认 */}
       {resetConfirmOpen &&
         createPortal(
           <div className="fixed inset-0 z-[70] t-modal-backdrop flex items-center justify-center p-5">
@@ -1884,7 +1858,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   >
                     <Trash2 className="w-4 h-4" />
                   </span>
-                  <h3 className="text-[15px] font-bold">清空全部记录并归零？</h3>
+                  <h3 className="text-[15px] font-bold">清空所有数据？</h3>
                 </div>
                 <button
                   type="button"
@@ -1900,7 +1874,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 className="text-xs leading-relaxed"
                 style={{ color: 'var(--t-text-secondary)' }}
               >
-                将清空全部历史记录且不可恢复。
+                将清空全部记录与个人配置，并全局恢复至默认状态，操作不可恢复。
               </p>
 
               <div className="grid grid-cols-2 gap-2 pt-1">
@@ -1915,6 +1889,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   type="button"
                   onClick={() => {
                     setResetConfirmOpen(false);
+                    setActivePanel(null);
                     onResetAllLogs();
                   }}
                   className="py-2.5 rounded-2xl text-xs font-bold text-white active:scale-95 transition"

@@ -14,16 +14,11 @@ export type FoodCategory =
   | '快餐外食';
 
 export type FoodLibraryCategory =
-  | '主食'
-  | '海鲜'
-  | '蔬菜'
-  | '肉禽'
-  | '汤羹'
-  | '乳品'
-  | '豆蛋'
-  | '水果'
-  | '零食'
-  | '饮料';
+  | '主食菜肴'
+  | '肉蛋蔬果'
+  | '快餐速食'
+  | '乳品饮品'
+  | '零食冰品';
 
 export type LayoutId =
   | 'aura_ring'
@@ -85,7 +80,7 @@ export interface FoodItem {
   brand?: string;
   origin?: string;
   category: FoodCategory;
-  /** 食品库精细分类（主食/海鲜/蔬菜/肉禽/汤羹/乳品/豆蛋/水果/零食/饮料） */
+  /** 食品库 5 大综合分类（主食菜肴/肉蛋蔬果/快餐速食/乳品饮品/零食冰品） */
   libraryCategory?: FoodLibraryCategory;
   /**
    * 严格分库：该食物所属的餐次范围（零食与正餐/宵夜彻底隔离）
@@ -109,6 +104,8 @@ export interface FoodItem {
    */
   flavors?: FoodFlavorVariant[];
   aliases?: string[];
+  /** 包装食品条形码（用于 0 Token 本地与 Open Food Facts 直查） */
+  barcode?: string;
 }
 
 export interface FoodLogEntry {
@@ -125,6 +122,8 @@ export interface FoodLogEntry {
   carbs: number;
   fat: number;
   sodiumMg?: number;
+  /** 标记该条饮食记录是否属于零食（可在早/午/晚/宵夜中记录并带零食标记） */
+  isSnack?: boolean;
   source:
     | 'manual'
     | 'template'
@@ -172,18 +171,38 @@ export type MoodTag = '极佳' | '平稳' | '疲惫' | '熬夜' | '聚餐' | '�
 
 export type SleepQuality = '优' | '良' | '一般' | '较差';
 
+export type BristolType = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
 export type StoolForm = 'hard_lumps' | 'ideal_smooth' | 'soft_mushy' | 'watery';
 
-export type StoolColor = 'normal_brown' | 'greenish' | 'pale_clay' | 'dark_tarry' | 'reddish';
+export type StoolColor =
+  | 'normal_brown'
+  | 'dark_brown'
+  | 'greenish'
+  | 'pale_clay'
+  | 'dark_tarry'
+  | 'reddish';
 
 export type BowelFeeling = 'comfortable' | 'bloated' | 'cramping' | 'straining' | 'urgent';
+
+export type UrineColorLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export type UrineSymptom = 'foamy' | 'dysuria' | 'hematuria';
 
 export interface BowelMovementEntry {
   id: string;
   time: string;
   form: StoolForm;
+  /** 布里斯托大便分类法 1-7 型（兼容旧 4 档记录自动映射） */
+  bristolType?: BristolType;
   color: StoolColor;
   feeling?: BowelFeeling;
+}
+
+export interface WaterCupPreset {
+  id: string;
+  name: string;
+  capacityMl: number;
 }
 
 export interface DailyBodyMetric {
@@ -203,8 +222,10 @@ export interface DailyBodyMetric {
   sensorSteps?: number;
   stepsSource?: 'sensor' | 'manual';
   stepsSyncedAt?: string;
-  /** 如厕节律：当日排尿次数与排便详情 */
+  /** 如厕节律：当日排尿次数、1-8 级尿液色卡、伴随症状与排便详情 */
   urinationCount?: number;
+  urineColorLevel?: UrineColorLevel;
+  urineSymptoms?: UrineSymptom[];
   bowelLogs?: BowelMovementEntry[];
   moodTag?: MoodTag;
 }
@@ -253,13 +274,16 @@ export interface UserProfile {
   name: string;
   countryCode: CountryCode;
   customWaterCupMl: number;
+  /** 常用水杯库（供饮水快捷记录与拍水杯液面比例估量） */
+  waterCups?: WaterCupPreset[];
+  activeWaterCupId?: string;
   gender: Gender;
   /** 可选年龄；清空出生日期时同步清空，未设置出生日期时可独立填写或修改 */
   age?: number;
   /** 可选出生日期 YYYY-MM-DD；设置后每年到达生日自动更新年龄 */
   birthDate?: string;
-  heightCm: number;
-  weightKg: number;
+  heightCm?: number;
+  weightKg?: number;
   bodyFatPct?: number;
   waistCm?: number;
   healthGoals?: HealthGoals;
@@ -293,6 +317,8 @@ export interface PhotoRecognitionResult {
 export interface WaterPhotoResult {
   containerName: string;
   estimatedMl: number;
+  fillRatio?: number;
+  cupCapacityMl?: number;
   note?: string;
   isDemo?: boolean;
 }

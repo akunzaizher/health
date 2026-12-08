@@ -95,8 +95,8 @@ export interface DailyExerciseRecommendation {
   dayLateNightKcal: number;
   daySnackKcal: number;
   calorieBalanceDelta: number;
-  bmiValue: number;
-  bmiStatus: '偏瘦' | '正常' | '超重' | '肥胖';
+  bmiValue?: number;
+  bmiStatus?: '偏瘦' | '正常' | '超重' | '肥胖';
   sleepHours?: number;
   sleepQuality?: string;
   waterMl: number;
@@ -380,6 +380,7 @@ export function calculateDailyExerciseRecommendation(params: {
 }): DailyExerciseRecommendation {
   const { profile, targets, selectedDate, foodLogs, exerciseLogs, bodyMetrics } = params;
   const effectiveAge = profile.age ?? 25;
+  const effectiveWeightKg = profile.weightKg ?? (profile.gender === 'male' ? 65 : 55);
   const country = getCountryStandard(profile.countryCode);
   const ageStd = resolveCountryAgeStandard(profile.countryCode, profile.gender, effectiveAge);
   const baseline = getNationalActivityBaseline(profile.countryCode, effectiveAge);
@@ -403,11 +404,11 @@ export function calculateDailyExerciseRecommendation(params: {
     .filter((f) => f.mealType === 'late_night')
     .reduce((s, x) => s + x.calories, 0);
   const daySnackKcal = dayFoods
-    .filter((f) => f.mealType === 'snack')
+    .filter((f) => Boolean(f.isSnack || f.mealType === 'snack' || f.source === 'snack_photo'))
     .reduce((s, x) => s + x.calories, 0);
 
   const completedSteps = Math.max(0, dayMetric?.steps ?? 0);
-  const completedStepKcal = estimateStepCalories(completedSteps, profile.weightKg);
+  const completedStepKcal = estimateStepCalories(completedSteps, effectiveWeightKg);
   const completedStructuredMin = dayExercises.reduce((s, e) => s + e.durationMin, 0);
   const completedStructuredKcal = dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const completedTotalKcal = completedStepKcal + completedStructuredKcal;
@@ -485,9 +486,9 @@ export function calculateDailyExerciseRecommendation(params: {
 
   // 若尚未开始记录或所选日期早于首次记录日期，返回未激活占位结构（不编造动态处方）
   if (!isActive) {
-    const baseStepKcal = estimateStepCalories(baseline.steps, profile.weightKg);
+    const baseStepKcal = estimateStepCalories(baseline.steps, effectiveWeightKg);
     const baseStructKcal = Math.round(
-      baseline.structuredMin * Math.max(3.5, Math.min(8.5, profile.weightKg * 0.088))
+      baseline.structuredMin * Math.max(3.5, Math.min(8.5, effectiveWeightKg * 0.088))
     );
     return {
       isActive: false,
@@ -539,8 +540,8 @@ export function calculateDailyExerciseRecommendation(params: {
       dayLateNightKcal,
       daySnackKcal,
       calorieBalanceDelta: foodSum.calories - targets.calories,
-      bmiValue: bmi.value,
-      bmiStatus: bmi.status,
+      bmiValue: bmi?.value,
+      bmiStatus: bmi?.status,
       sleepHours: dayMetric?.sleepHours,
       sleepQuality: dayMetric?.sleepQuality,
       waterMl: dayMetric?.waterMl ?? 0,
@@ -603,18 +604,22 @@ export function calculateDailyExerciseRecommendation(params: {
   const targetWeight = profile.healthGoals?.targetWeightKg;
   const wantsFatLoss =
     !ageStd.isMinor &&
-    ((targetWeight !== undefined && targetWeight < profile.weightKg - 1) ||
-      bmi.status === '超重' ||
-      bmi.status === '肥胖' ||
+    ((targetWeight !== undefined &&
+      profile.weightKg !== undefined &&
+      targetWeight < profile.weightKg - 1) ||
+      bmi?.status === '超重' ||
+      bmi?.status === '肥胖' ||
       hasCentralObesity ||
       hasHighBodyFat);
   const wantsLeanGain =
     !ageStd.isMinor &&
     !wantsFatLoss &&
-    ((targetWeight !== undefined && targetWeight > profile.weightKg + 1) ||
-      bmi.status === '偏瘦');
+    ((targetWeight !== undefined &&
+      profile.weightKg !== undefined &&
+      targetWeight > profile.weightKg + 1) ||
+      bmi?.status === '偏瘦');
 
-  if (bmi.value >= (isAsianCriteria ? 28 : 30)) {
+  if (bmi !== null && bmi.value >= (isAsianCriteria ? 28 : 30)) {
     needJointProtection = true;
   }
 
@@ -643,8 +648,8 @@ export function calculateDailyExerciseRecommendation(params: {
         label: needJointProtection ? '护膝减脂处方' : '代谢与体脂优化',
         detail: needJointProtection
           ? `结合当前体型/年龄，适度提高步行与低冲击有氧（快走/骑行/游泳），保护膝踝关节`
-          : `结合 BMI(${bmi.value})${hasCentralObesity ? '、腰围' : ''}${
-              targetWeight ? `及目标体重 ${targetWeight}kg` : ''
+          : `结合${bmi ? ` BMI(${bmi.value})` : ''}${hasCentralObesity ? `${bmi ? '、' : ' '}腰围` : ''}${
+              targetWeight ? `${bmi || hasCentralObesity ? '及' : ' '}目标体重 ${targetWeight}kg` : ''
             }，适度提升有氧与抗阻消耗`,
         tone: 'positive',
       });
@@ -663,7 +668,7 @@ export function calculateDailyExerciseRecommendation(params: {
     if (!ageStd.isMinor && surplusKcal > 150) {
       // 科学原则：仅通过运动安全中和约 45% 的超额热量，避免报复性过度运动
       const offsetKcal = Math.min(280, Math.round(surplusKcal * 0.45));
-      const kcalPerStep = Math.max(0.025, profile.weightKg * 0.00055);
+      const kcalPerStep = Math.max(0.025, effectiveWeightKg * 0.00055);
       const extraSteps = clamp(roundTo100((offsetKcal * 0.55) / kcalPerStep), 500, 2600);
       const extraMin = clamp(roundTo5(offsetKcal / 8.5), 10, 25);
       recSteps += extraSteps;
@@ -776,7 +781,7 @@ export function calculateDailyExerciseRecommendation(params: {
       : roundTo5(clamp(recStructuredMin, 10, Math.min(60, recActiveMin)));
 
   const recommendedStepKm = estimateStepDistanceKm(recSteps, profile.heightCm);
-  const recommendedStepKcal = estimateStepCalories(recSteps, profile.weightKg);
+  const recommendedStepKcal = estimateStepCalories(recSteps, effectiveWeightKg);
 
   // 专项运动每分钟估算消耗（按体重与强度 MET 系数：recovery ~3.2 / light ~4.2 / moderate ~5.8 / vigorous ~7.2）
   const metByIntensity: Record<ExerciseIntensityLevel, number> = {
@@ -785,7 +790,7 @@ export function calculateDailyExerciseRecommendation(params: {
     moderate: 5.8,
     vigorous: 7.2,
   };
-  const safeWeight = Math.max(12, Math.min(200, profile.weightKg || 65));
+  const safeWeight = Math.max(12, Math.min(200, effectiveWeightKg));
   const kcalPerStructuredMin = (metByIntensity[intensityLevel] * 3.5 * safeWeight) / 200;
   const recommendedStructuredKcal = Math.round(recStructuredMin * kcalPerStructuredMin);
   const recommendedTotalKcal = recommendedStepKcal + recommendedStructuredKcal;
@@ -795,7 +800,7 @@ export function calculateDailyExerciseRecommendation(params: {
   const maxSweatAddon = effectiveAge <= 5 ? 200 : effectiveAge >= 65 ? 350 : 600;
   const sweatFluidMl = clamp(Math.round((activeFluidKcal * 0.45) / 50) * 50, 50, maxSweatAddon);
   const weightFluidMl =
-    !ageStd.isMinor && !ageStd.isSenior && profile.weightKg >= 75
+    !ageStd.isMinor && !ageStd.isSenior && profile.weightKg !== undefined && profile.weightKg >= 75
       ? Math.min(250, Math.round(((profile.weightKg - 70) * 10) / 50) * 50)
       : 0;
   const dietFluidMl =
@@ -873,7 +878,7 @@ export function calculateDailyExerciseRecommendation(params: {
         remainingSteps > 0
           ? `还差 ${remainingSteps.toLocaleString()} 步（约 ${walkMin} 分钟）`
           : `已达标（今日已走 ${completedSteps.toLocaleString()} 步）`,
-      estKcal: estimateStepCalories(walkTarget, profile.weightKg),
+      estKcal: estimateStepCalories(walkTarget, effectiveWeightKg),
       tip:
         remainingSteps > 0
           ? '可拆分为午餐/晚餐后各散步 15-20 分钟，步频轻松微喘即可'
@@ -989,8 +994,8 @@ export function calculateDailyExerciseRecommendation(params: {
     dayLateNightKcal,
     daySnackKcal,
     calorieBalanceDelta: foodSum.calories - targets.calories,
-    bmiValue: bmi.value,
-    bmiStatus: bmi.status,
+    bmiValue: bmi?.value,
+    bmiStatus: bmi?.status,
     sleepHours,
     sleepQuality,
     waterMl: dayMetric?.waterMl ?? 0,

@@ -13,6 +13,8 @@ interface ElasticScrollViewProps {
   /** 可选：用于在不同界面架构间切换时持久化保存与恢复当前视图的滚动位置 */
   scrollKey?: string;
   savedScrollMap?: React.MutableRefObject<Record<string, number>>;
+  /** 可选：向外部暴露滚动容器 DOM 引用（用于展开卡片时精准滚动至视口顶端） */
+  scrollerRef?: React.MutableRefObject<HTMLDivElement | null>;
   onClick?: React.MouseEventHandler<HTMLElement>;
   children: React.ReactNode;
 }
@@ -31,12 +33,18 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
   resetKey,
   scrollKey,
   savedScrollMap,
+  scrollerRef,
   onClick,
   children,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   const prevResetKeyRef = useRef<string | undefined>(resetKey);
+
+  const assignScrollRef = (node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    if (scrollerRef) scrollerRef.current = node;
+  };
 
   // 挂载或切换页面视图前，同步恢复该视图已保存的滚动偏移（切换界面架构时原地不动零跳动）
   useLayoutEffect(() => {
@@ -377,7 +385,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
   if (as === 'div') {
     return (
       <div
-        ref={scrollRef}
+        ref={assignScrollRef}
         className={`app-scroll ${className}`}
         onClick={onClick}
       >
@@ -390,7 +398,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
 
   return (
     <main
-      ref={scrollRef}
+      ref={assignScrollRef}
       className={`app-scroll ${className}`}
       onClick={onClick}
     >

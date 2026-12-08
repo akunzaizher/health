@@ -2,8 +2,11 @@ package com.vitallite.health.pedometer;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.provider.Settings;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Iterator;
@@ -15,10 +18,10 @@ import org.json.JSONObject;
 
 /**
  * 线程安全的本地硬件计步账本（SharedPreferences 持久化）：
- * - 默认开启实时计步（enabled 默认 true，仅用户主动关闭时为 false）；
- * - 记录 Sensor.TYPE_STEP_COUNTER 开机累计基线与系统运行时间（elapsedRealtime），
- *   自动识别设备重启与跨零点日期切换，确保退到后台或彻底关闭应用期间硬件记录的步数无遗漏补齐；
- * - 滚动保留最近 14 天的按日步数，供重开应用时同步到前端趋势与今日页。
+ * - 严格基于 BOOT_COUNT / elapsedRealtime 判定真实重启，彻底杜绝传感器乱序/回退抖动把开机累计总步数误灌进今日；
+ * - 严格校对 KEY_LAST_DATE 与 KEY_LAST_WALL_MS，防止跨日停服或多日离线后将历史步数整包计入今日；
+ * - 内置人类生理步频上限护栏（<= 4.2 步/秒 + 批处理缓冲），防范任意异常跳变；
+ * - 支持主动校准今日步数并保持硬件基线锚定，滚动保留最近 14 天按日步数。
  */
 public final class StepLedger {
 
@@ -27,12 +30,18 @@ public final class StepLedger {
     private static final String KEY_HAS_BASELINE = "has_baseline";
     private static final String KEY_LAST_RAW = "last_raw_counter";
     private static final String KEY_LAST_BOOT_ELAPSED = "last_boot_elapsed_ms";
+    private static final String KEY_LAST_WALL_MS = "last_wall_time_ms";
+    private static final String KEY_LAST_BOOT_COUNT = "last_boot_count";
     private static final String KEY_LAST_DATE = "last_date_key";
     private static final String KEY_DAILY_JSON = "daily_totals_json";
 
     private static final int MAX_RETAINED_DAYS = 14;
-    private static final int MAX_SINGLE_DELTA = 150_000;
+    private static final int MAX_SINGLE_DELTA = 35_000;
     private static final int MAX_DAILY_STEPS = 200_000;
+    private static final double MAX_STEPS_PER_SECOND = 4.2;
+    private static final int BURST_ALLOWANCE_STEPS = 120;
+    private static final long LATE_NIGHT_WINDOW_MS = 2L * 3600_000L; // 昨日 22:00 后
+    private static final long OVERNIGHT_DIRECT_MAX_STEPS = 4_000L;
 
     public static final class StepUpdateResult {
         public final int delta;
@@ -57,6 +66,49 @@ public final class StepLedger {
         return fmt.format(new Date());
     }
 
+    private static int readSystemBootCount(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return -1;
+        try {
+            return Settings.Global.getInt(
+                context.getApplicationContext().getContentResolver(),
+                Settings.Global.BOOT_COUNT,
+                -1
+            );
+        } catch (Exception ignored) {
+            return -1;
+        }
+    }
+
+    private static long getStartOfTodayMidnightMs(long nowWallMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowWallMs);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTimeInMillis();
+    }
+
+    private static int daysBetweenDateKeys(String olderKey, String newerKey) {
+        if (olderKey == null || olderKey.isEmpty() || olderKey.equals(newerKey)) return 0;
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            Date d1 = fmt.parse(olderKey);
+            Date d2 = fmt.parse(newerKey);
+            if (d1 == null || d2 == null) return 0;
+            long diffMs = d2.getTime() - d1.getTime();
+            return (int) Math.round((double) diffMs / 86_400_000.0);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static long maxPlausibleDelta(long elapsedMs) {
+        long safeSec = Math.max(0L, elapsedMs / 1000L);
+        long computed = (long) Math.ceil(safeSec * MAX_STEPS_PER_SECOND) + BURST_ALLOWANCE_STEPS;
+        return Math.min(MAX_SINGLE_DELTA, Math.max(BURST_ALLOWANCE_STEPS, computed));
+    }
+
     public static synchronized boolean isEnabled(Context context) {
         return true;
     }
@@ -72,13 +124,19 @@ public final class StepLedger {
     ) {
         long safeRaw = Math.max(0L, Math.round((double) rawCounter));
         long safeBoot = Math.max(0L, elapsedRealtimeMs);
+        long nowWallMs = System.currentTimeMillis();
         String todayKey = getTodayDateKey();
+        int bootCount = readSystemBootCount(context);
 
         SharedPreferences sp = prefs(context);
         Map<String, Integer> dailyMap = loadDailyMap(sp);
         boolean hasBaseline = sp.getBoolean(KEY_HAS_BASELINE, false);
 
-        int delta = 0;
+        int todayDelta = 0;
+        long nextLastRaw = safeRaw;
+        long nextLastBoot = safeBoot;
+        long nextLastWallMs = nowWallMs;
+
         if (!hasBaseline) {
             if (!dailyMap.containsKey(todayKey)) {
                 dailyMap.put(todayKey, 0);
@@ -86,14 +144,86 @@ public final class StepLedger {
         } else {
             long lastRaw = sp.getLong(KEY_LAST_RAW, safeRaw);
             long lastBoot = sp.getLong(KEY_LAST_BOOT_ELAPSED, safeBoot);
+            long lastWallMs = sp.getLong(KEY_LAST_WALL_MS, 0L);
+            int lastBootCount = sp.getInt(KEY_LAST_BOOT_COUNT, -1);
+            String lastDate = sp.getString(KEY_LAST_DATE, todayKey);
 
-            boolean deviceRebooted = safeRaw < lastRaw || safeBoot < (lastBoot - 5000L);
-            long rawDelta = deviceRebooted ? safeRaw : (safeRaw - lastRaw);
-            if (rawDelta > 0L && rawDelta <= MAX_SINGLE_DELTA) {
-                delta = (int) rawDelta;
+            // 仅当系统 BOOT_COUNT 变化或 elapsedRealtime 真实倒退才判定为手机重启，
+            // 绝不因传感器乱序回调导致 safeRaw < lastRaw 就把开机累计总步数整包灌进今日！
+            boolean bootCountChanged =
+                bootCount >= 0 && lastBootCount >= 0 && bootCount != lastBootCount;
+            boolean uptimeReset = safeBoot < (lastBoot - 5000L);
+            boolean deviceRebooted = bootCountChanged || uptimeReset;
+
+            long todayStartMs = getStartOfTodayMidnightMs(nowWallMs);
+            long msSinceMidnight = Math.max(0L, nowWallMs - todayStartMs);
+            int dayDiff = daysBetweenDateKeys(lastDate, todayKey);
+
+            if (deviceRebooted) {
+                long bootWallMs = nowWallMs - safeBoot;
+                // 仅当本次开机发生在今日零点之后，才把开机后累计的 safeRaw 计入今日（受生理上限保护）
+                if (bootWallMs >= todayStartMs - 60_000L) {
+                    long cap = maxPlausibleDelta(Math.max(safeBoot, msSinceMidnight));
+                    todayDelta = (int) Math.min(safeRaw, cap);
+                    int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
+                    dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
+                } else {
+                    // 手机在前一天或更早重启且期间未同步：重新锚定基线，不将跨多日开机累计灌入今日
+                    if (!dailyMap.containsKey(todayKey)) {
+                        dailyMap.put(todayKey, 0);
+                    }
+                }
+            } else if (safeRaw < lastRaw) {
+                // 未发生系统重启但读数回退：
+                boolean halResetToZero =
+                    safeRaw <= 300L && lastRaw >= 1000L && safeRaw * 4L < lastRaw;
+                if (halResetToZero) {
+                    // 极少数传感器 HAL 崩溃归零：以新值重锚，避免下次大跳变
+                    nextLastRaw = safeRaw;
+                } else {
+                    // 并发监听乱序或 Sensor Hub 抖动：保持高水位单调不降，彻底杜绝假重启暴涨
+                    nextLastRaw = lastRaw;
+                    nextLastBoot = Math.max(lastBoot, safeBoot);
+                    nextLastWallMs = Math.max(lastWallMs, nowWallMs);
+                }
+            } else if (safeRaw > lastRaw) {
+                long rawDelta = safeRaw - lastRaw;
+                if (dayDiff == 0) {
+                    long elapsedWallMs =
+                        lastWallMs > 0L
+                            ? Math.max(0L, nowWallMs - lastWallMs)
+                            : Math.max(0L, safeBoot - lastBoot);
+                    long cap = maxPlausibleDelta(elapsedWallMs);
+                    todayDelta = (int) Math.min(rawDelta, cap);
+                    int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
+                    dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
+                } else if (dayDiff == 1) {
+                    // 跨过单个午夜：仅当上次同步已在昨夜 22:00 之后且增量合理（<= 4000 步）才归入今日晨间步数
+                    boolean anchoredLateLastNight =
+                        lastWallMs > 0L && lastWallMs >= (todayStartMs - LATE_NIGHT_WINDOW_MS);
+                    if (anchoredLateLastNight && rawDelta <= OVERNIGHT_DIRECT_MAX_STEPS) {
+                        long cap = maxPlausibleDelta(msSinceMidnight);
+                        todayDelta = (int) Math.min(rawDelta, cap);
+                        int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
+                        dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
+                    } else {
+                        // 服务早在昨日白天/傍晚即被系统回收：将未同步的历史增量补回昨日，今日从新基线干净起计
+                        int histAdd = (int) Math.min(rawDelta, MAX_SINGLE_DELTA);
+                        if (lastDate != null && !lastDate.isEmpty() && histAdd > 0) {
+                            int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
+                            dailyMap.put(lastDate, Math.min(MAX_DAILY_STEPS, prevLast + histAdd));
+                        }
+                        if (!dailyMap.containsKey(todayKey)) {
+                            dailyMap.put(todayKey, 0);
+                        }
+                    }
+                } else {
+                    // 多日未打开或系统时间倒拨：重锚基线，绝不把多日历史步数灌入今日
+                    if (!dailyMap.containsKey(todayKey)) {
+                        dailyMap.put(todayKey, 0);
+                    }
+                }
             }
-            int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
-            dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + delta));
         }
 
         pruneDailyMap(dailyMap);
@@ -102,13 +232,33 @@ public final class StepLedger {
         sp
             .edit()
             .putBoolean(KEY_HAS_BASELINE, true)
-            .putLong(KEY_LAST_RAW, safeRaw)
-            .putLong(KEY_LAST_BOOT_ELAPSED, safeBoot)
+            .putLong(KEY_LAST_RAW, nextLastRaw)
+            .putLong(KEY_LAST_BOOT_ELAPSED, nextLastBoot)
+            .putLong(KEY_LAST_WALL_MS, nextLastWallMs)
+            .putInt(KEY_LAST_BOOT_COUNT, bootCount)
             .putString(KEY_LAST_DATE, todayKey)
             .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
             .apply();
 
-        return new StepUpdateResult(delta, todayTotal, todayKey);
+        return new StepUpdateResult(todayDelta, todayTotal, todayKey);
+    }
+
+    public static synchronized StepUpdateResult setTodaySteps(Context context, int targetSteps) {
+        int safeSteps = Math.max(0, Math.min(MAX_DAILY_STEPS, targetSteps));
+        String todayKey = getTodayDateKey();
+        SharedPreferences sp = prefs(context);
+        Map<String, Integer> dailyMap = loadDailyMap(sp);
+        dailyMap.put(todayKey, safeSteps);
+        pruneDailyMap(dailyMap);
+
+        sp
+            .edit()
+            .putString(KEY_LAST_DATE, todayKey)
+            .putLong(KEY_LAST_WALL_MS, System.currentTimeMillis())
+            .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
+            .apply();
+
+        return new StepUpdateResult(0, safeSteps, todayKey);
     }
 
     public static synchronized StepUpdateResult recordStepDetectorIncrement(
@@ -128,6 +278,7 @@ public final class StepLedger {
         sp
             .edit()
             .putString(KEY_LAST_DATE, todayKey)
+            .putLong(KEY_LAST_WALL_MS, System.currentTimeMillis())
             .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
             .apply();
 

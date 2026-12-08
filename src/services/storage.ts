@@ -5,10 +5,13 @@ import type {
   FontStyleId,
   LayoutId,
   UserProfile,
+  WaterCupPreset,
 } from '../types/health';
 import { DEFAULT_MEAL_TEMPLATES } from '../data/foodDatabase';
 import { getTodayStr } from '../utils/nutrition';
 import { detectModelVisionSupport } from './visionService';
+import { clearImeCandidateCache } from './imeFreqStore';
+import { resetKeyboardPrefs } from './keyboardPrefs';
 
 const STORAGE_KEY = 'vital_lite_health_v1';
 
@@ -47,17 +50,24 @@ const VALID_FONTS = new Set<FontStyleId>([
   'tech_mono',
 ]);
 
+export const MAX_WATER_CUPS = 6;
+
+export const DEFAULT_WATER_CUPS: WaterCupPreset[] = [
+  { id: 'cup-mug-250', name: '随行杯', capacityMl: 250 },
+  { id: 'cup-glass-350', name: '玻璃杯', capacityMl: 350 },
+  { id: 'cup-thermos-500', name: '保温杯', capacityMl: 500 },
+];
+
 /**
- * AI 识图多模态模型默认为空，仅由用户自定义添加
+ * AI 识图多模态模型默认为空，仅由用户添加 DeepSeek
  */
 export const DEFAULT_PROFILE: UserProfile = {
   name: '健康档案',
   countryCode: 'CN',
   customWaterCupMl: 350,
+  waterCups: DEFAULT_WATER_CUPS,
+  activeWaterCupId: 'cup-glass-350',
   gender: 'male',
-  age: 26,
-  heightCm: 175,
-  weightKg: 68,
   visionSettings: {
     activeModelId: '',
     models: [],
@@ -70,12 +80,22 @@ export const DEFAULT_PROFILE: UserProfile = {
 
 export function createInitialState(): AppState {
   return {
-    version: 9,
-    profile: DEFAULT_PROFILE,
+    version: 10,
+    profile: {
+      ...DEFAULT_PROFILE,
+      waterCups: DEFAULT_WATER_CUPS.map((c) => ({ ...c })),
+      visionSettings: {
+        ...DEFAULT_PROFILE.visionSettings,
+        models: [],
+      },
+    },
     foodLogs: [],
     exerciseLogs: [],
     bodyMetrics: {},
-    mealTemplates: DEFAULT_MEAL_TEMPLATES,
+    mealTemplates: DEFAULT_MEAL_TEMPLATES.map((tpl) => ({
+      ...tpl,
+      items: tpl.items.map((it) => ({ ...it, per100g: { ...it.per100g } })),
+    })),
     customFoods: [],
   };
 }
@@ -166,22 +186,77 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
     }
   }
 
+  // 升级到 v10：将旧版本未修改过的内置默认基线（26岁/175cm/68kg 且无出生日期/体脂/腰围）迁移为空值状态
+  const isUntouchedLegacyBaseline =
+    parsedVersion < 10 &&
+    parsed.profile?.age === 26 &&
+    parsed.profile?.heightCm === 175 &&
+    parsed.profile?.weightKg === 68 &&
+    !parsed.profile?.birthDate &&
+    parsed.profile?.bodyFatPct === undefined &&
+    parsed.profile?.waistCm === undefined;
+
+  const normalizedAge =
+    !isUntouchedLegacyBaseline &&
+    typeof parsed.profile?.age === 'number' &&
+    Number.isFinite(parsed.profile.age) &&
+    parsed.profile.age >= 1
+      ? Math.max(1, Math.round(parsed.profile.age))
+      : undefined;
+
+  const normalizedHeightCm =
+    !isUntouchedLegacyBaseline &&
+    typeof parsed.profile?.heightCm === 'number' &&
+    Number.isFinite(parsed.profile.heightCm) &&
+    parsed.profile.heightCm > 0
+      ? Math.max(1, parsed.profile.heightCm)
+      : undefined;
+
+  const normalizedWeightKg =
+    !isUntouchedLegacyBaseline &&
+    typeof parsed.profile?.weightKg === 'number' &&
+    Number.isFinite(parsed.profile.weightKg) &&
+    parsed.profile.weightKg > 0
+      ? Math.max(1, parsed.profile.weightKg)
+      : undefined;
+
+  const rawWaterCups = Array.isArray(parsed.profile?.waterCups)
+    ? parsed.profile.waterCups
+        .filter(
+          (c): c is WaterCupPreset =>
+            Boolean(c && typeof c.id === 'string' && typeof c.name === 'string') &&
+            typeof c.capacityMl === 'number' &&
+            Number.isFinite(c.capacityMl) &&
+            c.capacityMl >= 50
+        )
+        .map((c) => ({
+          id: c.id,
+          name: c.name.trim().slice(0, 16) || '水杯',
+          capacityMl: Math.min(3000, Math.max(50, Math.round(c.capacityMl))),
+        }))
+        .slice(0, MAX_WATER_CUPS)
+    : [];
+  const normalizedWaterCups =
+    rawWaterCups.length > 0 ? rawWaterCups : DEFAULT_WATER_CUPS.map((c) => ({ ...c }));
+  const normalizedActiveCupId =
+    typeof parsed.profile?.activeWaterCupId === 'string' &&
+    normalizedWaterCups.some((c) => c.id === parsed.profile?.activeWaterCupId)
+      ? parsed.profile.activeWaterCupId
+      : normalizedWaterCups[0].id;
+
   return {
-    version: 9,
+    version: 10,
     profile: {
       name: parsed.profile?.name ?? fallback.profile.name,
       countryCode,
       customWaterCupMl: Math.max(50, parsed.profile?.customWaterCupMl ?? 350),
+      waterCups: normalizedWaterCups,
+      activeWaterCupId: normalizedActiveCupId,
       gender: parsed.profile?.gender === 'female' ? 'female' : 'male',
-      age:
-        typeof parsed.profile?.age === 'number' && Number.isFinite(parsed.profile.age)
-          ? Math.max(1, Math.round(parsed.profile.age))
-          : parsed.profile
-            ? undefined
-            : fallback.profile.age,
+      age: normalizedAge,
       birthDate: parsed.profile?.birthDate,
-      heightCm: Math.max(1, parsed.profile?.heightCm ?? fallback.profile.heightCm),
-      weightKg: Math.max(1, parsed.profile?.weightKg ?? fallback.profile.weightKg),
+      heightCm: normalizedHeightCm,
+      weightKg: normalizedWeightKg,
       bodyFatPct: parsed.profile?.bodyFatPct,
       waistCm: parsed.profile?.waistCm,
       healthGoals: parsed.profile?.healthGoals,
@@ -228,6 +303,33 @@ export function saveAppState(state: AppState): void {
   } catch (err) {
     console.error('Failed to persist state:', err);
   }
+}
+
+/**
+ * 清空全部本地数据与缓存（含饮食/运动/体征/睡眠/如厕/自定义食品/水杯/AI缓存/模型配置/主题与外观），
+ * 全局恢复至出厂默认状态。
+ */
+export function clearAllAppStorage(): AppState {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('vital_lite_') || k.startsWith('vitallite_'))) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // 忽略受限存储环境错误
+  }
+  clearImeCandidateCache();
+  resetKeyboardPrefs();
+  return createInitialState();
 }
 
 export function exportStateAsJson(state: AppState): void {

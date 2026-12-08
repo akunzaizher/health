@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Calendar,
@@ -27,6 +27,7 @@ import {
   QuickVitalShortcuts,
   SleepVisualPanel,
 } from './trends/TrendPanels';
+import { smartScrollExpandedIntoView } from '../utils/smartExpandScroll';
 
 interface TrendsTabProps {
   layoutId: LayoutId;
@@ -68,10 +69,21 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
     [todayStr, foodLogs, exerciseLogs, bodyMetrics, targets]
   );
 
-  // 其余 8 套界面架构统一采用灵动双栏趋势页；素简清单保留且每次进入默认全部收回
-  const [focusSection, setFocusSection] = useState<FocusSection>('sleep');
+  // 每次进入趋势页默认定位到「体态走势」；素简清单默认全部收回
+  const [focusSection, setFocusSection] = useState<FocusSection>('body');
   const [zenOpen, setZenOpen] = useState<FocusSection | null>(null);
   const [weightModalOpen, setWeightModalOpen] = useState(false);
+  const zenCardRefs = useRef<Partial<Record<FocusSection, HTMLDivElement | null>>>({});
+  const pendingZenScrollRef = useRef<{ sec: FocusSection; prevOffsetTop: number | null } | null>(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingZenScrollRef.current;
+    if (!pending) return;
+    pendingZenScrollRef.current = null;
+    const node = zenCardRefs.current[pending.sec] ?? null;
+    const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
+    return smartScrollExpandedIntoView(scroller, node, pending.prevOffsetTop, 10);
+  }, [zenOpen]);
 
   const todayMetric = bodyMetrics[todayStr] ?? { date: todayStr, waterMl: 0 };
   const todaySteps = todayMetric.steps ?? 0;
@@ -88,6 +100,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
   const intakeValues7 = useMemo(() => analytics.last7.map((d) => d.intake), [analytics.last7]);
   const sleepValues7 = useMemo(() => analytics.last7.map((d) => d.sleepHours), [analytics.last7]);
 
+  const latestWeight = weightValues14[weightValues14.length - 1] ?? profile.weightKg;
+
   const weightMetricConfig: MetricFieldConfig | null = weightModalOpen
     ? {
         key: 'trend-today-weight',
@@ -99,8 +113,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
         max: 300,
         step: 0.5,
         allowDecimal: true,
-        optional: false,
-        defaultFallback: profile.weightKg,
+        optional: true,
+        defaultFallback: profile.weightKg ?? 60,
       }
     : null;
 
@@ -146,8 +160,22 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
       color: string;
     }> = [
       {
+        id: 'body',
+        title: '体态走势',
+        summary: latestWeight !== undefined ? `当前 ${latestWeight} kg` : '暂未记录',
+        spark: weightValues14,
+        color: 'var(--t-protein)',
+      },
+      {
+        id: 'energy',
+        title: '热量收支',
+        summary: `均摄入 ${analytics.avgIntake7} · 消耗 ${analytics.avgBurned7} kcal`,
+        spark: intakeValues7,
+        color: 'var(--t-carbs)',
+      },
+      {
         id: 'sleep',
-        title: '睡眠节律 · 7日',
+        title: '睡眠节律',
         summary:
           analytics.avgSleep7 > 0
             ? `均 ${analytics.avgSleep7}h · 规律 ${analytics.sleepRegularityScore}分`
@@ -156,22 +184,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
         color: 'var(--t-sleep)',
       },
       {
-        id: 'energy',
-        title: '热量收支与营养',
-        summary: `均摄入 ${analytics.avgIntake7} · 消耗 ${analytics.avgBurned7} kcal`,
-        spark: intakeValues7,
-        color: 'var(--t-carbs)',
-      },
-      {
-        id: 'body',
-        title: '体重与体态曲线',
-        summary: `当前 ${weightValues14[weightValues14.length - 1] ?? profile.weightKg} kg`,
-        spark: weightValues14,
-        color: 'var(--t-protein)',
-      },
-      {
         id: 'habit',
-        title: '28 日习惯热力',
+        title: '28日打卡',
         summary: `活跃 ${analytics.activeDays28}/28 天 · 连续 ${analytics.streakDays} 天`,
         spark: analytics.last14.map((d) => d.overallLevel),
         color: 'var(--t-accent)',
@@ -184,10 +198,29 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
           {zenRows.map((row) => {
             const expanded = zenOpen === row.id;
             return (
-              <div key={row.id} style={{ borderColor: 'var(--t-border)' }}>
+              <div
+                key={row.id}
+                ref={(el) => {
+                  zenCardRefs.current[row.id] = el;
+                }}
+                style={{ borderColor: 'var(--t-border)' }}
+              >
                 <button
                   type="button"
-                  onClick={() => setZenOpen(expanded ? null : row.id)}
+                  onClick={() => {
+                    if (!expanded) {
+                      const node = zenCardRefs.current[row.id];
+                      const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
+                      pendingZenScrollRef.current = {
+                        sec: row.id,
+                        prevOffsetTop:
+                          node && scroller
+                            ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+                            : null,
+                      };
+                    }
+                    setZenOpen(expanded ? null : row.id);
+                  }}
                   className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left"
                 >
                   <div className="min-w-0">
@@ -256,9 +289,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
             <Scale className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
           </div>
           <div className="text-lg font-black leading-none">
-            {weightValues14.length > 0
-              ? `${weightValues14[weightValues14.length - 1]} kg`
-              : `${profile.weightKg} kg`}
+            {latestWeight !== undefined ? `${latestWeight} kg` : '--'}
           </div>
           <MiniSparkline values={weightValues14} color="var(--t-protein)" width={110} height={24} />
         </button>

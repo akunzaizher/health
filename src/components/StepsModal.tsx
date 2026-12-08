@@ -1,5 +1,5 @@
-import React from 'react';
-import { Footprints, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Footprints, PenLine, X } from 'lucide-react';
 import type { CountryCode } from '../types/health';
 import type { DailyExerciseRecommendation } from '../utils/exerciseRecommendation';
 import {
@@ -7,6 +7,7 @@ import {
   estimateStepDistanceKm,
   getRecommendedDailySteps,
 } from '../services/pedometerService';
+import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 
 interface StepsModalProps {
   isOpen: boolean;
@@ -16,9 +17,10 @@ interface StepsModalProps {
   dynamicRec?: DailyExerciseRecommendation;
   countryCode: CountryCode;
   age: number;
-  heightCm: number;
-  weightKg: number;
+  heightCm?: number;
+  weightKg?: number;
   trackingError: string | null;
+  onCalibrateSteps?: (nextSteps: number) => void;
   onClose: () => void;
 }
 
@@ -33,8 +35,11 @@ export const StepsModal: React.FC<StepsModalProps> = ({
   heightCm,
   weightKg,
   trackingError,
+  onCalibrateSteps,
   onClose,
 }) => {
+  const [calibrateOpen, setCalibrateOpen] = useState(false);
+
   if (!isOpen) return null;
 
   const rec = getRecommendedDailySteps(countryCode, age);
@@ -46,6 +51,24 @@ export const StepsModal: React.FC<StepsModalProps> = ({
   const pct = Math.min(100, Math.round((steps / Math.max(1, effectiveTarget)) * 100));
   const km = estimateStepDistanceKm(steps, heightCm);
   const kcal = estimateStepCalories(steps, weightKg);
+
+  const calibrateConfig: MetricFieldConfig | null = calibrateOpen
+    ? {
+        key: 'steps-calibrate',
+        label: '校准步数',
+        unit: '步',
+        mode: 'keypad',
+        value: steps,
+        min: 0,
+        max: 200000,
+        step: 100,
+        allowDecimal: false,
+        optional: false,
+        defaultFallback: steps,
+        hideStepButtons: true,
+        hideFooterSummary: true,
+      }
+    : null;
 
   return (
     <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
@@ -59,14 +82,25 @@ export const StepsModal: React.FC<StepsModalProps> = ({
             <Footprints className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
             步数
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full t-card-muted active:scale-95 transition"
-            aria-label="关闭"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onCalibrateSteps && (
+              <button
+                type="button"
+                onClick={() => setCalibrateOpen(true)}
+                className="px-2.5 py-1 rounded-full t-card-muted text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition"
+              >
+                <PenLine className="w-3 h-3" /> 校准
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-full t-card-muted active:scale-95 transition"
+              aria-label="关闭"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
@@ -114,6 +148,16 @@ export const StepsModal: React.FC<StepsModalProps> = ({
           </div>
         </div>
       </div>
+
+      <MetricInputModal
+        config={calibrateConfig}
+        onConfirm={(val) => {
+          if (val !== undefined && onCalibrateSteps) {
+            onCalibrateSteps(Math.max(0, Math.round(val)));
+          }
+        }}
+        onClose={() => setCalibrateOpen(false)}
+      />
     </div>
   );
 };

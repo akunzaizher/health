@@ -5,11 +5,12 @@ import { EXERCISE_PRESETS, estimateExerciseCalories } from '../data/foodDatabase
 import { getNowTimeStr } from '../utils/nutrition';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { AppImeKeyboard } from './AppImeKeyboard';
+import { SegmentedControl } from './SegmentedControl';
 
 interface ExerciseModalProps {
   isOpen: boolean;
   selectedDate: string;
-  userWeightKg: number;
+  userWeightKg?: number;
   recentStrengthLogs: ExerciseLogEntry[];
   onClose: () => void;
   onAddExercise: (entry: ExerciseLogEntry) => void;
@@ -212,34 +213,32 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
           className="px-4 py-3 flex items-center justify-between shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setExType('strength');
+          <SegmentedControl<ExerciseType>
+            options={[
+              { value: 'strength', label: '力量' },
+              { value: 'cardio', label: '有氧' },
+            ]}
+            value={exType}
+            onChange={(next) => {
+              setExType(next);
+              if (next === 'strength') {
                 setName('卧推');
                 setSelectedMet(5.5);
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold ${
-                exType === 'strength' ? 't-btn-accent' : 't-card-muted'
-              }`}
-            >
-              力量
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setExType('cardio');
+              } else {
                 setName('慢跑');
                 setSelectedMet(8.3);
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold ${
-                exType === 'cardio' ? 't-btn-accent' : 't-card-muted'
-              }`}
-            >
-              有氧
-            </button>
-          </div>
+              }
+            }}
+            surface="muted"
+            fullWidth={false}
+            radiusClass="rounded-full"
+            thumbRadiusClass="rounded-full"
+            className="p-0.5 gap-0.5"
+            itemClassName="px-3.5 py-1.5 text-xs font-bold"
+            inactiveClassName="opacity-65 hover:opacity-100"
+            style={{ borderRadius: '9999px' }}
+            ariaLabel="运动类型"
+          />
           <button
             type="button"
             onClick={onClose}

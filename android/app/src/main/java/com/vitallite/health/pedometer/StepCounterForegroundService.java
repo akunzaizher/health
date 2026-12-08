@@ -7,8 +7,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.hardware.Sensor;
@@ -23,6 +25,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import com.vitallite.health.MainActivity;
 import com.vitallite.health.R;
+import java.lang.ref.WeakReference;
 import java.util.Calendar;
 
 /**
@@ -54,17 +57,54 @@ public class StepCounterForegroundService extends Service implements SensorEvent
 
     private static volatile boolean sRunning = false;
     private static volatile StepUpdateListener sListener = null;
+    private static volatile WeakReference<StepCounterForegroundService> sInstance =
+        new WeakReference<>(null);
 
     private SensorManager sensorManager;
     private Sensor stepCounterSensor;
     private Sensor stepDetectorSensor;
     private boolean registered = false;
+    private boolean dateReceiverRegistered = false;
     private long lastStepEventMs = 0L;
     private long lastNotificationUpdateMs = 0L;
     private int lastNotifiedSteps = -1;
 
+    private final BroadcastReceiver dateChangeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (sensorManager != null && registered) {
+                try {
+                    sensorManager.flush(StepCounterForegroundService.this);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            updateNotificationIfNeeded(StepLedger.getTodaySteps(StepCounterForegroundService.this));
+            scheduleMidnightRollover();
+        }
+    };
+
     public static boolean isRunning() {
         return sRunning;
+    }
+
+    public static void flushRunningServiceSafely() {
+        StepCounterForegroundService svc = sInstance.get();
+        if (svc != null && svc.sensorManager != null && svc.registered) {
+            try {
+                svc.sensorManager.flush(svc);
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    public static void refreshNotificationStepsSafely(int todaySteps) {
+        StepCounterForegroundService svc = sInstance.get();
+        if (svc != null) {
+            svc.lastNotifiedSteps = -1;
+            svc.updateNotificationIfNeeded(todaySteps);
+        }
     }
 
     public static void setStepUpdateListener(@Nullable StepUpdateListener listener) {
@@ -118,6 +158,8 @@ public class StepCounterForegroundService extends Service implements SensorEvent
             }
         }
         createNotificationChannel();
+        sInstance = new WeakReference<>(this);
+        registerDateChangeReceiver();
     }
 
     @Override
@@ -165,8 +207,37 @@ public class StepCounterForegroundService extends Service implements SensorEvent
     @Override
     public void onDestroy() {
         super.onDestroy();
+        unregisterDateChangeReceiver();
         unregisterSensor();
+        sInstance = new WeakReference<>(null);
         sRunning = false;
+    }
+
+    private void registerDateChangeReceiver() {
+        if (dateReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_DATE_CHANGED);
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(dateChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(dateChangeReceiver, filter);
+            }
+            dateReceiverRegistered = true;
+        } catch (Exception ignored) {
+            dateReceiverRegistered = false;
+        }
+    }
+
+    private void unregisterDateChangeReceiver() {
+        if (!dateReceiverRegistered) return;
+        try {
+            unregisterReceiver(dateChangeReceiver);
+        } catch (Exception ignored) {
+            // ignore
+        }
+        dateReceiverRegistered = false;
     }
 
     @Nullable
@@ -359,7 +430,11 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         }
         PendingIntent pi = PendingIntent.getBroadcast(this, MIDNIGHT_REQ_CODE, intent, flags);
         try {
-            am.set(AlarmManager.RTC_WAKEUP, nextMidnight.getTimeInMillis(), pi);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextMidnight.getTimeInMillis(), pi);
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, nextMidnight.getTimeInMillis(), pi);
+            }
         } catch (Exception ignored) {
             // ignore
         }

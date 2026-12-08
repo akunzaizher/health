@@ -12,6 +12,8 @@ export type AiSkillTaskType =
   | 'HANDWRITING_OCR'
   | 'FOOD_PHOTO'
   | 'FOOD_SEARCH'
+  | 'WEB_SEARCH_PLAN'
+  | 'WEB_SEARCH_SYNTH'
   | 'QUICK_FOOD_PARSE'
   | 'COUNTRY_STD'
   | 'TOILET_REVIEW'
@@ -34,10 +36,38 @@ const COMPOSITE_HIGH_QUERY_RE =
   /盖饭|拌饭|炒饭|拉面|米线|螺蛳粉|麻辣烫|火锅|汉堡|披萨|沙拉|套餐|便当|炒|烧|炖|焖|烤|炸|卤|煲|粥|汤|奶茶|拿铁|摩卡|星冰乐|少糖|半糖|去冰|低脂|零卡|拼盘|全家桶|双层|芝士|照烧|宫保|鱼香|水煮|麻辣/i;
 
 /**
- * 自动识别任务复杂度与临床/国标专家需求，动态分配 low / high / max 三级思考程度：
- * - max：各国最新官方健康标准核验、全量生理+饮食+运动+恢复综合推荐、带体征/饮食关联的消化泌尿临床复核、临床/特种人群营养检索
- * - high：复合菜肴/外卖/包装餐食识图估算、复合餐食营养检索、多食物句子拆解、空白日如厕常规复核
- * - low：拍照识水、手写识别、成分表直读 OCR、单一常规食材营养查询、简单单食物拆解、多模态探针
+ * 判断指定时刻是否处于 DeepSeek 官方高峰时段（北京时间工作日 09:00–12:00、14:00–18:00）；
+ * 其余早间（含 06:30 晨间复盘）、午休 12:00–14:00、晚间 18:00 后与周末均为闲时半价。
+ */
+export function isDeepSeekPeakTime(now = new Date()): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Shanghai',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+
+    const weekday = parts.find((p) => p.type === 'weekday')?.value ?? '';
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    if (weekday === 'Sat' || weekday === 'Sun') {
+      return false;
+    }
+    return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
+  } catch {
+    // 无 Intl 环境下按 UTC+8 估算
+    const bj = new Date(now.getTime() + 8 * 3600 * 1000);
+    const day = bj.getUTCDay();
+    if (day === 0 || day === 6) return false;
+    const h = bj.getUTCHours();
+    return (h >= 9 && h < 12) || (h >= 14 && h < 18);
+  }
+}
+
+/**
+ * 零大模型开销的本地规则路由器（Rule-based Router）：
+ * 自动识别任务复杂度与临床红旗需求，分配 low / high / max 三级思考档位。
  */
 export function resolveAiThinkingLevel(ctx: AiThinkingContext): AiThinkingLevel {
   switch (ctx.task) {
@@ -54,6 +84,12 @@ export function resolveAiThinkingLevel(ctx: AiThinkingContext): AiThinkingLevel 
       return hasClinicalData ? 'max' : 'high';
     }
 
+    case 'WEB_SEARCH_PLAN':
+      return 'low';
+
+    case 'WEB_SEARCH_SYNTH':
+      return 'high';
+
     case 'FOOD_SEARCH': {
       const q = (ctx.query ?? '').trim();
       if (CLINICAL_MAX_QUERY_RE.test(q)) return 'max';
@@ -62,7 +98,9 @@ export function resolveAiThinkingLevel(ctx: AiThinkingContext): AiThinkingLevel 
     }
 
     case 'FOOD_PHOTO':
-      return ctx.photoMode === 'nutrition_label' ? 'low' : 'high';
+      return ctx.photoMode === 'nutrition_label' || ctx.photoMode === 'packaged_snack'
+        ? 'low'
+        : 'high';
 
     case 'QUICK_FOOD_PARSE': {
       const q = (ctx.query ?? '').trim();
@@ -79,31 +117,77 @@ export function resolveAiThinkingLevel(ctx: AiThinkingContext): AiThinkingLevel 
 }
 
 /**
- * 为每个任务与思考级别分配防截断且受控的 max_tokens 上限（以 DeepSeek V4.1 Flash 计费为基准）：
- * - 注意：厂商 Prompt Cache 仅缓存输入 Token，输出 Token（含思考 reasoning_content）全额计费，是费用最主要来源；
- *   因此通过 Skill 压缩思考链长度控实际输出，同时将 max_tokens 留足防截断余量，避免 finish_reason=length 触发重试导致费用翻倍。
- * - DeepSeek V4.1 Flash 高峰单价（USD/1M × 7.25）：
- *   缓存命中输入 $0.006 (¥0.0435) / 未命中输入 $0.30 (¥2.175) / 输出含思考 $1.20 (¥8.70)；凌晨 03:00 谷峰再享 5 折。
- * - 热缓存（7 Skills + 5 Rules ≈ 2,200 cached tokens + ~180 动态输入 ≈ ¥0.00049）下：
- *   - low (180~320 tokens): 典型实耗 ¥0.0009~¥0.0021，最坏满额 ¥0.0021~¥0.0033
- *   - high (640 tokens): 典型实耗 ¥0.0027~¥0.0038，最坏满额 ¥0.0061
- *   - max (900~1024 tokens): 典型实耗 ¥0.0038~¥0.0044（凌晨 3 点谷峰 ¥0.0021），最坏满额 ¥0.0083~¥0.0094（均严格 < ¥0.01）
- * - 注：切换至单价更高的其他模型（如 Claude Sonnet/Opus、GPT-4o/5 等）时，相同 Token 预算换算后的金额会按该模型单价同比上浮。
+ * 严格按 DeepSeek-V4.1-Flash 官方峰谷人民币单价设定的硬封顶输出上限（含思考链 + 可见 JSON）：
+ * - 高峰单价（1K）：缓存命中 ¥0.00004 ｜ 未命中 ¥0.002 ｜ 输出 ¥0.008
+ * - 闲时单价（1K）：缓存命中 ¥0.00002 ｜ 未命中 ¥0.001 ｜ 输出 ¥0.004
+ * - 硬上限配置：
+ *   - low：<= 350 tokens（高峰极限 ¥0.00584，闲时 ¥0.00292）
+ *   - high：<= 600 tokens（高峰极限 ¥0.00880，闲时 ¥0.00440）
+ *   - max（高峰硬保底）：<= 800 tokens（高峰极限 ¥0.00960 < ¥0.01）
+ *   - max（闲时放宽，如 06:30 晨间复盘/晚间/周末）：<= 1600 tokens（闲时极限 ¥0.00920 < ¥0.01）
+ *   - 两段式联网检索：第 1 轮 low 150 + 第 2 轮 high 450 = 600 tokens（两轮合计严格 < ¥0.01）
  */
-export function getTaskMaxTokens(task: AiSkillTaskType, level: AiThinkingLevel): number {
+export function getTaskMaxTokens(
+  task: AiSkillTaskType,
+  level: AiThinkingLevel,
+  options?: { isPeak?: boolean }
+): number {
   if (task === 'VISION_PROBE') return 1;
-  if (task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR') return 180;
+  if (task === 'WEB_SEARCH_PLAN') return 150;
+  if (task === 'WEB_SEARCH_SYNTH') return 450;
+  if (task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR') return 200;
+
   if (level === 'low') {
-    return task === 'FOOD_SEARCH' ? 320 : 280;
+    return task === 'FOOD_SEARCH' ? 350 : 320;
   }
   if (level === 'high') {
-    return 640;
+    return 600;
   }
-  // max
-  if (task === 'COUNTRY_STD') return 1024;
-  if (task === 'EXERCISE_REC') return 980;
-  if (task === 'TOILET_REVIEW') return 960;
-  return 900;
+
+  // max 区分峰谷：高峰硬卡 800（严格 < ¥0.01），闲时放宽至 1600（严格 < ¥0.01 且防思考链截断）
+  const isPeak = options?.isPeak ?? false;
+  return isPeak ? 800 : 1600;
+}
+
+export interface EffectiveThinkingBudget {
+  thinkingLevel: AiThinkingLevel;
+  maxTokens: number;
+  isPeak: boolean;
+  downgradedByGuard: boolean;
+  userPromptSuffix: string;
+}
+
+/**
+ * 综合任务类型、北京时间峰谷与实时熔断状态，产出本次调用的精确思考档位与 max_tokens 硬封顶。
+ */
+export function resolveEffectiveThinkingBudget(
+  ctx: AiThinkingContext,
+  options?: { explicitLevel?: AiThinkingLevel; now?: Date }
+): EffectiveThinkingBudget {
+  const isPeak = isDeepSeekPeakTime(options?.now ?? new Date());
+  let level: AiThinkingLevel = options?.explicitLevel ?? resolveAiThinkingLevel(ctx);
+  let downgradedByGuard = false;
+  let userPromptSuffix = '';
+
+  if (level === 'max' && isPeak) {
+    // 若已触发熔断且非临床红旗紧急场景，高峰期主动降档为 high (600) 避免截断与超标
+    if (usageTelemetry.circuitBreakerActive && !ctx.hasClinicalAlert) {
+      level = 'high';
+      downgradedByGuard = true;
+    } else {
+      // 高峰期 max 模式追加简短思考预算标记至 user 尾部（绝不污染静态 system 前缀）
+      userPromptSuffix = '|ct<=300';
+    }
+  }
+
+  const maxTokens = getTaskMaxTokens(ctx.task, level, { isPeak });
+  return {
+    thinkingLevel: level,
+    maxTokens,
+    isPeak,
+    downgradedByGuard,
+    userPromptSuffix,
+  };
 }
 
 export function stepDownThinkingLevel(level: AiThinkingLevel): AiThinkingLevel | null {
@@ -114,6 +198,26 @@ export function stepDownThinkingLevel(level: AiThinkingLevel): AiThinkingLevel |
 
 export function sanitizeApiKey(rawKey: string): string {
   return (rawKey || '').replace(/[\u200B-\u200D\uFEFF\r\n\t\s]/g, '').trim();
+}
+
+/**
+ * 截断外部网页/营养库检索结果至 <= maxTokens（默认 500 tokens），严格防止未命中输入膨胀。
+ */
+export function truncateWebSearchContext(rawText: string, maxTokens = 500): string {
+  const clean = (rawText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  let tokens = 0;
+  let cutIdx = clean.length;
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i);
+    // 中文/CJK 字符约 0.65 token，ASCII 约 0.28 token
+    tokens += code > 0x2e80 ? 0.65 : 0.28;
+    if (tokens >= maxTokens) {
+      cutIdx = i;
+      break;
+    }
+  }
+  return clean.slice(0, cutIdx).trim();
 }
 
 /**
@@ -133,7 +237,7 @@ export function normalizeModelEndpoint(
     if (provider === 'anthropic') {
       return 'https://api.anthropic.com/v1/messages';
     }
-    return 'https://api.openai.com/v1/chat/completions';
+    return 'https://api.deepseek.com/chat/completions';
   }
 
   if (!/^https?:\/\//i.test(clean)) {
@@ -145,11 +249,10 @@ export function normalizeModelEndpoint(
     try {
       const parsed = new URL(clean);
       const p = parsed.pathname.replace(/\/+$/, '');
-      if (!p || p === '/v1' || p === '/beta') {
+      if (!p || /(?:^|\/)(?:v1|beta)$/i.test(p)) {
         parsed.pathname = `${p}/chat/completions`;
         return parsed.toString();
       }
-      // 修复常见尾部截断（如 /chat/completio）
       if (/\/chat\/completio[n]?$/i.test(p)) {
         parsed.pathname = p.replace(/\/chat\/completio[n]?$/i, '/chat/completions');
         return parsed.toString();
@@ -178,7 +281,8 @@ export function normalizeModelEndpoint(
 }
 
 /**
- * 按 DeepSeek V4.1 Flash 单价估算单次调用全量人民币成本（未命中输入 + 缓存命中输入 + 输出含思考）
+ * 按 DeepSeek-V4.1-Flash 官方高峰人民币单价估算单次费用：
+ * 高峰（1K）：缓存命中 ¥0.00004 (¥0.04/M) / 未命中 ¥0.002 (¥2.00/M) / 输出 ¥0.008 (¥8.00/M)
  */
 export function estimatePeakCostRmb(
   promptTokens: number,
@@ -186,22 +290,35 @@ export function estimatePeakCostRmb(
   completionTokens: number
 ): number {
   const missTokens = Math.max(0, promptTokens - cacheHitTokens);
-  // Peak USD/1M * 7.25 RMB/USD: hit=$0.006 (¥0.0435), miss=$0.30 (¥2.175), out=$1.20 (¥8.70)
-  return (
-    (cacheHitTokens * 0.0435 + missTokens * 2.175 + completionTokens * 8.7) / 1_000_000
-  );
+  return (cacheHitTokens * 0.04 + missTokens * 2.0 + completionTokens * 8.0) / 1_000_000;
 }
 
+/**
+ * 按 DeepSeek-V4.1-Flash 官方闲时（半价）人民币单价估算单次费用：
+ * 闲时（1K）：缓存命中 ¥0.00002 (¥0.02/M) / 未命中 ¥0.001 (¥1.00/M) / 输出 ¥0.004 (¥4.00/M)
+ */
 export function estimateDeepSeekFlashOffPeakCostRmb(
   promptTokens: number,
   cacheHitTokens: number,
   completionTokens: number
 ): number {
   const missTokens = Math.max(0, promptTokens - cacheHitTokens);
-  // Off-Peak USD/1M * 7.25 RMB/USD: hit=$0.003 (¥0.02175), miss=$0.15 (¥1.0875), out=$0.60 (¥4.35)
-  return (
-    (cacheHitTokens * 0.02175 + missTokens * 1.0875 + completionTokens * 4.35) / 1_000_000
-  );
+  return (cacheHitTokens * 0.02 + missTokens * 1.0 + completionTokens * 4.0) / 1_000_000;
+}
+
+export function estimateDeepSeekCostRmb(params: {
+  promptTokens: number;
+  cacheHitTokens: number;
+  completionTokens: number;
+  isPeak: boolean;
+}): number {
+  return params.isPeak
+    ? estimatePeakCostRmb(params.promptTokens, params.cacheHitTokens, params.completionTokens)
+    : estimateDeepSeekFlashOffPeakCostRmb(
+        params.promptTokens,
+        params.cacheHitTokens,
+        params.completionTokens
+      );
 }
 
 export interface ModelPricingRmbPer1M {
@@ -211,8 +328,8 @@ export interface ModelPricingRmbPer1M {
 }
 
 const MODEL_PRICING_TABLE: Array<{ pattern: RegExp; pricing: ModelPricingRmbPer1M }> = [
-  // DeepSeek V4.1 Flash (Peak)
-  { pattern: /deepseek.*flash/i, pricing: { missInput: 2.175, hitInput: 0.0435, output: 8.7 } },
+  // DeepSeek V4.1 Flash (官方高峰人民币直出价)
+  { pattern: /deepseek.*flash/i, pricing: { missInput: 2.0, hitInput: 0.04, output: 8.0 } },
   // DeepSeek Chat / Reasoner (R1/V3)
   { pattern: /deepseek/i, pricing: { missInput: 2.0, hitInput: 0.2, output: 8.0 } },
   // Gemini 2.5 / 2.0 Flash
@@ -231,10 +348,6 @@ const MODEL_PRICING_TABLE: Array<{ pattern: RegExp; pricing: ModelPricingRmbPer1
   { pattern: /claude/i, pricing: { missInput: 21.75, hitInput: 2.18, output: 108.75 } },
 ];
 
-/**
- * 根据模型 ID 将相同的 Token 消耗换算为对应模型的人民币估算费用。
- * 说明：< ¥0.01 的预算上限以 DeepSeek V4.1 Flash 为基准；换算至高价旗舰模型时费用会按单价比例上升。
- */
 export function estimateModelCostRmb(
   modelId: string,
   promptTokens: number,
@@ -243,7 +356,7 @@ export function estimateModelCostRmb(
 ): number {
   const missTokens = Math.max(0, promptTokens - cacheHitTokens);
   const matched = MODEL_PRICING_TABLE.find((entry) => entry.pattern.test(modelId || ''));
-  const p = matched?.pricing ?? { missInput: 2.175, hitInput: 0.0435, output: 8.7 };
+  const p = matched?.pricing ?? { missInput: 2.0, hitInput: 0.04, output: 8.0 };
   return (
     (cacheHitTokens * p.hitInput + missTokens * p.missInput + completionTokens * p.output) /
     1_000_000
@@ -254,11 +367,6 @@ export function isDeepSeekModel(model: Pick<VisionModelItem, 'endpoint' | 'model
   return /deepseek/i.test(`${model.endpoint || ''} ${model.model || ''}`);
 }
 
-/**
- * 运行时模型参数兼容性自适应缓存：
- * 若某代理或旧模型不支持 reasoning_effort / thinking / max_tokens / temperature / thinkingConfig 等，
- * 自动降级一次并记住该模型签名，避免后续重复触发 HTTP 400。
- */
 export interface ModelParamCompat {
   noReasoningEffort?: boolean;
   downgradeMaxToHigh?: boolean;
@@ -268,6 +376,7 @@ export interface ModelParamCompat {
   useMaxCompletionTokens?: boolean;
   noTemperature?: boolean;
   noImageDetail?: boolean;
+  noWebSearch?: boolean;
   noAnthropicThinking?: boolean;
   noAnthropicCacheControl?: boolean;
   noGeminiThinkingConfig?: boolean;
@@ -300,6 +409,14 @@ export function applyCompatFallbackFromError(
   let changed = false;
 
   if (model.provider === 'openai_compatible') {
+    if (
+      !cur.noWebSearch &&
+      /web_search|\btools\b/i.test(errBody) &&
+      /unknown|unrecognized|unsupported|unexpected|not allowed|invalid|variant/i.test(errBody)
+    ) {
+      cur.noWebSearch = true;
+      changed = true;
+    }
     if (
       level === 'max' &&
       !cur.downgradeMaxToHigh &&
@@ -393,7 +510,7 @@ export interface BuiltProviderPayload {
 }
 
 /**
- * 构造统一带不可变 VitalLite Skill 系统前缀 + 三级思考参数 + 紧凑输出上限的各协议请求体。
+ * 构造统一带不可变 VitalLite Skill 系统前缀 + 峰谷硬封顶 max_tokens + 三级思考参数的请求体。
  */
 export function buildSkillProviderRequest(params: {
   model: VisionModelItem;
@@ -401,12 +518,16 @@ export function buildSkillProviderRequest(params: {
   dataUrl?: string;
   task: AiSkillTaskType;
   thinkingLevel: AiThinkingLevel;
+  maxTokensOverride?: number;
+  isPeak?: boolean;
+  enableWebSearch?: boolean;
   compat?: ModelParamCompat;
 }): BuiltProviderPayload {
   const { model, userPrompt, dataUrl, task, thinkingLevel } = params;
   const compat = params.compat ?? getModelParamCompat(model);
   const apiKey = sanitizeApiKey(model.apiKey);
-  const maxTokens = getTaskMaxTokens(task, thinkingLevel);
+  const maxTokens =
+    params.maxTokensOverride ?? getTaskMaxTokens(task, thinkingLevel, { isPeak: params.isPeak });
 
   if (model.provider === 'gemini') {
     const endpoint = normalizeModelEndpoint('gemini', model.endpoint, model.model);
@@ -493,7 +614,7 @@ export function buildSkillProviderRequest(params: {
     };
   }
 
-  // OpenAI 兼容协议（含 DeepSeek V4 / V4.1 Flash、OpenAI GPT-5/o3、各类兼容中转）
+  // DeepSeek / OpenAI 兼容协议
   const endpoint = normalizeModelEndpoint('openai_compatible', model.endpoint, model.model);
   const imageDetail =
     task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR' ? 'low' : 'auto';
@@ -510,7 +631,7 @@ export function buildSkillProviderRequest(params: {
     : userPrompt;
 
   const body: Record<string, unknown> = {
-    model: model.model.trim() || 'gpt-4o-mini',
+    model: model.model.trim() || 'deepseek-flash',
     messages: [
       { role: 'system', content: VITALLITE_EXPERT_SKILL_PROMPT },
       { role: 'user', content: userContent },
@@ -525,7 +646,7 @@ export function buildSkillProviderRequest(params: {
 
   const deepSeek = isDeepSeekModel(model);
 
-  // DeepSeek 思考模式忽略 temperature；仅非 DeepSeek 协议下发送低温度确保输出确定性
+  // DeepSeek 思考模式下 temperature 无效，仅非 DeepSeek 协议发送低温度
   if (!deepSeek && !compat.noTemperature) {
     body.temperature = 0.1;
   }
@@ -543,7 +664,9 @@ export function buildSkillProviderRequest(params: {
   if (deepSeek && !compat.noThinkingObject) {
     body.thinking = { type: 'enabled' };
   }
-  // OpenAI / 兼容网关支持 prompt_cache_key 固定缓存分片路由（DeepSeek 原生接口自动前缀缓存，无需发送）
+  if (deepSeek && params.enableWebSearch && !compat.noWebSearch) {
+    body.tools = [{ type: 'web_search' }];
+  }
   if (!deepSeek && !compat.noPromptCacheKey) {
     body.prompt_cache_key = VITALLITE_AI_SKILL_VERSION;
   }
@@ -559,7 +682,7 @@ export function buildSkillProviderRequest(params: {
 }
 
 /**
- * 持久化本地响应缓存（跨页面刷新/应用重启保留），避免相同查询与每日分析重复消耗 API Token。
+ * 持久化本地响应缓存（跨页面刷新/应用重启保留），避免相同查询与每日复盘重复消耗 API Token。
  */
 const AI_PERSISTENT_CACHE_KEY = 'vital_lite_ai_cache_v1';
 const AI_PERSISTENT_CACHE_MAX_ENTRIES = 80;
@@ -619,31 +742,62 @@ export function writeAiPersistentCache<T>(
 }
 
 /**
- * 记录接口返回的缓存命中率与输入/输出 Token 统计（仅内存保留，供测试与诊断，不展示于 UI）
+ * 实时单次成本熔断与前缀缓存命中率监控（仅内存与控制台诊断日志，不污染应用 UI）
  */
+export const SINGLE_CALL_COST_ALERT_RMB = 0.008;
+export const CACHE_HIT_ALERT_THRESHOLD = 0.8;
+export const CACHE_HIT_CONSECUTIVE_LIMIT = 3;
+
 export interface AiUsageTelemetry {
   calls: number;
   promptTokens: number;
   cacheHitTokens: number;
+  cacheMissTokens: number;
   completionTokens: number;
   reasoningTokens: number;
   lastThinkingLevel?: AiThinkingLevel;
   lastCacheHitRate: number;
+  lastCallCostRmb: number;
+  totalCostRmb: number;
+  lastCallIsPeak: boolean;
+  consecutiveLowCacheHits: number;
+  costAlerts: number;
+  circuitBreakerActive: boolean;
+  lastAlertReason?: string;
 }
 
-const usageTelemetry: AiUsageTelemetry = {
-  calls: 0,
-  promptTokens: 0,
-  cacheHitTokens: 0,
-  completionTokens: 0,
-  reasoningTokens: 0,
-  lastCacheHitRate: 0,
-};
+function createEmptyTelemetry(): AiUsageTelemetry {
+  return {
+    calls: 0,
+    promptTokens: 0,
+    cacheHitTokens: 0,
+    cacheMissTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0,
+    lastCacheHitRate: 0,
+    lastCallCostRmb: 0,
+    totalCostRmb: 0,
+    lastCallIsPeak: false,
+    consecutiveLowCacheHits: 0,
+    costAlerts: 0,
+    circuitBreakerActive: false,
+  };
+}
+
+const usageTelemetry: AiUsageTelemetry = createEmptyTelemetry();
+
+export function resetAiUsageTelemetryForTests(): void {
+  Object.assign(usageTelemetry, createEmptyTelemetry(), {
+    lastThinkingLevel: undefined,
+    lastAlertReason: undefined,
+  });
+}
 
 export function recordProviderUsage(
   json: Record<string, unknown>,
   thinkingLevel: AiThinkingLevel,
-  task?: AiSkillTaskType
+  task?: AiSkillTaskType,
+  now = new Date()
 ): void {
   const usage = (json.usage ?? json.usageMetadata) as Record<string, unknown> | undefined;
   if (!usage || typeof usage !== 'object') return;
@@ -659,6 +813,11 @@ export function recordProviderUsage(
       usage.cachedContentTokenCount ??
       0
   );
+  const explicitMissTokens = Number(usage.prompt_cache_miss_tokens ?? NaN);
+  const cacheMissTokens = Number.isFinite(explicitMissTokens)
+    ? Math.max(0, explicitMissTokens)
+    : Math.max(0, promptTokens - cacheHitTokens);
+
   const completionTokens = Number(
     usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0
   );
@@ -668,20 +827,66 @@ export function recordProviderUsage(
   );
 
   if (promptTokens > 0 || completionTokens > 0) {
+    const isPeak = isDeepSeekPeakTime(now);
+    const safePrompt = Math.max(0, promptTokens);
+    const safeHit = Math.min(safePrompt, Math.max(0, cacheHitTokens));
+    const safeOut = Math.max(0, completionTokens);
+    const hitRate = safePrompt > 0 ? Math.min(1, safeHit / safePrompt) : 0;
+    const callCost = estimateDeepSeekCostRmb({
+      promptTokens: safePrompt,
+      cacheHitTokens: safeHit,
+      completionTokens: safeOut,
+      isPeak,
+    });
+
     usageTelemetry.calls += 1;
-    usageTelemetry.promptTokens += Math.max(0, promptTokens);
-    usageTelemetry.cacheHitTokens += Math.max(0, cacheHitTokens);
-    usageTelemetry.completionTokens += Math.max(0, completionTokens);
+    usageTelemetry.promptTokens += safePrompt;
+    usageTelemetry.cacheHitTokens += safeHit;
+    usageTelemetry.cacheMissTokens += Math.max(0, cacheMissTokens);
+    usageTelemetry.completionTokens += safeOut;
     usageTelemetry.reasoningTokens += Math.max(0, reasoningTokens);
     usageTelemetry.lastThinkingLevel = thinkingLevel;
-    usageTelemetry.lastCacheHitRate =
-      promptTokens > 0 ? Math.min(1, Math.max(0, cacheHitTokens / promptTokens)) : 0;
+    usageTelemetry.lastCacheHitRate = hitRate;
+    usageTelemetry.lastCallCostRmb = callCost;
+    usageTelemetry.totalCostRmb += callCost;
+    usageTelemetry.lastCallIsPeak = isPeak;
 
-    if (typeof window !== 'undefined' && typeof console !== 'undefined' && console.debug) {
-      const pct = (usageTelemetry.lastCacheHitRate * 100).toFixed(1);
-      console.debug(
-        `[VitalLite AI] task=${task ?? '-'} level=${thinkingLevel} cache=${cacheHitTokens}/${promptTokens} (${pct}%) out=${completionTokens} reasoning=${reasoningTokens}`
-      );
+    if (safePrompt >= 1024 && hitRate < CACHE_HIT_ALERT_THRESHOLD) {
+      usageTelemetry.consecutiveLowCacheHits += 1;
+    } else if (safePrompt >= 1024) {
+      usageTelemetry.consecutiveLowCacheHits = 0;
+    }
+
+    let alerted = false;
+    if (callCost > SINGLE_CALL_COST_ALERT_RMB) {
+      usageTelemetry.costAlerts += 1;
+      usageTelemetry.circuitBreakerActive = true;
+      usageTelemetry.lastAlertReason = `COST_OVER_0_008:${callCost.toFixed(5)}`;
+      alerted = true;
+    } else if (usageTelemetry.consecutiveLowCacheHits >= CACHE_HIT_CONSECUTIVE_LIMIT) {
+      usageTelemetry.costAlerts += 1;
+      usageTelemetry.circuitBreakerActive = true;
+      usageTelemetry.lastAlertReason = `LOW_CACHE_HIT_3X:${(hitRate * 100).toFixed(1)}%`;
+      alerted = true;
+    } else if (
+      usageTelemetry.circuitBreakerActive &&
+      callCost <= SINGLE_CALL_COST_ALERT_RMB &&
+      hitRate >= CACHE_HIT_ALERT_THRESHOLD
+    ) {
+      usageTelemetry.circuitBreakerActive = false;
+      usageTelemetry.lastAlertReason = undefined;
+    }
+
+    if (typeof console !== 'undefined') {
+      const pct = (hitRate * 100).toFixed(1);
+      const line = `[VitalLite AI] task=${task ?? '-'} tier=${thinkingLevel} period=${
+        isPeak ? 'peak' : 'off-peak'
+      } cache=${safeHit}/${safePrompt} (${pct}%) out=${safeOut} reasoning=${reasoningTokens} cost=¥${callCost.toFixed(5)}`;
+      if (alerted && console.warn) {
+        console.warn(`${line} [ALERT:${usageTelemetry.lastAlertReason}]`);
+      } else if (typeof window !== 'undefined' && console.debug) {
+        console.debug(line);
+      }
     }
   }
 }

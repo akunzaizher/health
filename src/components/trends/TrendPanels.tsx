@@ -28,6 +28,7 @@ import {
   getLastNDates,
   round1,
 } from '../../utils/nutrition';
+import { SegmentedControl } from '../SegmentedControl';
 
 /* ==================== 共享聚合数据结构 ==================== */
 
@@ -335,7 +336,10 @@ export const BodyTrendPanel: React.FC<{
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
 
   const dates = useMemo(() => getLastNDates(todayStr, period), [todayStr, period]);
-  const heightM = Math.max(0.5, (profile.heightCm || 170) / 100);
+  const heightM =
+    typeof profile.heightCm === 'number' && Number.isFinite(profile.heightCm) && profile.heightCm > 0
+      ? Math.max(0.5, profile.heightCm / 100)
+      : null;
 
   const series = useMemo(() => {
     const weightMa =
@@ -345,7 +349,10 @@ export const BodyTrendPanel: React.FC<{
       let val: number | undefined;
       if (metricTab === 'weight') val = m?.weightKg;
       else if (metricTab === 'bmi') {
-        val = m?.weightKg !== undefined ? round1(m.weightKg / (heightM * heightM)) : undefined;
+        val =
+          m?.weightKg !== undefined && heightM !== null
+            ? round1(m.weightKg / (heightM * heightM))
+            : undefined;
       } else if (metricTab === 'fat') val = m?.bodyFatPct;
       else val = m?.waistCm;
 
@@ -380,7 +387,10 @@ export const BodyTrendPanel: React.FC<{
           label: 'BMI',
           unit: '',
           color: 'var(--t-accent)',
-          baseline: round1(profile.weightKg / (heightM * heightM)),
+          baseline:
+            profile.weightKg !== undefined && heightM !== null
+              ? round1(profile.weightKg / (heightM * heightM))
+              : undefined,
           target: 21.5,
         };
       case 'fat':
@@ -468,26 +478,28 @@ export const BodyTrendPanel: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Scale className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
-          <span>体态与体重趋势</span>
+          <span>体态走势记录</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="flex p-0.5 rounded-full t-card-muted text-[10px] font-bold">
-            {([7, 14, 30] as PeriodSpan[]).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  setPeriod(p);
-                  setSelectedIdx(null);
-                }}
-                className={`px-2 py-0.5 rounded-full transition ${
-                  period === p ? 't-btn-accent' : 'opacity-60'
-                }`}
-              >
-                {p}日
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<PeriodSpan>
+            options={([7, 14, 30] as PeriodSpan[]).map((p) => ({
+              value: p,
+              label: `${p}日`,
+            }))}
+            value={period}
+            onChange={(p) => {
+              setPeriod(p);
+              setSelectedIdx(null);
+            }}
+            surface="muted"
+            fullWidth={false}
+            radiusClass="rounded-full"
+            thumbRadiusClass="rounded-full"
+            className="p-0.5 gap-0.5 text-[10px] font-bold"
+            itemClassName="px-2 py-0.5 text-[10px] font-bold"
+            inactiveClassName="opacity-60 hover:opacity-100"
+            ariaLabel="周期切换"
+          />
           <button
             type="button"
             onClick={onQuickRecordWeight}
@@ -499,30 +511,27 @@ export const BodyTrendPanel: React.FC<{
       </div>
 
       {/* 4 维度体态指标切换胶囊 */}
-      <div className="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
-        {(
-          [
-            ['weight', '体重'],
-            ['bmi', 'BMI'],
-            ['fat', '体脂'],
-            ['waist', '腰围'],
-          ] as Array<[BodyMetricTab, string]>
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => {
-              setMetricTab(k);
-              setSelectedIdx(null);
-            }}
-            className={`py-1.5 rounded-xl transition ${
-              metricTab === k ? 't-btn-accent' : 't-card-muted opacity-70'
-            }`}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl<BodyMetricTab>
+        options={[
+          { value: 'weight', label: '体重' },
+          { value: 'bmi', label: 'BMI' },
+          { value: 'fat', label: '体脂' },
+          { value: 'waist', label: '腰围' },
+        ]}
+        value={metricTab}
+        onChange={(k) => {
+          setMetricTab(k);
+          setSelectedIdx(null);
+        }}
+        surface="muted"
+        fullWidth
+        radiusClass="rounded-xl"
+        thumbRadiusClass="rounded-lg"
+        className="p-0.5 gap-1"
+        itemClassName="py-1.5 text-[11px] font-bold"
+        inactiveClassName="opacity-70 hover:opacity-100"
+        ariaLabel="体态维度"
+      />
 
       {/* 当前焦点数值条 + 目标差值 */}
       <div className="flex items-baseline justify-between gap-2 tabular-nums">
@@ -748,23 +757,25 @@ export const EnergyBalancePanel: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-carbs)' }} />
-          <span>热量收支与营养结构</span>
+          <span>热量收支记录</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="flex p-0.5 rounded-full t-card-muted text-[10px] font-bold">
-            {([7, 14] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setSpan(s)}
-                className={`px-2 py-0.5 rounded-full transition ${
-                  span === s ? 't-btn-accent' : 'opacity-60'
-                }`}
-              >
-                {s}日
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<7 | 14>
+            options={[
+              { value: 7, label: '7日' },
+              { value: 14, label: '14日' },
+            ]}
+            value={span}
+            onChange={setSpan}
+            surface="muted"
+            fullWidth={false}
+            radiusClass="rounded-full"
+            thumbRadiusClass="rounded-full"
+            className="p-0.5 gap-0.5 text-[10px] font-bold"
+            itemClassName="px-2 py-0.5 text-[10px] font-bold"
+            inactiveClassName="opacity-60 hover:opacity-100"
+            ariaLabel="热量周期"
+          />
           <span className="text-[10px] tabular-nums opacity-55">目标 {targets.calories}</span>
         </div>
       </div>
@@ -974,29 +985,25 @@ export const SleepVisualPanel: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Moon className="w-4 h-4 shrink-0" style={{ color: 'var(--t-sleep)' }} />
-          <span>睡眠节律可视化 · 7日</span>
+          <span>睡眠节律记录</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="flex p-0.5 rounded-full t-card-muted text-[10px] font-bold">
-            <button
-              type="button"
-              onClick={() => setViewMode('rhythm')}
-              className={`px-2 py-0.5 rounded-full transition ${
-                viewMode === 'rhythm' ? 't-btn-accent' : 'opacity-60'
-              }`}
-            >
-              作息带
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('duration')}
-              className={`px-2 py-0.5 rounded-full transition ${
-                viewMode === 'duration' ? 't-btn-accent' : 'opacity-60'
-              }`}
-            >
-              时长柱
-            </button>
-          </div>
+          <SegmentedControl<'rhythm' | 'duration'>
+            options={[
+              { value: 'rhythm', label: '作息带' },
+              { value: 'duration', label: '时长柱' },
+            ]}
+            value={viewMode}
+            onChange={setViewMode}
+            surface="muted"
+            fullWidth={false}
+            radiusClass="rounded-full"
+            thumbRadiusClass="rounded-full"
+            className="p-0.5 gap-0.5 text-[10px] font-bold"
+            itemClassName="px-2 py-0.5 text-[10px] font-bold"
+            inactiveClassName="opacity-60 hover:opacity-100"
+            ariaLabel="睡眠视图"
+          />
           <button
             type="button"
             onClick={onOpenSleepModal}
@@ -1260,7 +1267,7 @@ export const HabitMatrixPanel: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Calendar className="w-4 h-4 shrink-0" style={{ color: 'var(--t-accent)' }} />
-          <span>28 日习惯热力矩阵</span>
+          <span>28日打卡记录</span>
         </div>
         <div className="flex items-center gap-2 text-[10px] font-bold tabular-nums">
           <span className="t-pill-soft px-2 py-0.5 rounded-full">
@@ -1271,28 +1278,25 @@ export const HabitMatrixPanel: React.FC<{
       </div>
 
       {/* 5 维度筛选 */}
-      <div className="grid grid-cols-5 gap-1 text-[10px] font-bold">
-        {(
-          [
-            ['all', '综合'],
-            ['diet', '饮食'],
-            ['water', '饮水'],
-            ['exercise', '运动'],
-            ['sleep', '睡眠'],
-          ] as Array<[HabitDim, string]>
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setDim(k)}
-            className={`py-1 rounded-xl transition ${
-              dim === k ? 't-btn-accent' : 't-card-muted opacity-70'
-            }`}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl<HabitDim>
+        options={[
+          { value: 'all', label: '综合' },
+          { value: 'diet', label: '饮食' },
+          { value: 'water', label: '饮水' },
+          { value: 'exercise', label: '运动' },
+          { value: 'sleep', label: '睡眠' },
+        ]}
+        value={dim}
+        onChange={setDim}
+        surface="muted"
+        fullWidth
+        radiusClass="rounded-xl"
+        thumbRadiusClass="rounded-lg"
+        className="p-0.5 gap-1"
+        itemClassName="py-1 text-[10px] font-bold"
+        inactiveClassName="opacity-70 hover:opacity-100"
+        ariaLabel="习惯维度"
+      />
 
       {/* 4×7 互动热力格 */}
       <div className="grid grid-cols-7 gap-1.5 tabular-nums">

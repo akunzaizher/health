@@ -32,6 +32,7 @@ export interface PedometerStopOptions {
 export interface PedometerController {
   stop: (options?: PedometerStopOptions) => void;
   syncNow: () => Promise<void>;
+  calibrateToday?: (steps: number) => Promise<void>;
 }
 
 export interface PedometerLifecycleOptions {
@@ -601,6 +602,14 @@ export async function startRealtimePedometer(
       syncNow: async () => {
         await runSync(true);
       },
+      calibrateToday: async (steps: number) => {
+        if (stopped || typeof nativeBridge.calibrateTodaySteps !== 'function') return;
+        try {
+          await nativeBridge.calibrateTodaySteps(Math.max(0, Math.round(steps)));
+        } catch {
+          // ignore
+        }
+      },
       stop: (_stopOpts?: PedometerStopOptions) => {
         stopped = true;
         document.removeEventListener('visibilitychange', onVisibility);
@@ -1021,12 +1030,12 @@ export function getRecommendedDailySteps(countryCode: CountryCode, age = 25): {
   }
 }
 
-export function estimateStepDistanceKm(steps: number, heightCm: number): number {
+export function estimateStepDistanceKm(steps: number, heightCm?: number): number {
   const strideM = Math.max(0.35, Math.min(0.9, (heightCm || 170) * 0.00415));
   return Math.round(((Math.max(0, steps) * strideM) / 1000) * 100) / 100;
 }
 
-export function estimateStepCalories(steps: number, weightKg: number): number {
+export function estimateStepCalories(steps: number, weightKg?: number): number {
   const safeW = Math.max(10, weightKg || 65);
   return Math.round(Math.max(0, steps) * safeW * 0.00055);
 }

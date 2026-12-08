@@ -5,8 +5,6 @@ import {
   Dumbbell,
   Flame,
   Footprints,
-  Loader2,
-  RefreshCw,
   Sparkles,
   Utensils,
   X,
@@ -19,16 +17,12 @@ import type {
 } from '../types/health';
 import type { DailyExerciseRecommendation } from '../utils/exerciseRecommendation';
 import {
-  getAiExerciseRecommendation,
   getCachedAiExerciseRecommendation,
   hasConfiguredAiModel,
   type AiExerciseRecommendationResult,
 } from '../services/standardVerifierService';
 import { getActiveVisionModel } from '../services/visionService';
-import {
-  AI_DAILY_SYNC_EVENT,
-  NO_HEALTH_DATA_ERROR,
-} from '../services/aiDailyScheduler';
+import { AI_DAILY_SYNC_EVENT } from '../services/aiDailyScheduler';
 
 interface DailyExerciseRecommendationCardProps {
   recommendation: DailyExerciseRecommendation;
@@ -51,10 +45,6 @@ function formatDateSlash(d: string | null): string {
 export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendationCardProps> = ({
   recommendation: rec,
   profile,
-  targets,
-  dayFoods,
-  dayExercises,
-  hasUserData,
   onOpenDietModal,
   onOpenStepsModal,
   onOpenExerciseModal,
@@ -62,14 +52,11 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   const [aiResult, setAiResult] = useState<AiExerciseRecommendationResult | null>(() =>
     getCachedAiExerciseRecommendation(profile, rec)
   );
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
 
   const hasAi = hasConfiguredAiModel(profile.visionSettings);
   const activeModel = getActiveVisionModel(profile.visionSettings);
-  const effectiveHasUserData = hasUserData ?? rec.isActive;
 
-  // 仅同步本地缓存与每日凌晨 3 点定时任务结果，切换页面/弹窗绝不自动发起大模型网络请求
+  // 仅同步本地缓存与每日早餐初始时间定时任务结果，无手动刷新与切页请求
   const cacheSyncKey = JSON.stringify({
     active: rec.isActive,
     mid: activeModel?.id ?? '',
@@ -101,16 +88,12 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   useEffect(() => {
     if (!rec.isActive || !hasAi) {
       setAiResult(null);
-      setAiLoading(false);
-      setAiError(null);
       return;
     }
     const syncFromCache = () => {
       const cached = getCachedAiExerciseRecommendation(profile, rec);
       setAiResult(cached);
-      if (cached) setAiError(null);
     };
-    setAiError(null);
     syncFromCache();
     window.addEventListener(AI_DAILY_SYNC_EVENT, syncFromCache);
     return () => {
@@ -118,32 +101,6 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheSyncKey, hasAi]);
-
-  const runManualAiRec = async () => {
-    if (!hasAi || aiLoading) return;
-    if (!effectiveHasUserData || !rec.isActive) {
-      setAiError(NO_HEALTH_DATA_ERROR);
-      return;
-    }
-    setAiLoading(true);
-    setAiError(null);
-    try {
-      const res = await getAiExerciseRecommendation({
-        profile,
-        targets,
-        scientificRec: rec,
-        dayFoods,
-        dayExercises,
-        hasUserData: effectiveHasUserData,
-        forceRefresh: true,
-      });
-      setAiResult(res);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'AI 推荐失败');
-    } finally {
-      setAiLoading(false);
-    }
-  };
 
   // 未启用状态：尚无任何数据，或查看早于首次有数据日期
   if (!rec.isActive) {
@@ -190,37 +147,6 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
               )}
             </div>
           )}
-
-        {hasAi && (
-          <div
-            className="pt-2 space-y-1.5"
-            style={{ borderTop: '1px solid var(--t-border)' }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => void runManualAiRec()}
-                className="flex items-center gap-1.5 min-w-0 text-xs font-bold text-left"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
-                <span className="truncate">AI 综合推荐</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void runManualAiRec()}
-                className="p-1 rounded-full t-card-muted active:scale-95 transition"
-                aria-label="手动调用 AI 推荐"
-              >
-                <RefreshCw className="w-3 h-3" />
-              </button>
-            </div>
-            {aiError && (
-              <div className="text-[11px]" style={{ color: 'var(--t-danger)' }}>
-                {aiError}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     );
   }
@@ -267,7 +193,7 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
             <span className="text-[10px] font-normal opacity-60 ml-0.5">步</span>
           </div>
           <div className="text-[10px] opacity-55 mt-0.5 truncate">
-            已走 {rec.completedSteps.toLocaleString()} · 约 {rec.recommendedStepKcal} kcal
+            已走 {rec.completedSteps.toLocaleString()} · {rec.completedStepKcal} kcal
           </div>
         </div>
 
@@ -328,90 +254,45 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
         </div>
       </div>
 
-      {/* 大模型综合推荐区（仅导入 API 后展示，手动点击或凌晨 3 点定时刷新） */}
-      {hasAi && (
+      {/* 大模型综合推荐区（仅展示每日定时复盘缓存结果） */}
+      {hasAi && aiResult && (
         <div
           className="pt-2.5 space-y-2"
           style={{ borderTop: '1px solid var(--t-border)' }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={aiLoading}
-              onClick={() => void runManualAiRec()}
-              className="flex items-center gap-1.5 min-w-0 text-xs font-bold text-left disabled:opacity-60"
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
-              <span className="truncate">AI 综合推荐</span>
-              {aiResult && (
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0">
-                  标准{aiResult.standardVerdict}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={aiLoading}
-              onClick={() => void runManualAiRec()}
-              className="p-1 rounded-full t-card-muted active:scale-95 transition disabled:opacity-40"
-              aria-label="刷新 AI 推荐"
-            >
-              <RefreshCw className={`w-3 h-3 ${aiLoading ? 'animate-spin' : ''}`} />
-            </button>
+          <div className="flex items-center gap-1.5 min-w-0 text-xs font-bold">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
+            <span className="truncate">AI 综合推荐</span>
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0">
+              标准{aiResult.standardVerdict}
+            </span>
           </div>
 
-          {aiLoading && !aiResult && (
-            <div
-              className="flex items-center gap-1.5 text-[11px]"
-              style={{ color: 'var(--t-text-secondary)' }}
-            >
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>分析中…</span>
-            </div>
-          )}
-
-          {aiError && !aiLoading && (
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span style={{ color: 'var(--t-danger)' }} className="truncate">
-                {aiError}
-              </span>
-              <button
-                type="button"
-                onClick={() => void runManualAiRec()}
-                className="text-[10px] font-bold px-2 py-0.5 rounded-lg t-card-muted shrink-0"
-              >
-                重试
-              </button>
-            </div>
-          )}
-
-          {aiResult && (
-            <div className="space-y-1.5 text-[11px]">
-              <div className="grid grid-cols-2 gap-1.5 tabular-nums font-bold">
-                <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
-                  <span className="text-[10px] opacity-60 font-normal">步数</span>
-                  <span>{aiResult.recommendedSteps.toLocaleString()} 步</span>
-                </div>
-                <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
-                  <span className="text-[10px] opacity-60 font-normal">时长</span>
-                  <span>{aiResult.recommendedActiveMin} 分钟</span>
-                </div>
-                <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
-                  <span className="text-[10px] opacity-60 font-normal">消耗</span>
-                  <span>{aiResult.recommendedTotalKcal} kcal</span>
-                </div>
-                <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
-                  <span className="text-[10px] opacity-60 font-normal">饮水</span>
-                  <span>{aiResult.recommendedWaterMl.toLocaleString()} ml</span>
-                </div>
+          <div className="space-y-1.5 text-[11px]">
+            <div className="grid grid-cols-2 gap-1.5 tabular-nums font-bold">
+              <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                <span className="text-[10px] opacity-60 font-normal">步数</span>
+                <span>{aiResult.recommendedSteps.toLocaleString()} 步</span>
               </div>
-              <div className="font-semibold leading-snug">{aiResult.headline}</div>
-              <div className="opacity-75 leading-relaxed">{aiResult.rationale}</div>
-              <div className="text-[10px] opacity-50 leading-snug">
-                {aiResult.modelName}
+              <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                <span className="text-[10px] opacity-60 font-normal">时长</span>
+                <span>{aiResult.recommendedActiveMin} 分钟</span>
+              </div>
+              <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                <span className="text-[10px] opacity-60 font-normal">消耗</span>
+                <span>{aiResult.recommendedTotalKcal} kcal</span>
+              </div>
+              <div className="t-card-muted px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                <span className="text-[10px] opacity-60 font-normal">饮水</span>
+                <span>{aiResult.recommendedWaterMl.toLocaleString()} ml</span>
               </div>
             </div>
-          )}
+            <div className="font-semibold leading-snug">{aiResult.headline}</div>
+            <div className="opacity-75 leading-relaxed">{aiResult.rationale}</div>
+            <div className="text-[10px] opacity-50 leading-snug">
+              {aiResult.modelName}
+            </div>
+          </div>
         </div>
       )}
     </div>

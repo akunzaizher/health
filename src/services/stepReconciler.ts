@@ -4,6 +4,10 @@ export interface HardwareStepLedgerState {
   lastRawCounter: number;
   lastBootElapsedMs: number;
   lastDateKey: string;
+  /** 最近一次硬件读数的墙钟毫秒时间戳（用于跨日隔离与生理步频上限护栏） */
+  lastWallTimeMs?: number;
+  /** Android Settings.Global.BOOT_COUNT（系统权威重启计数器，避免传感器抖动误判重启） */
+  lastBootCount?: number;
   /** YYYY-MM-DD -> cumulative hardware steps recorded on that date */
   dailyTotals: Record<string, number>;
 }
@@ -12,17 +16,54 @@ export interface HardwareStepReading {
   rawCounter: number;
   bootElapsedMs: number;
   dateKey: string;
+  /** 可选墙钟毫秒时间戳 */
+  wallTimeMs?: number;
+  /** 可选系统 BOOT_COUNT */
+  bootCount?: number;
 }
 
 const MAX_RETAINED_DAYS = 14;
-const MAX_SINGLE_DELTA = 150_000;
+const MAX_SINGLE_DELTA = 35_000;
+const MAX_DAILY_STEPS = 200_000;
+const MAX_STEPS_PER_SECOND = 4.2; // 252 spm 生理上限
+const BURST_ALLOWANCE_STEPS = 120;
+const LATE_NIGHT_WINDOW_MS = 2 * 3600_000; // 昨日 22:00 后
+const OVERNIGHT_DIRECT_MAX_STEPS = 4_000;
+
+function parseDateKeyUtcMs(dateKey: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function daysBetweenDateKeys(olderKey: string, newerKey: string): number {
+  if (!olderKey || olderKey === newerKey) return 0;
+  const t1 = parseDateKeyUtcMs(olderKey);
+  const t2 = parseDateKeyUtcMs(newerKey);
+  if (t1 === null || t2 === null) return 0;
+  return Math.round((t2 - t1) / 86_400_000);
+}
+
+function getLocalStartOfDayMs(wallTimeMs: number): number {
+  const d = new Date(wallTimeMs);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function maxPlausibleDelta(elapsedMs: number): number {
+  const safeSec = Math.max(0, elapsedMs / 1000);
+  const computed = Math.ceil(safeSec * MAX_STEPS_PER_SECOND) + BURST_ALLOWANCE_STEPS;
+  return Math.min(MAX_SINGLE_DELTA, Math.max(BURST_ALLOWANCE_STEPS, computed));
+}
 
 /**
  * 硬件计步协处理器（如 Android Sensor.TYPE_STEP_COUNTER）差值对账纯函数：
  * - 首次读数仅建立基线，不把安装应用前开机累计的历史步数错误灌入今日；
- * - 应用退到后台或彻底关闭期间，硬件协处理器仍持续累计 rawCounter，重开时一次性补齐期间全部步数；
- * - 自动识别设备重启（rawCounter 回落或 bootElapsedMs 倒退），以重启后新计数作为正向增量，绝不出现负步数；
- * - 跨自然日时按当日日期记账，并滚动保留最近 14 天账本。
+ * - 仅依据系统 bootCount 变化或 bootElapsedMs 真实回退判定手机重启，
+ *   彻底杜绝双监听乱序/传感器抖动导致 safeRaw < lastRaw 误判重启把开机总步数整包灌进今日；
+ * - 严格校对 lastDateKey 与墙钟时间，跨多日离线或昨日白天停服后绝不把历史步数灌进今日；
+ * - 内置人类生理步频上限护栏（<= 4.2 步/秒 + 批处理缓冲），防范任何瞬间跳变；
+ * - 滚动保留最近 14 天账本。
  */
 export function advanceHardwareStepLedger(
   prev: HardwareStepLedgerState | null,
@@ -31,26 +72,105 @@ export function advanceHardwareStepLedger(
   const safeRaw = Math.max(0, Math.round(reading.rawCounter));
   const safeBootMs = Math.max(0, Math.round(reading.bootElapsedMs));
   const dateKey = reading.dateKey;
+  const nowWallMs =
+    typeof reading.wallTimeMs === 'number' && Number.isFinite(reading.wallTimeMs)
+      ? reading.wallTimeMs
+      : undefined;
+  const bootCount =
+    typeof reading.bootCount === 'number' && Number.isFinite(reading.bootCount)
+      ? reading.bootCount
+      : undefined;
 
   if (!prev) {
     return {
       lastRawCounter: safeRaw,
       lastBootElapsedMs: safeBootMs,
       lastDateKey: dateKey,
+      lastWallTimeMs: nowWallMs,
+      lastBootCount: bootCount,
       dailyTotals: { [dateKey]: 0 },
     };
   }
 
   const nextTotals: Record<string, number> = { ...prev.dailyTotals };
-  const deviceRebooted =
-    safeRaw < prev.lastRawCounter || safeBootMs < prev.lastBootElapsedMs - 5000;
+  const bootCountChanged =
+    bootCount !== undefined && prev.lastBootCount !== undefined && bootCount !== prev.lastBootCount;
+  const uptimeReset = safeBootMs < prev.lastBootElapsedMs - 5000;
+  const deviceRebooted = bootCountChanged || uptimeReset;
+  const dayDiff = daysBetweenDateKeys(prev.lastDateKey, dateKey);
 
-  let delta = deviceRebooted ? safeRaw : safeRaw - prev.lastRawCounter;
-  if (!Number.isFinite(delta) || delta < 0) delta = 0;
-  if (delta > MAX_SINGLE_DELTA) delta = 0;
+  let nextLastRaw = safeRaw;
+  let nextLastBoot = safeBootMs;
+  let nextLastWall = nowWallMs ?? prev.lastWallTimeMs;
 
-  const existingForDate = nextTotals[dateKey] ?? 0;
-  nextTotals[dateKey] = Math.min(200_000, existingForDate + delta);
+  if (deviceRebooted) {
+    const bootedBeforeToday =
+      nowWallMs !== undefined && nowWallMs - safeBootMs < getLocalStartOfDayMs(nowWallMs) - 60_000;
+    if (bootedBeforeToday) {
+      // 手机在前一日或更早重启且期间未同步：重锚基线，不将多日开机步数灌进今日
+      if (!(dateKey in nextTotals)) nextTotals[dateKey] = 0;
+    } else {
+      const cap = maxPlausibleDelta(safeBootMs);
+      const add = Math.min(safeRaw, cap);
+      const existing = nextTotals[dateKey] ?? 0;
+      nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
+    }
+  } else if (safeRaw < prev.lastRawCounter) {
+    // 未发生真实重启但读数回退：
+    const halResetToZero =
+      safeRaw <= 300 && prev.lastRawCounter >= 1000 && safeRaw * 4 < prev.lastRawCounter;
+    if (halResetToZero) {
+      // 传感器 HAL 崩溃归零：重锚基线，不叠加虚假暴涨
+      nextLastRaw = safeRaw;
+    } else {
+      // 并发监听乱序或传感器抖动：保持高水位单调不降，忽略本帧
+      nextLastRaw = prev.lastRawCounter;
+      nextLastBoot = Math.max(prev.lastBootElapsedMs, safeBootMs);
+      if (nowWallMs !== undefined && prev.lastWallTimeMs !== undefined) {
+        nextLastWall = Math.max(prev.lastWallTimeMs, nowWallMs);
+      }
+    }
+  } else if (safeRaw > prev.lastRawCounter) {
+    const rawDelta = safeRaw - prev.lastRawCounter;
+    if (dayDiff === 0) {
+      const elapsedMs =
+        nowWallMs !== undefined && prev.lastWallTimeMs !== undefined
+          ? Math.max(0, nowWallMs - prev.lastWallTimeMs)
+          : Math.max(0, safeBootMs - prev.lastBootElapsedMs);
+      const add = Math.min(rawDelta, maxPlausibleDelta(elapsedMs));
+      const existing = nextTotals[dateKey] ?? 0;
+      nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
+    } else if (dayDiff === 1) {
+      // 跨单个午夜：
+      // - 若提供墙钟时间，仅当昨夜 22:00 后已锚定且增量 <= 4000 才归入今日，否则把历史块补回昨日并重锚今日；
+      // - 若未提供墙钟时间（兼容旧调用/纯 uptime 测试），仅在增量 <= 4000 时归入今日。
+      const anchoredLateNight =
+        nowWallMs !== undefined && prev.lastWallTimeMs !== undefined
+          ? prev.lastWallTimeMs >= getLocalStartOfDayMs(nowWallMs) - LATE_NIGHT_WINDOW_MS
+          : true;
+      if (anchoredLateNight && rawDelta <= OVERNIGHT_DIRECT_MAX_STEPS) {
+        const elapsedTodayMs =
+          nowWallMs !== undefined
+            ? Math.max(0, nowWallMs - getLocalStartOfDayMs(nowWallMs))
+            : Math.max(0, safeBootMs - prev.lastBootElapsedMs);
+        const add = Math.min(rawDelta, maxPlausibleDelta(elapsedTodayMs));
+        const existing = nextTotals[dateKey] ?? 0;
+        nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
+      } else {
+        const histAdd = Math.min(rawDelta, MAX_SINGLE_DELTA);
+        if (prev.lastDateKey && histAdd > 0) {
+          nextTotals[prev.lastDateKey] = Math.min(
+            MAX_DAILY_STEPS,
+            (nextTotals[prev.lastDateKey] ?? 0) + histAdd
+          );
+        }
+        if (!(dateKey in nextTotals)) nextTotals[dateKey] = 0;
+      }
+    } else {
+      // 多日离线或系统时间倒拨：重锚基线，绝不把多日历史灌入今日
+      if (!(dateKey in nextTotals)) nextTotals[dateKey] = 0;
+    }
+  }
 
   // 仅保留最近 MAX_RETAINED_DAYS 天，避免持久化账本无限膨胀
   const sortedDates = Object.keys(nextTotals).sort();
@@ -60,9 +180,11 @@ export function advanceHardwareStepLedger(
   }
 
   return {
-    lastRawCounter: safeRaw,
-    lastBootElapsedMs: safeBootMs,
+    lastRawCounter: nextLastRaw,
+    lastBootElapsedMs: nextLastBoot,
     lastDateKey: dateKey,
+    lastWallTimeMs: nextLastWall,
+    lastBootCount: bootCount ?? prev.lastBootCount,
     dailyTotals: nextTotals,
   };
 }
@@ -83,7 +205,7 @@ export function mergeNativeDailyStepsIntoMetrics(
 
   for (const [dateKey, rawSteps] of Object.entries(dailySteps)) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
-    const cleanNative = Math.max(0, Math.min(200_000, Math.round(Number(rawSteps) || 0)));
+    const cleanNative = Math.max(0, Math.min(MAX_DAILY_STEPS, Math.round(Number(rawSteps) || 0)));
     if (cleanNative <= 0) continue;
 
     const ex = nextMetrics[dateKey] ?? { date: dateKey, waterMl: 0 };

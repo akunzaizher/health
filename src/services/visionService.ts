@@ -13,22 +13,25 @@ import type {
 } from '../types/health';
 import {
   BUILTIN_FOOD_DB,
-  FOOD_LIBRARY_CATEGORIES,
   fuzzySearchFoods,
   getFoodLibraryCategory,
   getFoodPoolForMeal,
   inferGiFromNutrition,
+  normalizeFoodLibraryCategory,
 } from '../data/foodDatabase';
 import { kcalToKj, kjToKcal, round1 } from '../utils/nutrition';
 import {
   applyCompatFallbackFromError,
   buildSkillProviderRequest,
   isDeepSeekModel,
+  normalizeModelEndpoint,
   readAiPersistentCache,
   recordProviderUsage,
   resolveAiThinkingLevel,
+  resolveEffectiveThinkingBudget,
   sanitizeApiKey,
   stepDownThinkingLevel,
+  truncateWebSearchContext,
   writeAiPersistentCache,
   type AiSkillTaskType,
   type AiThinkingContext,
@@ -114,9 +117,7 @@ export async function probeModelVisionSupport(
     let res: Response;
 
     if (model.provider === 'gemini') {
-      const endpoint =
-        model.endpoint.trim() ||
-        `https://generativelanguage.googleapis.com/v1beta/models/${model.model.trim() || 'gemini-2.0-flash'}:generateContent`;
+      const endpoint = normalizeModelEndpoint('gemini', model.endpoint, model.model);
       const url = endpoint.includes('key=')
         ? endpoint
         : `${endpoint}${endpoint.includes('?') ? '&' : '?'}key=${encodeURIComponent(apiKey)}`;
@@ -137,7 +138,7 @@ export async function probeModelVisionSupport(
         signal: AbortSignal.timeout(8000),
       });
     } else if (model.provider === 'anthropic') {
-      const endpoint = model.endpoint.trim() || 'https://api.anthropic.com/v1/messages';
+      const endpoint = normalizeModelEndpoint('anthropic', model.endpoint, model.model);
       res = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -165,7 +166,7 @@ export async function probeModelVisionSupport(
         signal: AbortSignal.timeout(8000),
       });
     } else {
-      const endpoint = model.endpoint.trim() || 'https://api.openai.com/v1/chat/completions';
+      const endpoint = normalizeModelEndpoint('openai_compatible', model.endpoint, model.model);
       const probeBody: Record<string, unknown> = {
         model: model.model.trim() || 'gpt-4o-mini',
         max_tokens: 1,
@@ -264,15 +265,16 @@ const SNACK_CATEGORY_TAGS = [
  */
 export async function searchGlobalFoodsOnline(
   query: string,
-  mealType: MealType,
+  mealType: MealType | 'all',
   limit = 20,
   settings?: VisionApiSettings
 ): Promise<FoodItem[]> {
   const q = query.trim();
   if (!q) return [];
 
+  const allowSnack = mealType === 'snack' || mealType === 'all';
   // 若用户在正餐/宵夜中搜索明显的零食关键词，直接拦截不返回零食
-  if (mealType !== 'snack' && SNACK_BLOCK_KEYWORDS.test(q)) {
+  if (!allowSnack && SNACK_BLOCK_KEYWORDS.test(q)) {
     return [];
   }
 
@@ -318,15 +320,16 @@ export async function searchGlobalFoodsOnline(
           SNACK_BLOCK_KEYWORDS.test(`${name} ${p.brands ?? ''}`) ||
           tags.some((t) => SNACK_CATEGORY_TAGS.includes(t));
 
-        if (mealType !== 'snack' && looksLikeSnack) {
+        if (!allowSnack && looksLikeSnack) {
           continue;
         }
 
+        const isSnackHit = mealType === 'snack' || (mealType === 'all' && looksLikeSnack);
         const servingRaw = Number(p.serving_quantity);
         const defaultServingG =
           Number.isFinite(servingRaw) && servingRaw >= 10 && servingRaw <= 600
             ? Math.round(servingRaw)
-            : mealType === 'snack'
+            : isSnackHit
               ? 30
               : 100;
 
@@ -335,8 +338,12 @@ export async function searchGlobalFoodsOnline(
           name,
           brand: p.brands?.split(',')[0]?.trim(),
           origin: '全球库',
-          category: mealType === 'snack' ? '包装零食' : '国际餐食',
-          mealScopes: [mealType],
+          category: isSnackHit ? '包装零食' : '国际餐食',
+          mealScopes: isSnackHit
+            ? ['snack']
+            : mealType === 'all'
+              ? ['breakfast', 'lunch', 'dinner', 'late_night']
+              : [mealType],
           per100g: {
             kcal,
             kj: kj ?? kcalToKj(kcal),
@@ -347,7 +354,7 @@ export async function searchGlobalFoodsOnline(
               typeof n.sodium_100g === 'number' ? Math.round(n.sodium_100g * 1000) : undefined,
           },
           defaultServingG,
-          isSnack: mealType === 'snack',
+          isSnack: isSnackHit,
         });
       }
     }
@@ -355,29 +362,198 @@ export async function searchGlobalFoodsOnline(
     // 忽略离线或超时，继续尝试自定义模型补充
   }
 
+  // L2 补充：当 Open Food Facts 命中少于 3 条时，静默补充 USDA FoodData Central（0 Token）
+  if (list.length < 3) {
+    try {
+      const usdaUrl = `https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=${encodeURIComponent(
+        q
+      )}&pageSize=${Math.min(6, limit)}`;
+      const usdaRes = await fetch(usdaUrl, { signal: AbortSignal.timeout(4500) });
+      if (usdaRes.ok) {
+        const usdaJson = (await usdaRes.json()) as {
+          foods?: Array<{
+            fdcId?: number;
+            description?: string;
+            brandOwner?: string;
+            servingSize?: number;
+            foodNutrients?: Array<{ nutrientName?: string; unitName?: string; value?: number }>;
+          }>;
+        };
+        for (const item of usdaJson.foods ?? []) {
+          const name = (item.description ?? '').trim();
+          if (!name) continue;
+          const nutrients = item.foodNutrients ?? [];
+          const findVal = (re: RegExp) => {
+            const hit = nutrients.find((x) => x.nutrientName && re.test(x.nutrientName));
+            return typeof hit?.value === 'number' && Number.isFinite(hit.value) ? hit.value : undefined;
+          };
+          const kcal = round1(findVal(/^energy$/i) ?? 0);
+          if (kcal <= 0) continue;
+          const brand = item.brandOwner?.trim() || undefined;
+          const looksLikeSnack = SNACK_BLOCK_KEYWORDS.test(`${name} ${brand ?? ''}`);
+          if (!allowSnack && looksLikeSnack) {
+            continue;
+          }
+          const isSnackHit = mealType === 'snack' || (mealType === 'all' && looksLikeSnack);
+          const servingRaw = Number(item.servingSize);
+          const defaultServingG =
+            Number.isFinite(servingRaw) && servingRaw >= 10 && servingRaw <= 600
+              ? Math.round(servingRaw)
+              : 100;
+          list.push({
+            id: `usda-${item.fdcId ?? Math.random().toString(36).slice(2)}`,
+            name,
+            brand,
+            origin: 'USDA库',
+            category: isSnackHit ? '包装零食' : '国际餐食',
+            mealScopes: isSnackHit
+              ? ['snack']
+              : mealType === 'all'
+                ? ['breakfast', 'lunch', 'dinner', 'late_night']
+                : [mealType],
+            per100g: {
+              kcal,
+              kj: kcalToKj(kcal),
+              protein: round1(findVal(/^protein$/i) ?? 0),
+              carbs: round1(findVal(/^carbohydrate/i) ?? 0),
+              fat: round1(findVal(/^total lipid/i) ?? 0),
+              fiber: findVal(/^fiber/i),
+              sodiumMg: findVal(/^sodium/i) !== undefined ? Math.round(findVal(/^sodium/i)!) : undefined,
+            },
+            defaultServingG,
+            isSnack: isSnackHit,
+          });
+        }
+      }
+    } catch {
+      // USDA 离线或限流时静默忽略
+    }
+  }
+
   // 仅当调用方显式要求 AI 兜底时才触发模型，常规检索交由用户主动选择是否使用 AI 查询
   void settings;
   return list.slice(0, 14);
 }
 
-function mapLibraryCategoryToLegacy(libCat: FoodLibraryCategory): FoodCategory {
+/**
+ * 包装食品条形码 0-Token 检索：优先查 L1 本地/自建库，再查 L2 Open Food Facts 条形码权威库。
+ */
+export async function lookupFoodByBarcode(
+  rawBarcode: string,
+  customFoods: FoodItem[]
+): Promise<FoodItem | null> {
+  const clean = (rawBarcode || '').replace(/\D/g, '').trim();
+  if (clean.length < 6 || clean.length > 14) return null;
+
+  // L1 本地库 0 Token 命中
+  const localPool = [...customFoods, ...BUILTIN_FOOD_DB];
+  const localHit = localPool.find(
+    (item) => item.barcode === clean || item.aliases?.includes(clean)
+  );
+  if (localHit) return localHit;
+
+  // L2 Open Food Facts 条形码 API（0 Token）
+  try {
+    const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      status?: number;
+      product?: {
+        code?: string;
+        product_name?: string;
+        product_name_zh?: string;
+        product_name_en?: string;
+        brands?: string;
+        serving_quantity?: number | string;
+        categories_tags?: string[];
+        nutriments?: Record<string, number | undefined>;
+      };
+    };
+    const p = data.product;
+    if (!p || data.status === 0 || !p.nutriments) return null;
+
+    const n = p.nutriments;
+    const kj =
+      typeof n['energy-kj_100g'] === 'number' ? Math.round(n['energy-kj_100g']) : undefined;
+    const kcal =
+      typeof n['energy-kcal_100g'] === 'number'
+        ? round1(n['energy-kcal_100g'])
+        : kj
+          ? kjToKcal(kj)
+          : 0;
+    const name = (p.product_name_zh || p.product_name || p.product_name_en || '').trim();
+    if (!name || kcal <= 0) return null;
+
+    const brand = p.brands?.split(',')[0]?.trim() || undefined;
+    const tags = p.categories_tags ?? [];
+    const per100g: NutritionPer100g = {
+      kcal,
+      kj: kj ?? kcalToKj(kcal),
+      protein: round1(Number(n.proteins_100g ?? 0)),
+      carbs: round1(Number(n.carbohydrates_100g ?? 0)),
+      fat: round1(Number(n.fat_100g ?? 0)),
+      fiber: typeof n.fiber_100g === 'number' ? round1(n.fiber_100g) : undefined,
+      sodiumMg:
+        typeof n.sodium_100g === 'number' ? Math.round(n.sodium_100g * 1000) : undefined,
+    };
+
+    const servingRaw = Number(p.serving_quantity);
+    const defaultServingG =
+      Number.isFinite(servingRaw) && servingRaw >= 10 && servingRaw <= 600
+        ? Math.round(servingRaw)
+        : 40;
+
+    const looksLikeSnack =
+      SNACK_BLOCK_KEYWORDS.test(`${name} ${brand ?? ''}`) ||
+      tags.some((t) => SNACK_CATEGORY_TAGS.includes(t));
+
+    const draft: FoodItem = {
+      id: `barcode-${clean}`,
+      name,
+      brand,
+      barcode: clean,
+      origin: '条码库',
+      category: looksLikeSnack ? '包装零食' : '国际餐食',
+      mealScopes: looksLikeSnack ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
+      per100g,
+      defaultServingG,
+      isSnack: looksLikeSnack,
+    };
+    const libCat = getFoodLibraryCategory(draft);
+    const giLevel = inferGiFromNutrition(per100g, looksLikeSnack, name);
+
+    return {
+      ...draft,
+      libraryCategory: libCat,
+      category: mapLibraryCategoryToLegacy(libCat, name),
+      giLevel,
+      aliases: [name, brand || '', clean].filter(Boolean),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function mapLibraryCategoryToLegacy(
+  libCat: FoodLibraryCategory,
+  nameHint = ''
+): FoodCategory {
   switch (libCat) {
-    case '主食':
-      return '主食';
-    case '海鲜':
-    case '肉禽':
-    case '豆蛋':
-      return '蛋白质';
-    case '蔬菜':
-    case '水果':
-      return '蔬果';
-    case '乳品':
-    case '饮料':
+    case '主食菜肴':
+      return /汤|羹|沙拉|炒|炖|焖|烤|红烧|清蒸|麻婆|宫保/.test(nameHint) ? '国际餐食' : '主食';
+    case '肉蛋蔬果':
+      return /果|菜|瓜|菇|笋|藕|椒|茄|蒜|葱|莓|蕉|桃|梨|橙|橘|柚|枣|柿|榴莲|牛油果/.test(
+        nameHint
+      )
+        ? '蔬果'
+        : '蛋白质';
+    case '快餐速食':
+      return '快餐外食';
+    case '乳品饮品':
       return '饮品';
-    case '零食':
+    case '零食冰品':
       return '包装零食';
-    case '汤羹':
-      return '国际餐食';
   }
 }
 
@@ -391,9 +567,56 @@ function normalizeGiCode(raw?: string): GlycemicLevel | null {
   return null;
 }
 
+const ZERO_CAL_DRINK_RE = /无糖|零糖|0糖|0卡|乌龙|绿茶|红茶|普洱|气泡水|苏打|美式|清茶|water|tea|zero|diet/i;
+
 /**
- * 由用户主动选择调用已导入的大模型 API，查询搜索词的标准营养成分并自动归类至 10 大食品库分类：
- * 主食 / 海鲜 / 蔬菜 / 肉禽 / 汤羹 / 乳品 / 豆蛋 / 水果 / 零食 / 饮料
+ * 校验 L2（Open Food Facts / USDA）返回项是否与查询词高度相关，
+ * 防止无关外文条目误拦截真正需要 L3 DeepSeek 检索的中式菜品或新品。
+ */
+export function isRelevantGlobalFoodHit(item: FoodItem, query: string): boolean {
+  const rawQ = query.trim().toLowerCase();
+  if (!rawQ) return false;
+  if (item.per100g.kcal <= 0 && !ZERO_CAL_DRINK_RE.test(`${item.name} ${rawQ}`)) {
+    return false;
+  }
+
+  const hay = `${item.name} ${item.brand ?? ''}`.toLowerCase().replace(/[\s\-_/·・()（）]+/g, '');
+  const compactQ = rawQ.replace(/[\s\-_/·・()（）]+/g, '');
+  if (!compactQ || !hay) return false;
+  if (hay.includes(compactQ)) return true;
+
+  // CJK 关键词：要求至少 2 个汉字命中且命中率 >= 65%
+  const cjkChars = compactQ.match(/[\u4e00-\u9fff]/g) ?? [];
+  if (cjkChars.length >= 2) {
+    let hits = 0;
+    for (const ch of cjkChars) {
+      if (hay.includes(ch)) hits++;
+    }
+    return hits >= 2 && hits / cjkChars.length >= 0.65;
+  }
+
+  // 英文/拉丁关键词：长度 >= 3 的词元至少命中 70%
+  const latinTokens = rawQ
+    .split(/[\s\-_/]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3);
+  if (latinTokens.length > 0) {
+    const matched = latinTokens.filter((t) => hay.includes(t)).length;
+    return matched / latinTokens.length >= 0.7;
+  }
+
+  return false;
+}
+
+/**
+ * L2 → L3 全球食品检索漏斗：
+ * 1. 先查 14 天持久化本地缓存（0 Token）；
+ * 2. 若开启全球免费库且非临床慢病问询，前置执行 L2（Open Food Facts → USDA FoodData Central，0 Token），
+ *    精准命中则直接返回结构化营养表并沉淀至 L1，零大模型开销；
+ * 3. L2 未命中再进入 L3 DeepSeek-V4.1-Flash + 原生免费 web_search 兜底：
+ *    - 简单单品词（low 档）：单轮 low(<=350) + web_search；
+ *    - 复合菜品/品牌新品（high/max 档）：第 1 轮 low(150) 规划检索词 → L2 摘录截断 <=500 tokens →
+ *      第 2 轮 high(450) + web_search 汇总输出（全天候严格 < ¥0.01）。
  */
 export async function searchFoodNutritionWithAI(
   query: string,
@@ -414,11 +637,105 @@ export async function searchFoodNutritionWithAI(
     return cached;
   }
 
-  const prompt = `T:FS\nq=${q}\ns=${scope}`;
-  const text = await callMultimodalModel(prompt, model, undefined, {
-    task: 'FOOD_SEARCH',
-    thinkingContext: { query: q },
-  });
+  const routeTier = resolveAiThinkingLevel({ task: 'FOOD_SEARCH', query: q });
+
+  // 前置 L2 免费结构化营养库（Open Food Facts + USDA，0 Token）：精准命中直接短路免调大模型
+  if (settings.enableOpenFoodFacts && routeTier !== 'max') {
+    try {
+      const l2Candidates = await searchGlobalFoodsOnline(q, scope, 6);
+      const relevant = l2Candidates
+        .filter((item) => isRelevantGlobalFoodHit(item, q))
+        .slice(0, 3)
+        .map((item): FoodItem => {
+          const libCat = getFoodLibraryCategory(item);
+          const isSnackItem =
+            scope === 'snack' ||
+            item.isSnack ||
+            libCat === '零食冰品';
+          return {
+            ...item,
+            libraryCategory: libCat,
+            category: mapLibraryCategoryToLegacy(libCat, item.name),
+            giLevel: inferGiFromNutrition(item.per100g, isSnackItem, item.name),
+            isSnack: isSnackItem,
+            mealScopes: isSnackItem
+              ? ['snack']
+              : ['breakfast', 'lunch', 'dinner', 'late_night'],
+          };
+        });
+      if (relevant.length > 0) {
+        writeAiPersistentCache('food_search', cacheKey, relevant, FOOD_SEARCH_CACHE_TTL_MS);
+        return relevant;
+      }
+    } catch {
+      // L2 网络异常或超时静默穿透至 L3 DeepSeek
+    }
+  }
+
+  const useTwoStage = isDeepSeekModel(model) && routeTier !== 'low';
+
+  let text = '';
+  if (useTwoStage) {
+    // 第 1 轮：low (max_tokens=150) 决定检索关键词
+    let searchQuery = q;
+    try {
+      const planText = await callMultimodalModel(`T:WS\nq=${q}`, model, undefined, {
+        task: 'WEB_SEARCH_PLAN',
+        thinkingLevel: 'low',
+        maxTokensOverride: 150,
+        enableWebSearch: true,
+      });
+      const planJson = extractJson<{ sq?: string; n?: string; r?: unknown[] }>(planText);
+      // 若模型直接返回了完整营养数组，直接短路免第 2 轮
+      if (Array.isArray(planJson?.r) && planJson.r.length > 0) {
+        text = planText;
+      } else if (planJson?.sq?.trim()) {
+        searchQuery = planJson.sq.trim();
+      }
+    } catch {
+      // 规划轮失败直接回退到第 2 轮直查
+    }
+
+    if (!text) {
+      // 拉取免费结构化库摘要并硬截断至 <= 500 tokens，严防未命中输入膨胀
+      let snippet = '';
+      if (settings.enableOpenFoodFacts) {
+        try {
+          const l2Items = await searchGlobalFoodsOnline(
+            searchQuery,
+            scope === 'all' ? 'lunch' : scope,
+            3
+          );
+          if (l2Items.length > 0) {
+            const rawSummary = l2Items
+              .map(
+                (it) =>
+                  `${it.name}(${it.brand ?? ''}):${it.per100g.kcal}kcal,P${it.per100g.protein},C${it.per100g.carbs},F${it.per100g.fat},Na${it.per100g.sodiumMg ?? 0}`
+              )
+              .join(';');
+            snippet = truncateWebSearchContext(rawSummary, 500);
+          }
+        } catch {
+          // 忽略 L2 网络异常
+        }
+      }
+
+      const ctxSeg = snippet ? `\nctx=${snippet}` : '';
+      text = await callMultimodalModel(`T:FS\nq=${q}\ns=${scope}${ctxSeg}`, model, undefined, {
+        task: 'WEB_SEARCH_SYNTH',
+        thinkingLevel: 'high',
+        maxTokensOverride: 450,
+        enableWebSearch: true,
+      });
+    }
+  } else {
+    const prompt = `T:FS\nq=${q}\ns=${scope}`;
+    text = await callMultimodalModel(prompt, model, undefined, {
+      task: 'FOOD_SEARCH',
+      thinkingContext: { query: q },
+      enableWebSearch: true,
+    });
+  }
   type RawFoodSearchItem = {
     n?: string;
     name?: string;
@@ -479,7 +796,6 @@ export async function searchFoodNutritionWithAI(
     };
 
     const rawCat = (a.cat ?? a.libraryCategory)?.trim();
-    const validLibCat = FOOD_LIBRARY_CATEGORIES.find((c) => c === rawCat);
     const rawBrand = (a.b ?? a.brand)?.trim() || undefined;
     const rawServing = Number(a.g ?? a.defaultServingG) || 100;
     const rawHealthy = a.hg ?? a.intlHealthyServingG;
@@ -501,10 +817,11 @@ export async function searchFoodNutritionWithAI(
       servingHint: rawHint,
     };
 
-    const resolvedLibCat: FoodLibraryCategory = validLibCat ?? getFoodLibraryCategory(draftItem);
+    const resolvedLibCat: FoodLibraryCategory =
+      normalizeFoodLibraryCategory(rawCat, draftItem) ?? getFoodLibraryCategory(draftItem);
     const isSnackItem =
-      resolvedLibCat === '零食' ||
-      (resolvedLibCat === '饮料' &&
+      resolvedLibCat === '零食冰品' ||
+      (resolvedLibCat === '乳品饮品' &&
         (scope === 'snack' || SNACK_BLOCK_KEYWORDS.test(`${name} ${rawBrand ?? ''}`)));
 
     const resolvedGi: GlycemicLevel =
@@ -513,7 +830,7 @@ export async function searchFoodNutritionWithAI(
     results.push({
       ...draftItem,
       libraryCategory: resolvedLibCat,
-      category: mapLibraryCategoryToLegacy(resolvedLibCat),
+      category: mapLibraryCategoryToLegacy(resolvedLibCat, name),
       isSnack: isSnackItem,
       mealScopes: isSnackItem ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
       giLevel: resolvedGi,
@@ -528,10 +845,14 @@ export async function searchFoodNutritionWithAI(
   return results;
 }
 
+/**
+ * 端侧图片统一压缩（长边 <= 768px、JPEG 质量 75%），
+ * Canvas 重绘导出天然剥离所有 EXIF GPS 定位与设备隐私元数据，同时压低视觉输入 Token。
+ */
 export function compressImageToDataUrl(
   file: File,
-  maxDim = 640,
-  quality = 0.74
+  maxDim = 768,
+  quality = 0.75
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -562,6 +883,9 @@ export interface MultimodalCallOptions {
   task?: AiSkillTaskType;
   thinkingLevel?: AiThinkingLevel;
   thinkingContext?: Omit<AiThinkingContext, 'task'>;
+  maxTokensOverride?: number;
+  enableWebSearch?: boolean;
+  now?: Date;
 }
 
 function isNetworkFetchError(err: unknown): boolean {
@@ -641,16 +965,28 @@ export async function callMultimodalModel(
   }
 
   const task: AiSkillTaskType = options?.task ?? 'FOOD_SEARCH';
-  let thinkingLevel: AiThinkingLevel =
-    options?.thinkingLevel ?? resolveAiThinkingLevel({ task, ...options?.thinkingContext });
+  const budget = resolveEffectiveThinkingBudget(
+    { task, ...options?.thinkingContext },
+    { explicitLevel: options?.thinkingLevel, now: options?.now }
+  );
+  let thinkingLevel: AiThinkingLevel = budget.thinkingLevel;
+  const effectivePrompt = budget.userPromptSuffix
+    ? `${prompt}${budget.userPromptSuffix}`
+    : prompt;
 
   for (let attempt = 0; attempt < 4; attempt++) {
     const req = buildSkillProviderRequest({
       model,
-      userPrompt: prompt,
+      userPrompt: effectivePrompt,
       dataUrl,
       task,
       thinkingLevel,
+      maxTokensOverride:
+        attempt === 0 && options?.maxTokensOverride !== undefined
+          ? options.maxTokensOverride
+          : undefined,
+      isPeak: budget.isPeak,
+      enableWebSearch: options?.enableWebSearch,
     });
 
     const res = await fetchWithDevProxyFallback(req.url, req.headers, JSON.stringify(req.body));
@@ -667,7 +1003,7 @@ export async function callMultimodalModel(
     }
 
     const json = (await res.json()) as Record<string, unknown>;
-    recordProviderUsage(json, thinkingLevel, task);
+    recordProviderUsage(json, thinkingLevel, task, options?.now);
 
     let resultText = '';
     let truncatedByLength = false;
@@ -912,31 +1248,58 @@ export function buildDemoRecognitionResult(
   };
 }
 
+/**
+ * 拍水杯估量（low 档）：
+ * 若用户选中了常用水杯（已知满容量），传杯子名称与满容量给 deepseek-flash 仅判断液面比例 p (0.05-1.0)，
+ * 由前端代码精确算出 `满容量 × 比例`，大幅降低纯视觉估量误差。
+ */
 export async function analyzeWaterPhoto(
   dataUrl: string,
-  settings: VisionApiSettings
+  settings: VisionApiSettings,
+  selectedCup?: { name: string; capacityMl: number }
 ): Promise<WaterPhotoResult> {
   const model = getActiveVisionModel(settings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
 
-  const text = await callMultimodalModel('T:WP', model, dataUrl, {
+  const hasCup = Boolean(selectedCup && selectedCup.capacityMl >= 50);
+  const prompt = hasCup
+    ? `T:WP\ncup=${selectedCup!.name}|cap=${selectedCup!.capacityMl}`
+    : 'T:WP';
+
+  const text = await callMultimodalModel(prompt, model, dataUrl, {
     task: 'WATER_PHOTO',
     thinkingLevel: 'low',
   });
   const parsed = extractJson<{
     c?: string;
     m?: number;
+    p?: number;
+    ratio?: number;
     containerName?: string;
     estimatedMl?: number;
   }>(text);
-  const rawMl = Number(parsed.m ?? parsed.estimatedMl) || 250;
+
+  const rawRatio = Number(parsed.p ?? parsed.ratio);
+  const validRatio =
+    hasCup && Number.isFinite(rawRatio) && rawRatio >= 0.05 && rawRatio <= 1.0
+      ? Math.round(rawRatio * 100) / 100
+      : undefined;
+
+  const rawMl =
+    validRatio !== undefined
+      ? selectedCup!.capacityMl * validRatio
+      : Number(parsed.m ?? parsed.estimatedMl) || (hasCup ? selectedCup!.capacityMl : 250);
   const ml = Math.max(30, Math.min(2000, Math.round(rawMl / 10) * 10));
 
   return {
-    containerName: (parsed.c ?? parsed.containerName)?.trim() || '水杯',
+    containerName:
+      (parsed.c ?? parsed.containerName)?.trim() ||
+      (hasCup ? selectedCup!.name : '水杯'),
     estimatedMl: ml,
+    fillRatio: validRatio,
+    cupCapacityMl: hasCup ? selectedCup!.capacityMl : undefined,
   };
 }
 

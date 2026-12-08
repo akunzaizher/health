@@ -137,6 +137,15 @@ public class BackgroundPedometerPlugin extends Plugin {
         call.resolve(buildSyncPayload(getContext(), resolveActivityPermissionString()));
     }
 
+    @PluginMethod
+    public void calibrateTodaySteps(PluginCall call) {
+        Context ctx = getContext();
+        int targetSteps = Math.max(0, call.getInt("steps", 0));
+        StepLedger.StepUpdateResult res = StepLedger.setTodaySteps(ctx, targetSteps);
+        StepCounterForegroundService.refreshNotificationStepsSafely(res.todaySteps);
+        call.resolve(buildSyncPayload(ctx, resolveActivityPermissionString()));
+    }
+
     private void startServiceAndSync(PluginCall call) {
         Context ctx = getContext();
         StepCounterForegroundService.startServiceSafely(
@@ -150,6 +159,11 @@ public class BackgroundPedometerPlugin extends Plugin {
      * 触发一次硬件 TYPE_STEP_COUNTER 即时快照读取，确保关闭应用后硬件芯片累计的步数立刻入账。
      */
     private void queryHardwareCounterOnce(Context ctx, Runnable onComplete) {
+        if (StepCounterForegroundService.isRunning()) {
+            StepCounterForegroundService.flushRunningServiceSafely();
+            mainHandler.postDelayed(onComplete, 250L);
+            return;
+        }
         SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
         if (sm == null) {
             onComplete.run();

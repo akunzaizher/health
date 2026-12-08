@@ -17,7 +17,7 @@ import type {
   MealType,
   UserProfile,
 } from './types/health';
-import { loadAppState, saveAppState } from './services/storage';
+import { clearAllAppStorage, loadAppState, saveAppState } from './services/storage';
 import {
   calculateAgeFromBirthDate,
   calculateBmiAssessment,
@@ -59,6 +59,7 @@ import {
   DailyExerciseSummaryBar,
 } from './components/DailyExerciseRecommendationCard';
 import { ElasticScrollView } from './components/ElasticScrollView';
+import { SegmentedControl } from './components/SegmentedControl';
 import {
   getRecommendedDailySteps,
   requiresMotionGesturePermission,
@@ -71,14 +72,17 @@ import {
   getAiExerciseRecommendation,
   hasConfiguredAiModel,
   verifyCountryStandardsWithAI,
+  verifyToiletHealthWithAI,
 } from './services/standardVerifierService';
 import { getActiveVisionModel } from './services/visionService';
 import {
   AI_DAILY_SYNC_EVENT,
+  buildCompressedHealthTrends,
+  collectDailyReviewCycleSnapshot,
   hasAnyAppStateHealthData,
-  markDaily3AmRunDone,
-  msUntilNext3Am,
-  shouldRunDaily3AmAutoCall,
+  markDailyReviewRunDone,
+  msUntilNextDailyReview,
+  shouldRunDailyReviewAutoCall,
 } from './services/aiDailyScheduler';
 import { ensurePinyinDictLoaded } from './services/imeAssetLoader';
 
@@ -306,7 +310,7 @@ export const App: React.FC = () => {
   hasAnyUserDataRef.current = hasAnyUserData;
   const dailyAutoRunningRef = useRef(false);
 
-  // 每日定时自动调用大模型（每日凌晨 03:00 触发一次，切页绝不触发；无任何健康数据时绝不自动调用）
+  // 每日定时自动复盘（各国早餐初始时间，如中国 06:30，复盘 [前日早餐初始时间, 当日早餐初始时间 - 1 秒] 完整生理周期；零数据绝不自动调用）
   useEffect(() => {
     let timerId: number | null = null;
     let disposed = false;
@@ -316,7 +320,7 @@ export const App: React.FC = () => {
       const curState = latestStateRef.current;
       const activeModel = getActiveVisionModel(curState.profile.visionSettings);
       const hasData = hasAnyUserDataRef.current;
-      const decision = shouldRunDaily3AmAutoCall({
+      const decision = shouldRunDailyReviewAutoCall({
         now: new Date(),
         countryCode: curState.profile.countryCode,
         model: activeModel,
@@ -325,7 +329,7 @@ export const App: React.FC = () => {
       if (!decision.shouldRun || !activeModel) return;
 
       dailyAutoRunningRef.current = true;
-      markDaily3AmRunDone(decision.dateStr, activeModel, curState.profile.countryCode);
+      markDailyReviewRunDone(decision.dateStr, activeModel, curState.profile.countryCode);
       try {
         await verifyCountryStandardsWithAI({
           countryCode: curState.profile.countryCode,
@@ -335,23 +339,58 @@ export const App: React.FC = () => {
           hasUserData: hasData,
         }).catch(() => null);
 
-        const todayRec = calculateDailyExerciseRecommendation({
-          profile: curState.profile,
-          targets: targetsRef.current,
-          selectedDate: decision.dateStr,
+        const cycle = collectDailyReviewCycleSnapshot({
+          reviewDateStr: decision.dateStr,
+          countryCode: curState.profile.countryCode,
           foodLogs: curState.foodLogs,
           exerciseLogs: curState.exerciseLogs,
           bodyMetrics: curState.bodyMetrics,
         });
-        if (todayRec.isActive) {
-          const todayFoods = curState.foodLogs.filter((f) => f.date === decision.dateStr);
-          const todayExercises = curState.exerciseLogs.filter((e) => e.date === decision.dateStr);
+        const trends = buildCompressedHealthTrends({
+          referenceDate: cycle.reviewTargetDate,
+          foodLogs: curState.foodLogs,
+          exerciseLogs: curState.exerciseLogs,
+          bodyMetrics: cycle.windowBodyMetrics,
+          targets: targetsRef.current,
+        });
+        const cycleRec = calculateDailyExerciseRecommendation({
+          profile: curState.profile,
+          targets: targetsRef.current,
+          selectedDate: cycle.reviewTargetDate,
+          foodLogs: curState.foodLogs,
+          exerciseLogs: curState.exerciseLogs,
+          bodyMetrics: cycle.windowBodyMetrics,
+        });
+        if (cycleRec.isActive && cycle.hasWindowData) {
           await getAiExerciseRecommendation({
             profile: curState.profile,
             targets: targetsRef.current,
-            scientificRec: todayRec,
-            dayFoods: todayFoods,
-            dayExercises: todayExercises,
+            scientificRec: cycleRec,
+            dayFoods: cycle.windowFoods,
+            dayExercises: cycle.windowExercises,
+            compressedTrendsSegment: trends.compactSegment,
+            urineColorLevel: cycle.windowBodyMetrics[cycle.reviewTargetDate]?.urineColorLevel,
+            hasUserData: hasData,
+          }).catch(() => null);
+        }
+
+        const cycleMetric = cycle.windowBodyMetrics[cycle.reviewTargetDate];
+        const hasToiletInCycle =
+          cycle.windowBowels.length > 0 ||
+          (cycleMetric?.urinationCount ?? 0) > 0 ||
+          cycleMetric?.urineColorLevel !== undefined ||
+          (cycleMetric?.urineSymptoms?.length ?? 0) > 0;
+        if (hasToiletInCycle) {
+          const prevBeforeCycle = shiftDateStr(cycle.reviewTargetDate, -1);
+          await verifyToiletHealthWithAI({
+            countryCode: curState.profile.countryCode,
+            gender: curState.profile.gender,
+            age: curState.profile.age ?? 25,
+            selectedDate: cycle.reviewTargetDate,
+            bodyMetrics: cycle.windowBodyMetrics,
+            dayFoods: cycle.windowFoods,
+            prevDayFoods: curState.foodLogs.filter((f) => f.date === prevBeforeCycle),
+            visionSettings: curState.profile.visionSettings,
             hasUserData: hasData,
           }).catch(() => null);
         }
@@ -363,12 +402,12 @@ export const App: React.FC = () => {
       }
     };
 
-    const armNext3AmTimer = () => {
+    const armNextReviewTimer = () => {
       if (timerId !== null) window.clearTimeout(timerId);
-      const delay = msUntilNext3Am(new Date(), latestStateRef.current.profile.countryCode);
+      const delay = msUntilNextDailyReview(new Date(), latestStateRef.current.profile.countryCode);
       timerId = window.setTimeout(() => {
         void runDailyScheduledIfDue().finally(() => {
-          if (!disposed) armNext3AmTimer();
+          if (!disposed) armNextReviewTimer();
         });
       }, delay);
     };
@@ -376,12 +415,12 @@ export const App: React.FC = () => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void runDailyScheduledIfDue();
-        armNext3AmTimer();
+        armNextReviewTimer();
       }
     };
 
     void runDailyScheduledIfDue();
-    armNext3AmTimer();
+    armNextReviewTimer();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       disposed = true;
@@ -552,6 +591,33 @@ export const App: React.FC = () => {
       saveAppState(nextState);
       return nextState;
     });
+  };
+
+  const handleCalibrateDaySteps = (nextSteps: number) => {
+    const clean = Math.max(0, Math.min(200000, Math.round(nextSteps)));
+    setState((prev) => {
+      const live = getCountryClockInfo(prev.profile.countryCode, new Date());
+      const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      const nextState: AppState = {
+        ...prev,
+        bodyMetrics: {
+          ...prev.bodyMetrics,
+          [selectedDate]: {
+            ...ex,
+            steps: clean,
+            sensorSteps: clean,
+            stepsSource: 'sensor',
+            stepsSyncedAt: live.timeStr,
+          },
+        },
+      };
+      latestStateRef.current = nextState;
+      saveAppState(nextState);
+      return nextState;
+    });
+    if (selectedDate === clock.dateStr) {
+      void pedometerRef.current?.calibrateToday?.(clean);
+    }
   };
 
   const applyNativeDailySteps = (dailySteps: Record<string, number>) => {
@@ -786,9 +852,13 @@ export const App: React.FC = () => {
         onConsumeAutoFocusAi={() => setSettingsAutoFocusAi(false)}
         onUpdateProfile={(profile: UserProfile) => setState((prev) => ({ ...prev, profile }))}
         onImportState={(next) => setState(next)}
-        onResetAllLogs={() =>
-          setState((prev) => ({ ...prev, foodLogs: [], exerciseLogs: [], bodyMetrics: {} }))
-        }
+        onResetAllLogs={() => {
+          const fresh = clearAllAppStorage();
+          viewScrollMapRef.current = {};
+          setState(fresh);
+          setSelectedDate(getCountryClockInfo(fresh.profile.countryCode).dateStr);
+          void pedometerRef.current?.calibrateToday?.(0);
+        }}
       />
     );
   };
@@ -902,6 +972,8 @@ export const App: React.FC = () => {
           waterMl={dayMetric.waterMl}
           targetMl={targets.waterMl}
           customCupMl={state.profile.customWaterCupMl}
+          waterCups={state.profile.waterCups}
+          activeWaterCupId={state.profile.activeWaterCupId}
           visionSettings={state.profile.visionSettings}
           onClose={() => setWaterModalOpen(false)}
           onChangeDelta={handleChangeWaterDelta}
@@ -910,6 +982,16 @@ export const App: React.FC = () => {
             setState((prev) => ({
               ...prev,
               profile: { ...prev.profile, customWaterCupMl: cupMl },
+            }))
+          }
+          onUpdateWaterCups={(waterCups, nextActiveId) =>
+            setState((prev) => ({
+              ...prev,
+              profile: {
+                ...prev.profile,
+                waterCups,
+                activeWaterCupId: nextActiveId ?? prev.profile.activeWaterCupId,
+              },
             }))
           }
           onOpenSettings={openSettingsForAi}
@@ -937,6 +1019,7 @@ export const App: React.FC = () => {
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
           trackingError={stepTrackingError}
+          onCalibrateSteps={handleCalibrateDaySteps}
           onClose={() => setStepsModalOpen(false)}
         />
       )}
@@ -1061,30 +1144,26 @@ export const App: React.FC = () => {
       <div style={themeStyle} className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center">
         <div className="w-full max-w-lg h-full relative overflow-hidden">
           <header className="absolute top-0 inset-x-0 z-30 px-3.5 safe-top pb-2 pointer-events-none">
-            <div
-              className="pointer-events-auto grid grid-cols-5 gap-1 p-1 rounded-full t-nav"
+            <SegmentedControl<AppView>
+              options={[
+                { value: 'home', label: '今日' },
+                { value: 'diet', label: '饮食' },
+                { value: 'exercise', label: '运动' },
+                { value: 'trends', label: '趋势' },
+                { value: 'settings', label: '设置' },
+              ]}
+              value={activeView}
+              onChange={setActiveView}
+              surface="nav"
+              fullWidth
+              radiusClass="rounded-full"
+              thumbRadiusClass="rounded-full"
+              className="pointer-events-auto p-1 gap-1"
+              itemClassName="py-1.5 text-[11px] font-bold"
+              inactiveClassName="opacity-65 hover:opacity-100"
               style={{ border: '1px solid var(--t-border)' }}
-            >
-              {(
-                [
-                  ['home', '今日'],
-                  ['diet', '饮食'],
-                  ['exercise', '运动'],
-                  ['trends', '趋势'],
-                  ['settings', '设置'],
-                ] as const
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  className={`py-1.5 rounded-full text-[11px] font-bold transition ${
-                    activeView === k ? 't-btn-accent' : 'opacity-65'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
+              ariaLabel="主导航"
+            />
           </header>
           <ElasticScrollView
             resetKey={activeView}

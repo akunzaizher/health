@@ -3,16 +3,19 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  CupSoda,
   Image as ImageIcon,
   Loader2,
   Minus,
   Plus,
   RotateCcw,
   Settings,
+  Trash2,
   Undo2,
   X,
 } from 'lucide-react';
-import type { VisionApiSettings, WaterPhotoResult } from '../types/health';
+import type { VisionApiSettings, WaterCupPreset, WaterPhotoResult } from '../types/health';
+import { DEFAULT_WATER_CUPS, MAX_WATER_CUPS } from '../services/storage';
 import {
   analyzeWaterPhoto,
   compressImageToDataUrl,
@@ -25,11 +28,14 @@ interface HydrationModalProps {
   waterMl: number;
   targetMl: number;
   customCupMl: number;
+  waterCups?: WaterCupPreset[];
+  activeWaterCupId?: string;
   visionSettings: VisionApiSettings;
   onClose: () => void;
   onChangeDelta: (deltaMl: number) => void;
   onSetExact: (ml: number) => void;
   onUpdateCustomCupMl: (cupMl: number) => void;
+  onUpdateWaterCups?: (cups: WaterCupPreset[], nextActiveId?: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -38,20 +44,31 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   waterMl,
   targetMl,
   customCupMl,
+  waterCups,
+  activeWaterCupId,
   visionSettings,
   onClose,
   onChangeDelta,
   onSetExact,
   onUpdateCustomCupMl,
+  onUpdateWaterCups,
   onOpenSettings,
 }) => {
   const camRef = useRef<HTMLInputElement | null>(null);
   const albumRef = useRef<HTMLInputElement | null>(null);
 
-  const [customInput, setCustomInput] = useState<number>(() =>
-    [100, 150, 250].includes(customCupMl) ? customCupMl : 350
-  );
+  const cups = waterCups && waterCups.length > 0 ? waterCups : DEFAULT_WATER_CUPS;
+  const activeCup =
+    cups.find((c) => c.id === activeWaterCupId) ??
+    cups.find((c) => c.capacityMl === customCupMl) ??
+    cups[0];
+
+  const [customInput, setCustomInput] = useState<number>(() => activeCup?.capacityMl ?? customCupMl);
   const [deltaKeypadOpen, setDeltaKeypadOpen] = useState(false);
+  const [addingCup, setAddingCup] = useState(false);
+  const [managingCups, setManagingCups] = useState(false);
+  const [newCupName, setNewCupName] = useState('');
+  const [newCupMl, setNewCupMl] = useState('500');
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [visionHintKind, setVisionHintKind] = useState<'none' | 'no_key' | 'no_vision'>('none');
@@ -59,17 +76,61 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
 
   const activeModel = getActiveVisionModel(visionSettings);
   const hasApiKey = Boolean(activeModel?.apiKey.trim());
+  const canAddMoreCups = cups.length < MAX_WATER_CUPS;
 
   useEffect(() => {
     if (isOpen) {
       setVisionHintKind('none');
       setScanError(null);
+      setAddingCup(false);
+      setManagingCups(false);
+      setCustomInput(activeCup?.capacityMl ?? customCupMl);
     }
-  }, [isOpen, activeModel?.id, activeModel?.model, activeModel?.endpoint]);
+  }, [isOpen, activeCup?.id, activeCup?.capacityMl, customCupMl, activeModel?.id, activeModel?.model, activeModel?.endpoint]);
 
   if (!isOpen) return null;
 
   const pct = Math.min(100, Math.round((waterMl / Math.max(1, targetMl)) * 100));
+
+  const handleSelectCup = (cup: WaterCupPreset) => {
+    if (managingCups) return;
+    setCustomInput(cup.capacityMl);
+    onUpdateCustomCupMl(cup.capacityMl);
+    onUpdateWaterCups?.(cups, cup.id);
+  };
+
+  const handleAddCup = () => {
+    if (cups.length >= MAX_WATER_CUPS) return;
+    const cap = Math.min(2000, Math.max(50, Math.round(Number(newCupMl) || 0)));
+    const name = newCupName.trim().slice(0, 12) || `水杯${cap}ml`;
+    if (cap < 50) return;
+    const item: WaterCupPreset = {
+      id: `cup-${Date.now()}`,
+      name,
+      capacityMl: cap,
+    };
+    const nextCups = [...cups, item].slice(0, MAX_WATER_CUPS);
+    onUpdateWaterCups?.(nextCups, item.id);
+    onUpdateCustomCupMl(cap);
+    setCustomInput(cap);
+    setNewCupName('');
+    setNewCupMl('500');
+    setAddingCup(false);
+  };
+
+  const handleDeleteCup = (id: string) => {
+    if (cups.length <= 1) return;
+    const nextCups = cups.filter((c) => c.id !== id);
+    const nextActive = activeCup.id === id ? nextCups[0] : activeCup;
+    onUpdateWaterCups?.(nextCups, nextActive.id);
+    if (activeCup.id === id) {
+      setCustomInput(nextActive.capacityMl);
+      onUpdateCustomCupMl(nextActive.capacityMl);
+    }
+    if (nextCups.length <= 1) {
+      setManagingCups(false);
+    }
+  };
 
   const triggerWaterPick = (ref: React.RefObject<HTMLInputElement | null>) => {
     setScanError(null);
@@ -86,8 +147,12 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     setVisionHintKind('none');
     setIsScanning(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 448, 0.7);
-      const res = await analyzeWaterPhoto(dataUrl, visionSettings);
+      const dataUrl = await compressImageToDataUrl(file, 512, 0.75);
+      const res = await analyzeWaterPhoto(
+        dataUrl,
+        visionSettings,
+        activeCup ? { name: activeCup.name, capacityMl: activeCup.capacityMl } : undefined
+      );
       onChangeDelta(res.estimatedMl);
       setLastAutoResult(res);
     } catch (err) {
@@ -107,12 +172,6 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   const applyCustomDelta = (sign: 1 | -1) => {
     const ml = Math.max(0, Math.round(customInput));
     if (ml > 0) onChangeDelta(sign * ml);
-  };
-
-  const saveDefaultCup = (val: number) => {
-    const clean = Math.max(50, Math.min(2000, Math.round(val)));
-    setCustomInput(clean);
-    onUpdateCustomCupMl(clean);
   };
 
   const keypadConfig: MetricFieldConfig | null = deltaKeypadOpen
@@ -135,7 +194,7 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-4 space-y-4 t-modal-glass">
+      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-4 space-y-4 t-modal-glass max-h-[90dvh] overflow-y-auto">
         <div
           className="flex items-center justify-between pb-2.5"
           style={{ borderBottom: '1px solid var(--t-border)' }}
@@ -178,6 +237,102 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
               style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
             />
           </div>
+        </div>
+
+        {/* 常用水杯库（正常点选无删除键防误触；管理模式下独立删除，默认 3 个、最多 6 个） */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-[11px] gap-2">
+            <span className="font-bold opacity-70 flex items-center gap-1 tabular-nums">
+              <CupSoda className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
+              常用水杯 {cups.length}/{MAX_WATER_CUPS}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {cups.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingCup(false);
+                    setManagingCups((v) => !v);
+                  }}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold active:scale-95 transition ${
+                    managingCups ? 't-btn-accent' : 't-card-muted'
+                  }`}
+                >
+                  {managingCups ? '完成' : '管理'}
+                </button>
+              )}
+              {canAddMoreCups && !managingCups && (
+                <button
+                  type="button"
+                  onClick={() => setAddingCup((v) => !v)}
+                  className="px-2 py-0.5 rounded-full t-card-muted text-[10px] font-bold inline-flex items-center gap-0.5 active:scale-95 transition"
+                >
+                  <Plus className="w-3 h-3" /> {addingCup ? '取消' : '添加水杯'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {cups.map((cup) => {
+              const selected = cup.id === activeCup?.id;
+              return (
+                <div key={cup.id} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCup(cup)}
+                    className={`w-full px-2.5 py-2 rounded-xl text-center transition active:scale-[0.98] ${
+                      selected && !managingCups ? 't-btn-accent' : 't-card-muted'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold truncate">{cup.name}</div>
+                    <div className="text-[10px] opacity-75 tabular-nums mt-0.5">
+                      {cup.capacityMl} ml
+                    </div>
+                  </button>
+                  {managingCups && cups.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteCup(cup.id);
+                      }}
+                      aria-label={`删除${cup.name}`}
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-white shadow active:scale-90 transition"
+                      style={{ backgroundColor: 'var(--t-danger)' }}
+                    >
+                      <Trash2 className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {addingCup && canAddMoreCups && (
+            <div className="t-card-muted rounded-2xl p-2.5 flex items-center gap-1.5">
+              <input
+                value={newCupName}
+                onChange={(e) => setNewCupName(e.target.value)}
+                placeholder="水杯名称"
+                className="flex-1 min-w-0 t-input rounded-xl px-2.5 py-1.5 text-xs"
+              />
+              <input
+                value={newCupMl}
+                onChange={(e) => setNewCupMl(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                inputMode="numeric"
+                placeholder="ml"
+                className="w-20 t-input rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums"
+              />
+              <button
+                type="button"
+                onClick={handleAddCup}
+                className="px-3 py-1.5 rounded-xl t-btn-accent text-xs font-bold shrink-0 active:scale-95 transition"
+              >
+                保存
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -276,6 +431,9 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
               <span className="flex items-center gap-1 truncate">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 已自动记入 +{lastAutoResult.estimatedMl}ml · {lastAutoResult.containerName}
+                {lastAutoResult.fillRatio !== undefined
+                  ? ` (${Math.round(lastAutoResult.fillRatio * 100)}%)`
+                  : ''}
               </span>
               <button
                 type="button"
@@ -316,21 +474,6 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
           >
             <Plus className="w-4 h-4" />
           </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2 pt-2" style={{ borderTop: '1px solid var(--t-border)' }}>
-          {[100, 150, 250].map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => saveDefaultCup(v)}
-              className={`py-1.5 rounded-xl text-xs font-bold tabular-nums active:scale-95 transition ${
-                customInput === v ? 't-btn-accent' : 't-card-muted'
-              }`}
-            >
-              {v}
-            </button>
-          ))}
         </div>
       </div>
 

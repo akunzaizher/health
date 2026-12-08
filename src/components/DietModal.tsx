@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -10,6 +10,7 @@ import {
   Loader2,
   PenLine,
   Plus,
+  ScanBarcode,
   Search,
   Settings,
   ShieldCheck,
@@ -33,9 +34,13 @@ import {
   getDynamicMealSuggestions,
   getFoodLibraryCategory,
   getFoodPoolForMeal,
+  groupFoodsByBrand,
+  isFoodItemSnack,
+  resolveFoodBrand,
   resolveFoodGi,
+  stripBrandPrefixFromName,
 } from '../data/foodDatabase';
-import { getCountryClockInfo } from '../data/countries';
+import { getCountryClockInfo, resolveMealTypeForTimeStr } from '../data/countries';
 import { getDailyCountryMealPlan } from '../data/countryMealPlans';
 import {
   calculateRecommendedServing,
@@ -48,14 +53,18 @@ import {
   analyzeFoodPhoto,
   compressImageToDataUrl,
   getActiveVisionModel,
+  lookupFoodByBarcode,
   searchFoodNutritionWithAI,
 } from '../services/visionService';
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { SegmentedControl } from './SegmentedControl';
 import { AppImeKeyboard } from './AppImeKeyboard';
 import { AiConfigPromptModal } from './AiConfigPromptModal';
 import { AiFoodEditPanel } from './AiFoodEditPanel';
+import { BrandEntityBadgeIcon } from './FoodBrandIcons';
 import { ElasticScrollView } from './ElasticScrollView';
+import { smartScrollExpandedIntoView } from '../utils/smartExpandScroll';
 
 interface DietModalProps {
   isOpen: boolean;
@@ -83,7 +92,6 @@ const MEAL_OPTIONS: Array<{ value: MealType; label: string }> = [
   { value: 'lunch', label: '午餐' },
   { value: 'dinner', label: '晚餐' },
   { value: 'late_night', label: '宵夜' },
-  { value: 'snack', label: '零食' },
 ];
 
 const MEAL_NAME_MAP: Record<MealType, string> = {
@@ -93,6 +101,10 @@ const MEAL_NAME_MAP: Record<MealType, string> = {
   late_night: '宵夜',
   snack: '零食',
 };
+
+function normalizeActiveMealType(mt: MealType): MealType {
+  return mt === 'snack' ? 'lunch' : mt;
+}
 
 type DietImeTarget =
   | { kind: 'search' }
@@ -129,7 +141,7 @@ export const DietModal: React.FC<DietModalProps> = ({
   onOpenSettings,
 }) => {
   const [mode, setMode] = useState<'search' | 'scan'>(initialTab);
-  const [mealType, setMealType] = useState<MealType>(initialMealType);
+  const [mealType, setMealType] = useState<MealType>(() => normalizeActiveMealType(initialMealType));
   const [refreshSeed, setRefreshSeed] = useState(0);
   const [addedCount, setAddedCount] = useState(0);
 
@@ -145,7 +157,7 @@ export const DietModal: React.FC<DietModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setMode(initialTab);
-      setMealType(initialMealType);
+      setMealType(normalizeActiveMealType(initialMealType));
       setRefreshSeed((s) => s + 1);
       setIsCustomTime(false);
       setLogTime(getCountryClockInfo(countryCode, new Date()).timeStr);
@@ -189,6 +201,7 @@ export const DietModal: React.FC<DietModalProps> = ({
 
   // 搜索寻食、AI 查询与多口味选择状态
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [aiSearchResults, setAiSearchResults] = useState<FoodItem[]>([]);
   const [editingAiId, setEditingAiId] = useState<string | null>(null);
   const [isQueryingAi, setIsQueryingAi] = useState(false);
@@ -199,6 +212,24 @@ export const DietModal: React.FC<DietModalProps> = ({
   const [importTip, setImportTip] = useState<string | null>(null);
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
   const [selectedFlavor, setSelectedFlavor] = useState<FoodFlavorVariant | null>(null);
+  const [expandedSearchBrand, setExpandedSearchBrand] = useState<string | null>(null);
+  const [searchBrandUserToggled, setSearchBrandUserToggled] = useState(false);
+  const searchScrollRef = useRef<HTMLDivElement | null>(null);
+  const searchBrandNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingSearchScrollRef = useRef<{ brand: string; prevOffsetTop: number | null } | null>(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingSearchScrollRef.current;
+    if (!pending) return;
+    pendingSearchScrollRef.current = null;
+
+    return smartScrollExpandedIntoView(
+      searchScrollRef.current,
+      searchBrandNodeMapRef.current.get(pending.brand) ?? null,
+      pending.prevOffsetTop,
+      10
+    );
+  }, [expandedSearchBrand, searchBrandUserToggled]);
   const [foodGrams, setFoodGrams] = useState('100');
 
   // 应用内置键盘焦点
@@ -221,7 +252,39 @@ export const DietModal: React.FC<DietModalProps> = ({
   });
   const [scanName, setScanName] = useState('');
   const [scanGrams, setScanGrams] = useState('100');
+  const [portionMult, setPortionMult] = useState<number>(1);
   const [saveToLib, setSaveToLib] = useState(false);
+
+  // 包装食品条形码 0-Token 扫描状态
+  const [barcodePanelOpen, setBarcodePanelOpen] = useState(false);
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [barcodeLoading, setBarcodeLoading] = useState(false);
+  const [barcodeError, setBarcodeError] = useState<string | null>(null);
+  const [cameraScanning, setCameraScanning] = useState(false);
+  const barcodeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const barcodeStreamRef = useRef<MediaStream | null>(null);
+  const barcodeRafRef = useRef<number | null>(null);
+
+  const stopBarcodeCamera = () => {
+    if (barcodeRafRef.current !== null) {
+      cancelAnimationFrame(barcodeRafRef.current);
+      barcodeRafRef.current = null;
+    }
+    if (barcodeStreamRef.current) {
+      barcodeStreamRef.current.getTracks().forEach((t) => t.stop());
+      barcodeStreamRef.current = null;
+    }
+    setCameraScanning(false);
+  };
+
+  useEffect(() => {
+    if (!isOpen || !barcodePanelOpen) {
+      stopBarcodeCamera();
+    }
+    return () => {
+      stopBarcodeCamera();
+    };
+  }, [isOpen, barcodePanelOpen]);
 
   const [activeNumField, setActiveNumField] = useState<DietNumField | null>(null);
 
@@ -253,15 +316,16 @@ export const DietModal: React.FC<DietModalProps> = ({
   );
 
   const localMatches = useMemo(() => {
-    if (!query.trim()) return dynamicSuggestions.map((d) => d.item);
-    return fuzzySearchFoods(query, scopedPool);
-  }, [dynamicSuggestions, scopedPool, query]);
+    const q = deferredQuery.trim();
+    if (!q) return dynamicSuggestions.map((d) => d.item);
+    return fuzzySearchFoods(q, scopedPool);
+  }, [dynamicSuggestions, scopedPool, deferredQuery]);
 
   const frequentTopId =
-    !query.trim() && dynamicSuggestions[0]?.isFrequent ? dynamicSuggestions[0].item.id : null;
+    !deferredQuery.trim() && dynamicSuggestions[0]?.isFrequent ? dynamicSuggestions[0].item.id : null;
 
   const combinedList = useMemo(() => {
-    if (!query.trim()) return localMatches;
+    if (!deferredQuery.trim()) return localMatches;
     const seen = new Set(localMatches.map((x) => x.name.toLowerCase()));
     const aiExtra = aiSearchResults.filter((x) => {
       const k = x.name.toLowerCase();
@@ -270,7 +334,23 @@ export const DietModal: React.FC<DietModalProps> = ({
       return true;
     });
     return [...localMatches, ...aiExtra];
-  }, [localMatches, aiSearchResults, query]);
+  }, [localMatches, aiSearchResults, deferredQuery]);
+
+  const searchDisplayEntries = useMemo(() => {
+    if (!deferredQuery.trim()) {
+      return combinedList.map((item) => ({ kind: 'single' as const, item }));
+    }
+    return groupFoodsByBrand(combinedList, {
+      minGroupSize: 1,
+      preserveOrder: true,
+    }).slice(0, 80);
+  }, [combinedList, deferredQuery]);
+
+  const singleMatchedSearchBrand = useMemo(() => {
+    if (!deferredQuery.trim()) return null;
+    const groups = searchDisplayEntries.filter((e) => e.kind === 'brand_group');
+    return groups.length === 1 && groups[0].kind === 'brand_group' ? groups[0].brand : null;
+  }, [searchDisplayEntries, deferredQuery]);
 
   const effectiveSelectedPer100g = selectedFlavor?.per100g ?? selectedFood?.per100g ?? null;
   const effectiveSelectedIntlG =
@@ -284,7 +364,7 @@ export const DietModal: React.FC<DietModalProps> = ({
     return calculateRecommendedServing(
       effectiveSelectedPer100g,
       remainingBudget,
-      Boolean(selectedFood.isSnack || mealType === 'snack'),
+      isFoodItemSnack(selectedFood),
       effectiveSelectedIntlG,
       currentSlotCarb.remainingSafeG
     );
@@ -302,7 +382,7 @@ export const DietModal: React.FC<DietModalProps> = ({
     return calculateRecommendedServing(
       editablePer100g,
       remainingBudget,
-      mealType === 'snack' || scanResult.detectedKind === 'packaged_snack',
+      scanResult.detectedKind === 'packaged_snack' || scanMode === 'packaged_snack',
       undefined,
       currentSlotCarb.remainingSafeG
     );
@@ -322,6 +402,8 @@ export const DietModal: React.FC<DietModalProps> = ({
     setQuery(next);
     setSelectedFood(null);
     setSelectedFlavor(null);
+    setExpandedSearchBrand(null);
+    setSearchBrandUserToggled(false);
     setImportSelectedToLib(false);
     setAiSearchResults([]);
     setEditingAiId(null);
@@ -329,13 +411,15 @@ export const DietModal: React.FC<DietModalProps> = ({
   };
 
   const handleChangeMeal = (nextMeal: MealType) => {
-    setMealType(nextMeal);
+    setMealType(normalizeActiveMealType(nextMeal));
     setRefreshSeed((s) => s + 1);
     setAiSearchResults([]);
     setEditingAiId(null);
     setAiQueryError(null);
     setSelectedFood(null);
     setSelectedFlavor(null);
+    setExpandedSearchBrand(null);
+    setSearchBrandUserToggled(false);
     setImportSelectedToLib(false);
   };
 
@@ -373,6 +457,24 @@ export const DietModal: React.FC<DietModalProps> = ({
     if (closeAfter) onClose();
   };
 
+  const persistFoodToLocalL1 = (item: FoodItem, originLabel: string) => {
+    const key = item.name.trim().toLowerCase();
+    const exists = customFoods.some(
+      (cf) =>
+        cf.name.trim().toLowerCase() === key ||
+        (item.barcode && cf.barcode && cf.barcode === item.barcode)
+    );
+    if (exists) return;
+    const libCat = getFoodLibraryCategory(item);
+    onSaveCustomFood({
+      ...item,
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      origin: originLabel,
+      libraryCategory: libCat,
+      giLevel: resolveFoodGi(item),
+    });
+  };
+
   const handleAiFoodTrigger = async () => {
     const q = query.trim();
     if (!q) return;
@@ -385,9 +487,19 @@ export const DietModal: React.FC<DietModalProps> = ({
     setAiQueryError(null);
     setEditingAiId(null);
     try {
-      const res = await searchFoodNutritionWithAI(q, mealType, visionSettings);
+      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings);
       if (res.length === 0) {
         setAiQueryError('未查到该食品数据');
+      } else {
+        // L2/L3 查得结果自动沉淀回写至 L1 本地食品库，后续 0 Token 命中
+        const autoImported: Record<string, boolean> = {};
+        for (const item of res) {
+          const originLabel =
+            item.origin === '全球库' || item.origin === 'USDA库' ? item.origin : 'AI导入';
+          persistFoodToLocalL1(item, originLabel);
+          autoImported[item.id] = true;
+        }
+        setImportedAiIds((prev) => ({ ...prev, ...autoImported }));
       }
       setAiSearchResults(res);
     } catch (err) {
@@ -431,7 +543,103 @@ export const DietModal: React.FC<DietModalProps> = ({
     setScanResult(res);
     setScanName(res.name);
     setEditablePer100g(res.per100g);
+    setPortionMult(1);
     setScanGrams(String(Math.max(1, Math.round(res.estimatedGrams || 100))));
+  };
+
+  const applyPortionMultiplier = (mult: number) => {
+    if (!scanResult) return;
+    const clamped = Math.max(0.25, Math.min(2, Math.round(mult * 20) / 20));
+    setPortionMult(clamped);
+    const nextG = Math.max(5, Math.round((scanResult.estimatedGrams * clamped) / 5) * 5);
+    setScanGrams(String(nextG));
+  };
+
+  const handleBarcodeLookup = async (rawCode: string) => {
+    const clean = rawCode.replace(/\D/g, '').trim();
+    if (clean.length < 6) {
+      setBarcodeError('请输入有效条形码');
+      return;
+    }
+    setBarcodeError(null);
+    setBarcodeLoading(true);
+    try {
+      const hit = await lookupFoodByBarcode(clean, customFoods);
+      if (!hit) {
+        setBarcodeError('未查到该条码商品');
+        return;
+      }
+      persistFoodToLocalL1(hit, '条码库');
+      stopBarcodeCamera();
+      setBarcodePanelOpen(false);
+      setBarcodeInput('');
+      applyPhotoResult({
+        detectedKind: hit.isSnack ? 'packaged_snack' : 'nutrition_label',
+        name: hit.name,
+        brand: hit.brand,
+        per100g: hit.per100g,
+        estimatedGrams: hit.defaultServingG,
+        sourceLabel: '条形码直查',
+        lookupUsed: true,
+        confidence: 'high',
+      });
+    } catch {
+      setBarcodeError('条码查询失败');
+    } finally {
+      setBarcodeLoading(false);
+    }
+  };
+
+  const startLiveBarcodeScan = async () => {
+    setBarcodeError(null);
+    type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
+      detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+    };
+    const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor })
+      .BarcodeDetector;
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setBarcodeError('当前浏览器不支持摄像头实时扫码，请手动输入条码');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      barcodeStreamRef.current = stream;
+      setCameraScanning(true);
+      const detector = new Detector({
+        formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'],
+      });
+      requestAnimationFrame(() => {
+        const video = barcodeVideoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        void video.play().catch(() => undefined);
+        const tick = async () => {
+          if (!barcodeStreamRef.current || !barcodeVideoRef.current) return;
+          if (barcodeVideoRef.current.readyState >= 2) {
+            try {
+              const codes = await detector.detect(barcodeVideoRef.current);
+              const val = codes[0]?.rawValue?.trim();
+              if (val) {
+                setBarcodeInput(val);
+                stopBarcodeCamera();
+                void handleBarcodeLookup(val);
+                return;
+              }
+            } catch {
+              // ignore single frame error
+            }
+          }
+          barcodeRafRef.current = requestAnimationFrame(() => void tick());
+        };
+        barcodeRafRef.current = requestAnimationFrame(() => void tick());
+      });
+    } catch {
+      stopBarcodeCamera();
+      setBarcodeError('无法访问摄像头，请手动输入条码');
+    }
   };
 
   const handlePhoto = async (file: File) => {
@@ -439,9 +647,8 @@ export const DietModal: React.FC<DietModalProps> = ({
     setVisionUnsupportedHit(false);
     setIsAnalyzing(true);
     try {
-      const maxDim = scanMode === 'nutrition_label' ? 768 : 576;
-      const quality = scanMode === 'nutrition_label' ? 0.78 : 0.74;
-      const dataUrl = await compressImageToDataUrl(file, maxDim, quality);
+      // 端侧统一缩放至长边 <= 768px、JPEG 75%，并由 Canvas 自动剥离 EXIF 隐私信息
+      const dataUrl = await compressImageToDataUrl(file, 768, 0.75);
       setPreviewUrl(dataUrl);
       const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods);
       applyPhotoResult(res);
@@ -473,6 +680,8 @@ export const DietModal: React.FC<DietModalProps> = ({
       handleImportAiFood(selectedFood);
     }
 
+    const entryIsSnack = isFoodItemSnack(selectedFood);
+
     commitEntries(
       [
         {
@@ -489,6 +698,7 @@ export const DietModal: React.FC<DietModalProps> = ({
           carbs: s.carbs,
           fat: s.fat,
           sodiumMg: s.sodiumMg,
+          isSnack: entryIsSnack || undefined,
           source: selectedFood.origin === 'AI查询' ? 'global_search' : 'manual',
         },
       ],
@@ -500,10 +710,12 @@ export const DietModal: React.FC<DietModalProps> = ({
     if (!scanResult) return;
     const g = Math.max(1, Number(scanGrams) || 0);
     const s = scaleNutrition(editablePer100g, g);
+    const scannedIsSnack =
+      scanResult.detectedKind === 'packaged_snack' || scanMode === 'packaged_snack';
     const source: FoodLogEntry['source'] =
       scanResult.detectedKind === 'nutrition_label'
         ? 'label_scan'
-        : scanResult.detectedKind === 'packaged_snack'
+        : scannedIsSnack
           ? 'snack_photo'
           : 'food_photo';
 
@@ -511,13 +723,12 @@ export const DietModal: React.FC<DietModalProps> = ({
       onSaveCustomFood({
         id: `custom-${Date.now()}`,
         name: scanName.trim() || scanResult.name,
-        category: mealType === 'snack' ? '包装零食' : '快餐外食',
-        mealScopes:
-          mealType === 'snack' ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
+        category: scannedIsSnack ? '包装零食' : '快餐外食',
+        mealScopes: scannedIsSnack ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
         per100g: editablePer100g,
         defaultServingG: g,
         intlHealthyServingG: scanRec?.intlStandardGrams ?? g,
-        isSnack: mealType === 'snack',
+        isSnack: scannedIsSnack,
       });
     }
 
@@ -536,6 +747,7 @@ export const DietModal: React.FC<DietModalProps> = ({
           carbs: s.carbs,
           fat: s.fat,
           sodiumMg: s.sodiumMg,
+          isSnack: scannedIsSnack || undefined,
           source,
         },
       ],
@@ -610,20 +822,19 @@ export const DietModal: React.FC<DietModalProps> = ({
           </div>
 
           {/* 5 餐次选择 */}
-          <div className="grid grid-cols-5 gap-1">
-            {MEAL_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => handleChangeMeal(opt.value)}
-                className={`py-1.5 rounded-xl text-xs font-bold transition ${
-                  mealType === opt.value ? 't-btn-accent' : 't-card-muted'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<MealType>
+            options={MEAL_OPTIONS}
+            value={mealType}
+            onChange={handleChangeMeal}
+            surface="muted"
+            fullWidth
+            radiusClass="rounded-xl"
+            thumbRadiusClass="rounded-lg"
+            className="p-0.5 gap-1"
+            itemClassName="py-1.5 text-xs font-bold"
+            inactiveClassName="opacity-65 hover:opacity-100"
+            ariaLabel="餐次选择"
+          />
 
           {/* 本餐碳水额度 */}
           <div
@@ -676,33 +887,45 @@ export const DietModal: React.FC<DietModalProps> = ({
           )}
 
           {/* 2 模式分段切换：搜索寻食 / 拍照识食 */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl t-card-muted">
-            {(
-              [
-                ['search', Search, '搜索寻食'],
-                ['scan', Camera, '拍照识食'],
-              ] as const
-            ).map(([k, Icon, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => {
-                  setMode(k);
-                  setImeTarget(null);
-                  if (k !== 'search') {
-                    setSelectedFood(null);
-                    setSelectedFlavor(null);
-                  }
-                }}
-                className={`py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition ${
-                  mode === k ? 't-btn-accent' : 'opacity-65 hover:opacity-100'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{lbl}</span>
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<'search' | 'scan'>
+            options={[
+              {
+                value: 'search',
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <Search className="w-3.5 h-3.5" />
+                    <span>搜索寻食</span>
+                  </span>
+                ),
+              },
+              {
+                value: 'scan',
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>拍照识食</span>
+                  </span>
+                ),
+              },
+            ]}
+            value={mode}
+            onChange={(k) => {
+              setMode(k);
+              setImeTarget(null);
+              if (k !== 'search') {
+                setSelectedFood(null);
+                setSelectedFlavor(null);
+              }
+            }}
+            surface="muted"
+            fullWidth
+            radiusClass="rounded-2xl"
+            thumbRadiusClass="rounded-xl"
+            className="p-1 gap-1"
+            itemClassName="py-1.5 text-xs font-bold"
+            inactiveClassName="opacity-65 hover:opacity-100"
+            ariaLabel="记录方式"
+          />
 
           {/* 搜索寻食应用内置搜索框 + AI 按钮 */}
           {mode === 'search' && (
@@ -749,7 +972,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                         style={{ background: 'var(--t-accent)' }}
                       />
                     )}
-                    <span>搜{MEAL_NAME_MAP[mealType]}食品</span>
+                    <span>搜{MEAL_NAME_MAP[mealType]}食品或零食</span>
                   </span>
                 )}
                 {query && (
@@ -789,6 +1012,7 @@ export const DietModal: React.FC<DietModalProps> = ({
         {/* 主体滚动区（支持顶/底弹性越界滑动回弹） */}
         <ElasticScrollView
           as="div"
+          scrollerRef={searchScrollRef}
           resetKey={`${mode}-${mealType}-${selectedFood?.id ?? 'list'}`}
           className="flex-1 min-h-0"
           innerClassName="p-4 space-y-3"
@@ -808,6 +1032,17 @@ export const DietModal: React.FC<DietModalProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-extrabold">{selectedFood.name}</span>
+                        {isFoodItemSnack(selectedFood) && (
+                          <span
+                            className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                              color: 'var(--t-carbs)',
+                            }}
+                          >
+                            零食
+                          </span>
+                        )}
                         {selectedFood.brand && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded-md t-card opacity-75">
                             {selectedFood.brand}
@@ -925,11 +1160,15 @@ export const DietModal: React.FC<DietModalProps> = ({
                       <div className="text-xs font-bold">
                         综合推荐 {selectedFoodRec.recommendedGrams}g
                       </div>
-                      <div className="text-[10px] opacity-75 mt-0.5">
-                        当日可用 {selectedFoodRec.dailyBudgetGrams}g · 国际健康份{' '}
-                        {selectedFoodRec.intlStandardGrams}g
-                        {selectedFoodRec.slotCarbCapGrams !== undefined &&
-                          ` · 控糖上限 ${selectedFoodRec.slotCarbCapGrams}g`}
+                      <div className="text-[10px] opacity-75 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                        <span>
+                          常见一份 {selectedFlavor?.defaultServingG ?? selectedFood.defaultServingG}g
+                        </span>
+                        <span>标准参考份 {selectedFoodRec.intlStandardGrams}g</span>
+                        <span>当日可用 {selectedFoodRec.dailyBudgetGrams}g</span>
+                        {selectedFoodRec.slotCarbCapGrams !== undefined && (
+                          <span>控糖上限 {selectedFoodRec.slotCarbCapGrams}g</span>
+                        )}
                       </div>
                     </div>
                     {selectedFoodRec.recommendedGrams > 0 && (
@@ -959,6 +1198,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                   <div className="flex gap-1.5 flex-wrap tabular-nums">
                     {[
                       selectedFlavor?.defaultServingG ?? selectedFood.defaultServingG,
+                      selectedFoodRec.intlStandardGrams,
                       selectedFoodRec.recommendedGrams,
                       50,
                       100,
@@ -1141,146 +1381,257 @@ export const DietModal: React.FC<DietModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-1.5">
-                      {combinedList.map((item) => {
-                        const giMeta = GI_BADGE_META[resolveFoodGi(item)];
-                        const isAiItem = item.origin === 'AI查询';
-                        const libCat = getFoodLibraryCategory(item);
-                        const isImported = Boolean(importedAiIds[item.id]);
-                        const isEditingAi = editingAiId === item.id;
+                      {searchDisplayEntries.map((entry) => {
+                        const renderSearchItem = (item: FoodItem, groupedBrand?: string) => {
+                          const giMeta = GI_BADGE_META[resolveFoodGi(item)];
+                          const isAiItem = item.origin === 'AI查询';
+                          const libCat = getFoodLibraryCategory(item);
+                          const brand = resolveFoodBrand(item);
+                          const displayName = groupedBrand
+                            ? stripBrandPrefixFromName(item.name, groupedBrand)
+                            : item.name;
+                          const isImported = Boolean(importedAiIds[item.id]);
+                          const isEditingAi = editingAiId === item.id;
+                          return (
+                            <div
+                              key={item.id}
+                              className={
+                                groupedBrand
+                                  ? 't-card rounded-xl overflow-hidden'
+                                  : 't-card-muted overflow-hidden'
+                              }
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectFoodItem(item);
+                                }}
+                                className="w-full flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className="text-[13px] font-semibold leading-snug"
+                                      style={{ color: 'var(--t-text-primary)' }}
+                                    >
+                                      {displayName}
+                                    </span>
+                                    <span
+                                      className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                                      style={{ backgroundColor: giMeta.bg, color: giMeta.color }}
+                                    >
+                                      {giMeta.label}
+                                    </span>
+                                    {isFoodItemSnack(item) && (
+                                      <span
+                                        className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                                        style={{
+                                          backgroundColor:
+                                            'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
+                                          color: 'var(--t-carbs)',
+                                        }}
+                                      >
+                                        零食
+                                      </span>
+                                    )}
+                                    {isAiItem && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-semibold shrink-0">
+                                        AI分类·{libCat}
+                                      </span>
+                                    )}
+                                    {frequentTopId === item.id && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded-full t-btn-accent font-semibold shrink-0">
+                                        常吃
+                                      </span>
+                                    )}
+                                    {item.flavors && item.flavors.length > 0 && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-semibold shrink-0">
+                                        {item.flavors.length}种口味
+                                      </span>
+                                    )}
+                                    {!groupedBrand && brand && !item.name.includes(brand) && (
+                                      <span
+                                        className="text-[10px] shrink-0"
+                                        style={{ color: 'var(--t-text-secondary)' }}
+                                      >
+                                        {brand}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className="text-[11px] font-medium tabular-nums mt-0.5"
+                                    style={{ color: 'var(--t-text-secondary)' }}
+                                  >
+                                    蛋白 {item.per100g.protein}g · 碳水 {item.per100g.carbs}g · 脂肪{' '}
+                                    {item.per100g.fat}g
+                                    {item.servingHint ? ` · ${item.servingHint}` : ''}
+                                  </div>
+                                </div>
+                                <div className="text-right leading-tight tabular-nums shrink-0">
+                                  <div className="text-[13px] font-bold">
+                                    {item.per100g.kcal}{' '}
+                                    <span className="text-[10px] font-semibold">kcal</span>
+                                  </div>
+                                  <div
+                                    className="text-[10px]"
+                                    style={{ color: 'var(--t-text-secondary)' }}
+                                  >
+                                    每 100g
+                                  </div>
+                                </div>
+                              </button>
+
+                              {isAiItem && (
+                                <div
+                                  className="px-3 py-1.5 flex items-center justify-between gap-2 text-[10px]"
+                                  style={{ borderTop: '1px solid var(--t-border)' }}
+                                >
+                                  <span className="opacity-60 truncate">AI 查询</span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setEditingAiId(isEditingAi ? null : item.id);
+                                        if (isEditingAi && imeTarget?.kind === 'ai_name') {
+                                          setImeTarget(null);
+                                        }
+                                      }}
+                                      className={`px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1 ${
+                                        isEditingAi ? 't-pill-soft' : 't-card-muted'
+                                      }`}
+                                    >
+                                      <PenLine className="w-3 h-3" />
+                                      {isEditingAi ? '收起' : '调整数据'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isImported}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleImportAiFood(item);
+                                      }}
+                                      className={`px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1 ${
+                                        isImported ? 't-pill-soft' : 't-btn-accent'
+                                      }`}
+                                    >
+                                      {isImported ? (
+                                        <>
+                                          <Check className="w-3 h-3" /> 已导入
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Plus className="w-3 h-3" /> 导入「{libCat}」
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {isAiItem && isEditingAi && (
+                                <AiFoodEditPanel
+                                  item={item}
+                                  isEditingName={
+                                    imeTarget?.kind === 'ai_name' && imeTarget.itemId === item.id
+                                  }
+                                  onStartEditName={() =>
+                                    setImeTarget({ kind: 'ai_name', itemId: item.id })
+                                  }
+                                  onUpdate={handleUpdateAiItem}
+                                  onDone={() => {
+                                    setEditingAiId(null);
+                                    if (imeTarget?.kind === 'ai_name') setImeTarget(null);
+                                  }}
+                                />
+                              )}
+                            </div>
+                          );
+                        };
+
+                        if (entry.kind === 'single') {
+                          return renderSearchItem(entry.item);
+                        }
+
+                        const isOpenBrand = searchBrandUserToggled
+                          ? expandedSearchBrand === entry.brand
+                          : entry.brand === singleMatchedSearchBrand;
+                        const kcalText =
+                          entry.minKcal === entry.maxKcal
+                            ? `${entry.minKcal} kcal`
+                            : `${entry.minKcal}–${entry.maxKcal} kcal`;
+
                         return (
-                          <div key={item.id} className="t-card-muted overflow-hidden">
+                          <div
+                            key={`search-brand-${entry.brand}`}
+                            ref={(node) => {
+                              if (node) {
+                                searchBrandNodeMapRef.current.set(entry.brand, node);
+                              } else {
+                                searchBrandNodeMapRef.current.delete(entry.brand);
+                              }
+                            }}
+                            className="t-card-muted overflow-hidden"
+                          >
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleSelectFoodItem(item);
+                                if (!isOpenBrand) {
+                                  const scroller = searchScrollRef.current;
+                                  const node = searchBrandNodeMapRef.current.get(entry.brand);
+                                  const prevOffsetTop =
+                                    scroller && node
+                                      ? node.getBoundingClientRect().top -
+                                        scroller.getBoundingClientRect().top
+                                      : null;
+                                  pendingSearchScrollRef.current = {
+                                    brand: entry.brand,
+                                    prevOffsetTop,
+                                  };
+                                }
+                                setSearchBrandUserToggled(true);
+                                setExpandedSearchBrand(isOpenBrand ? null : entry.brand);
                               }}
-                              className="w-full flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
+                              className="w-full px-3 py-2.5 flex items-center justify-between text-left gap-2 active:scale-[0.99] transition"
                             >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span
-                                    className="text-[13px] font-semibold leading-snug"
-                                    style={{ color: 'var(--t-text-primary)' }}
-                                  >
-                                    {item.name}
-                                  </span>
-                                  <span
-                                    className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
-                                    style={{ backgroundColor: giMeta.bg, color: giMeta.color }}
-                                  >
-                                    {giMeta.label}
-                                  </span>
-                                  {isAiItem && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-semibold shrink-0">
-                                      AI分类·{libCat}
-                                    </span>
-                                  )}
-                                  {frequentTopId === item.id && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded-full t-btn-accent font-semibold shrink-0">
-                                      常吃
-                                    </span>
-                                  )}
-                                  {item.flavors && item.flavors.length > 0 && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded-full t-pill-soft font-semibold shrink-0">
-                                      {item.flavors.length}种口味
-                                    </span>
-                                  )}
-                                  {item.brand && !item.name.includes(item.brand) && (
-                                    <span
-                                      className="text-[10px] shrink-0"
-                                      style={{ color: 'var(--t-text-secondary)' }}
-                                    >
-                                      {item.brand}
-                                    </span>
-                                  )}
-                                </div>
-                                <div
-                                  className="text-[11px] font-medium tabular-nums mt-0.5"
-                                  style={{ color: 'var(--t-text-secondary)' }}
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                <BrandEntityBadgeIcon kind={entry.brandKind} />
+                                <span
+                                  className="text-[13px] font-bold leading-snug"
+                                  style={{ color: 'var(--t-text-primary)' }}
                                 >
-                                  蛋白 {item.per100g.protein}g · 碳水 {item.per100g.carbs}g · 脂肪{' '}
-                                  {item.per100g.fat}g
-                                  {item.servingHint ? ` · ${item.servingHint}` : ''}
-                                </div>
+                                  {entry.brand}
+                                </span>
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
+                                  {entry.items.length} 款
+                                </span>
                               </div>
-                              <div className="text-right leading-tight tabular-nums shrink-0">
-                                <div className="text-[13px] font-bold">
-                                  {item.per100g.kcal}{' '}
-                                  <span className="text-[10px] font-semibold">kcal</span>
+                              <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                <div className="text-right leading-tight">
+                                  <div className="text-[12px] font-bold">{kcalText}</div>
+                                  <div
+                                    className="text-[10px]"
+                                    style={{ color: 'var(--t-text-secondary)' }}
+                                  >
+                                    每 100g
+                                  </div>
                                 </div>
-                                <div
-                                  className="text-[10px]"
+                                <ChevronDown
+                                  className={`w-4 h-4 transition ${isOpenBrand ? 'rotate-180' : ''}`}
                                   style={{ color: 'var(--t-text-secondary)' }}
-                                >
-                                  每 100g
-                                </div>
+                                />
                               </div>
                             </button>
 
-                            {isAiItem && (
+                            {isOpenBrand && (
                               <div
-                                className="px-3 py-1.5 flex items-center justify-between gap-2 text-[10px]"
+                                className="px-2 pb-2 pt-1.5 space-y-1.5"
                                 style={{ borderTop: '1px solid var(--t-border)' }}
                               >
-                                <span className="opacity-60 truncate">AI 查询</span>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingAiId(isEditingAi ? null : item.id);
-                                      if (isEditingAi && imeTarget?.kind === 'ai_name') {
-                                        setImeTarget(null);
-                                      }
-                                    }}
-                                    className={`px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1 ${
-                                      isEditingAi ? 't-pill-soft' : 't-card'
-                                    }`}
-                                  >
-                                    <PenLine className="w-3 h-3" />
-                                    {isEditingAi ? '收起' : '调整数据'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isImported}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleImportAiFood(item);
-                                    }}
-                                    className={`px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1 ${
-                                      isImported ? 't-pill-soft' : 't-btn-accent'
-                                    }`}
-                                  >
-                                    {isImported ? (
-                                      <>
-                                        <Check className="w-3 h-3" /> 已导入
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Plus className="w-3 h-3" /> 导入「{libCat}」
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
+                                {entry.items.map((subItem) => renderSearchItem(subItem, entry.brand))}
                               </div>
-                            )}
-
-                            {isAiItem && isEditingAi && (
-                              <AiFoodEditPanel
-                                item={item}
-                                isEditingName={
-                                  imeTarget?.kind === 'ai_name' && imeTarget.itemId === item.id
-                                }
-                                onStartEditName={() =>
-                                  setImeTarget({ kind: 'ai_name', itemId: item.id })
-                                }
-                                onUpdate={handleUpdateAiItem}
-                                onDone={() => {
-                                  setEditingAiId(null);
-                                  if (imeTarget?.kind === 'ai_name') setImeTarget(null);
-                                }}
-                              />
                             )}
                           </div>
                         );
@@ -1317,37 +1668,37 @@ export const DietModal: React.FC<DietModalProps> = ({
                 }}
               />
 
-              <div className="grid grid-cols-4 gap-1.5 text-xs font-bold">
-                {(
-                  [
-                    ['auto', '自动'],
-                    ['nutrition_label', '成分表'],
-                    ['packaged_snack', '零食'],
-                    ['fresh_food', '餐食'],
-                  ] as Array<[PhotoScanMode, string]>
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => {
-                      setScanMode(k);
-                      setScanResult(null);
-                    }}
-                    className={`py-2 rounded-xl transition ${
-                      scanMode === k ? 't-btn-accent' : 't-card-muted opacity-75'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<PhotoScanMode>
+                options={[
+                  { value: 'auto', label: '自动' },
+                  { value: 'nutrition_label', label: '成分表' },
+                  { value: 'packaged_snack', label: '零食' },
+                  { value: 'fresh_food', label: '餐食' },
+                ]}
+                value={scanMode}
+                onChange={(k) => {
+                  setScanMode(k);
+                  setScanResult(null);
+                }}
+                surface="muted"
+                fullWidth
+                radiusClass="rounded-xl"
+                thumbRadiusClass="rounded-lg"
+                className="p-0.5 gap-1"
+                itemClassName="py-1.5 text-xs font-bold"
+                inactiveClassName="opacity-75 hover:opacity-100"
+                ariaLabel="识图模式"
+              />
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => camRef.current?.click()}
+                  onClick={() => {
+                    setBarcodePanelOpen(false);
+                    camRef.current?.click();
+                  }}
                   disabled={isAnalyzing}
-                  className="py-3.5 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+                  className="py-3 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition"
                 >
                   {isAnalyzing ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1358,13 +1709,86 @@ export const DietModal: React.FC<DietModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => albumRef.current?.click()}
+                  onClick={() => {
+                    setBarcodePanelOpen(false);
+                    albumRef.current?.click();
+                  }}
                   disabled={isAnalyzing}
-                  className="py-3.5 rounded-2xl t-card-muted text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+                  className="py-3 rounded-2xl t-card-muted text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition"
                 >
-                  <ImageIcon className="w-4 h-4" /> 相册选图
+                  <ImageIcon className="w-4 h-4" /> 相册
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBarcodeError(null);
+                    setBarcodePanelOpen((v) => !v);
+                  }}
+                  disabled={isAnalyzing}
+                  className={`py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition ${
+                    barcodePanelOpen ? 't-pill-soft' : 't-card-muted'
+                  }`}
+                >
+                  <ScanBarcode className="w-4 h-4" /> 扫条码
                 </button>
               </div>
+
+              {barcodePanelOpen && (
+                <div className="t-card-muted rounded-2xl p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={barcodeInput}
+                      onChange={(e) => {
+                        setBarcodeInput(e.target.value.replace(/\D/g, '').slice(0, 14));
+                        setBarcodeError(null);
+                      }}
+                      inputMode="numeric"
+                      placeholder="输入或扫描商品条形码"
+                      className="flex-1 t-input rounded-xl px-2.5 py-2 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={barcodeLoading}
+                      onClick={() => void handleBarcodeLookup(barcodeInput)}
+                      className="px-3 py-2 rounded-xl t-btn-accent text-xs font-bold shrink-0 active:scale-95 transition disabled:opacity-50"
+                    >
+                      {barcodeLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '查询'}
+                    </button>
+                  </div>
+
+                  {!cameraScanning ? (
+                    <button
+                      type="button"
+                      onClick={() => void startLiveBarcodeScan()}
+                      className="w-full py-2 rounded-xl t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition"
+                    >
+                      <ScanBarcode className="w-3.5 h-3.5" /> 开启摄像头扫码
+                    </button>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <video
+                        ref={barcodeVideoRef}
+                        playsInline
+                        muted
+                        className="w-full h-36 rounded-xl object-cover bg-black/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={stopBarcodeCamera}
+                        className="w-full py-1.5 rounded-xl t-card text-xs font-bold"
+                      >
+                        停止扫码
+                      </button>
+                    </div>
+                  )}
+
+                  {barcodeError && (
+                    <div className="text-[11px]" style={{ color: 'var(--t-danger)' }}>
+                      {barcodeError}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {!hasApiKey && !scanResult && (
                 <button
@@ -1498,7 +1922,10 @@ export const DietModal: React.FC<DietModalProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setScanGrams(String(scanResult.estimatedGrams))}
+                        onClick={() => {
+                          setPortionMult(1);
+                          setScanGrams(String(scanResult.estimatedGrams));
+                        }}
                         className="text-[11px] font-bold opacity-80"
                       >
                         使用估算量
@@ -1512,22 +1939,66 @@ export const DietModal: React.FC<DietModalProps> = ({
                         <div className="text-xs font-bold">
                           综合推荐 {scanRec.recommendedGrams}g
                         </div>
-                        <div className="text-[10px] opacity-75 mt-0.5">
-                          当日可用 {scanRec.dailyBudgetGrams}g · 国际健康份{' '}
-                          {scanRec.intlStandardGrams}g
-                          {scanRec.slotCarbCapGrams !== undefined &&
-                            ` · 控糖上限 ${scanRec.slotCarbCapGrams}g`}
+                        <div className="text-[10px] opacity-75 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                          <span>常见一份 {scanResult.estimatedGrams}g</span>
+                          <span>标准参考份 {scanRec.intlStandardGrams}g</span>
+                          <span>当日可用 {scanRec.dailyBudgetGrams}g</span>
+                          {scanRec.slotCarbCapGrams !== undefined && (
+                            <span>控糖上限 {scanRec.slotCarbCapGrams}g</span>
+                          )}
                         </div>
                       </div>
                       {scanRec.recommendedGrams > 0 && (
                         <button
                           type="button"
-                          onClick={() => setScanGrams(String(scanRec.recommendedGrams))}
+                          onClick={() => {
+                            const ratio = scanRec.recommendedGrams / Math.max(1, scanResult.estimatedGrams);
+                            setPortionMult(Math.max(0.25, Math.min(2, Math.round(ratio * 20) / 20)));
+                            setScanGrams(String(scanRec.recommendedGrams));
+                          }}
                           className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0"
                         >
                           采用推荐
                         </button>
                       )}
+                    </div>
+                  </div>
+
+                  {/* 0.5x / 1x / 1.5x 快捷份量调节 + 细调滑块 */}
+                  <div className="space-y-1.5">
+                    <SegmentedControl<number>
+                      options={[
+                        { value: 0.5, label: '0.5x 小份' },
+                        { value: 1, label: '1x 标准' },
+                        { value: 1.5, label: '1.5x 大份' },
+                      ]}
+                      value={portionMult === 0.5 || portionMult === 1 || portionMult === 1.5 ? portionMult : -1}
+                      onChange={applyPortionMultiplier}
+                      surface="input"
+                      fullWidth
+                      radiusClass="rounded-xl"
+                      thumbRadiusClass="rounded-lg"
+                      className="p-0.5 gap-1"
+                      itemClassName="py-1 text-[11px] font-bold"
+                      inactiveClassName="opacity-65 hover:opacity-100"
+                      ariaLabel="份量倍率"
+                    />
+                    <div className="flex items-center gap-2 px-0.5 tabular-nums">
+                      <span className="text-[10px] opacity-60 shrink-0">0.25x</span>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2}
+                        step={0.05}
+                        value={portionMult}
+                        onChange={(e) => applyPortionMultiplier(Number(e.target.value))}
+                        className="flex-1 h-1.5 rounded-full cursor-pointer"
+                        style={{ accentColor: 'var(--t-accent)' }}
+                        aria-label="微调份量倍率"
+                      />
+                      <span className="text-[10px] font-bold w-9 text-right shrink-0">
+                        {portionMult.toFixed(2).replace(/\.00$/, '')}x
+                      </span>
                     </div>
                   </div>
 
@@ -1644,6 +2115,7 @@ export const DietModal: React.FC<DietModalProps> = ({
         onConfirm={(next) => {
           setLogTime(next);
           setIsCustomTime(true);
+          setMealType(resolveMealTypeForTimeStr(countryCode, next));
           setTimePickerOpen(false);
         }}
         onCancel={() => setTimePickerOpen(false)}

@@ -8,15 +8,21 @@ import {
 } from '../src/config/vitalliteAiSkill';
 import {
   buildSkillProviderRequest,
+  estimateDeepSeekCostRmb,
   estimateDeepSeekFlashOffPeakCostRmb,
   estimateModelCostRmb,
   estimatePeakCostRmb,
   getAiUsageTelemetry,
   getTaskMaxTokens,
+  isDeepSeekPeakTime,
   normalizeModelEndpoint,
+  recordProviderUsage,
+  resetAiUsageTelemetryForTests,
   resetModelParamCompatForTests,
   resolveAiThinkingLevel,
+  resolveEffectiveThinkingBudget,
   sanitizeApiKey,
+  truncateWebSearchContext,
   type AiSkillTaskType,
   type AiThinkingLevel,
 } from '../src/services/aiSkillEngine';
@@ -135,7 +141,7 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   assert.equal('temperature' in dsLow.body, false, 'DeepSeek thinking calls should omit ignored temperature');
   assert.equal('prompt_cache_key' in dsLow.body, false, 'DeepSeek native API does not use prompt_cache_key');
   assert.equal(dsLow.body.max_tokens, getTaskMaxTokens('WATER_PHOTO', 'low'));
-  assert.equal(dsLow.body.max_tokens, 180);
+  assert.equal(dsLow.body.max_tokens, 200);
   assert.equal(dsMax.body.reasoning_effort, 'max');
   assert.equal(dsMax.body.max_tokens, getTaskMaxTokens('COUNTRY_STD', 'max'));
 
@@ -212,11 +218,12 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   };
   assert.equal(gemCfg.thinkingConfig?.thinkingLevel, 'LOW');
   assert.equal(gemCfg.responseMimeType, 'application/json');
-  assert.equal(gemCfg.maxOutputTokens, 180);
+  assert.equal(gemCfg.maxOutputTokens, 200);
 });
 
 test('callMultimodalModel automatically degrades unsupported reasoning_effort=max and strips thinking blocks cleanly', async () => {
   resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
   const prevFetch = globalThis.fetch;
   const legacyOpenAi: VisionModelItem = {
     id: 'm-oa',
@@ -292,6 +299,7 @@ test('callMultimodalModel automatically degrades unsupported reasoning_effort=ma
 
 test('compact minified JSON outputs parse cleanly and persistent cache eliminates duplicate API calls', async () => {
   resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
   const storage = new MemoryStorage();
   const prevStorage = (globalThis as Record<string, unknown>).localStorage;
   const prevFetch = globalThis.fetch;
@@ -329,7 +337,7 @@ test('compact minified JSON outputs parse cleanly and persistent cache eliminate
     const first = await searchFoodNutritionWithAI('鲱鱼', 'all', settings);
     assert.equal(first.length, 1);
     assert.equal(first[0].name, '鲱鱼(生)');
-    assert.equal(first[0].libraryCategory, '海鲜');
+    assert.equal(first[0].libraryCategory, '肉蛋蔬果');
     assert.equal(first[0].giLevel, 'low');
     assert.equal(first[0].per100g.kcal, 158);
     assert.equal(fetchCount, 1);
@@ -469,13 +477,14 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
   ];
 
   for (const [task, level] of cases) {
-    const cap = getTaskMaxTokens(task, level);
-    // Warm-cache Peak: ~1,300 cached prefix + 150 dynamic input + full max_tokens output
-    const warmPeakRmb = estimatePeakCostRmb(1450, 1300, cap);
-    // Cold-start 03:00 AM Off-Peak (0% cache hit): all 1,450 input tokens miss + full max_tokens output
-    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 0, cap);
+    const peakCap = getTaskMaxTokens(task, level, { isPeak: true });
+    const offPeakCap = getTaskMaxTokens(task, level, { isPeak: false });
+    // Warm-cache Peak: ~1,300 cached prefix + 150 dynamic input + peak max_tokens output
+    const warmPeakRmb = estimatePeakCostRmb(1450, 1300, peakCap);
+    // Cold-start Off-Peak (0% cache hit, e.g. 06:30 review): all 1,450 input tokens miss + off-peak max_tokens output
+    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 0, offPeakCap);
     // Warm-cache Off-Peak
-    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 1300, cap);
+    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 1300, offPeakCap);
 
     assert.ok(
       warmPeakRmb < 0.01,
@@ -483,14 +492,20 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
     );
     assert.ok(
       coldOffPeakRmb < 0.01,
-      `03:00 cold off-peak exceeded ¥0.01 for task=${task} level=${level}: ¥${coldOffPeakRmb.toFixed(5)}`
+      `off-peak cold exceeded ¥0.01 for task=${task} level=${level}: ¥${coldOffPeakRmb.toFixed(5)}`
     );
-    assert.ok(warmOffPeakRmb < warmPeakRmb);
+    assert.ok(warmOffPeakRmb < 0.01);
   }
 
+  // Exact official hard-cap table verification (all strictly < ¥0.01)
+  assert.ok(Math.abs(estimatePeakCostRmb(17200, 16000, 350) - 0.00584) < 1e-6);
+  assert.ok(Math.abs(estimatePeakCostRmb(26500, 25000, 600) - 0.00880) < 1e-6);
+  assert.ok(Math.abs(estimatePeakCostRmb(31000, 30000, 800) - 0.00960) < 1e-6);
+  assert.ok(Math.abs(estimateDeepSeekFlashOffPeakCostRmb(42000, 40000, 1600) - 0.00920) < 1e-6);
+
   // Cold-start Peak for all low & high tasks ALSO stays strictly < ¥0.01 thanks to deduplicated ~1,300-token prefix
-  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_PHOTO', 'high')) < 0.01);
-  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_SEARCH', 'low')) < 0.006);
+  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_PHOTO', 'high', { isPeak: true })) < 0.01);
+  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_SEARCH', 'low', { isPeak: true })) < 0.006);
 
   // Same token count converted to higher-priced flagship models (e.g. Claude Sonnet / GPT-4o) naturally exceeds ¥0.01
   const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 1450, 1300, 500);
@@ -503,6 +518,7 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
 
 test('normalizeModelEndpoint repairs common URL mistakes and callMultimodalModel handles length-stepdown & network errors cleanly', async () => {
   resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
   assert.equal(
     normalizeModelEndpoint('openai_compatible', 'api.deepseek.com', 'deepseek-flash'),
     'https://api.deepseek.com/chat/completions'
@@ -567,5 +583,136 @@ test('normalizeModelEndpoint repairs common URL mistakes and callMultimodalModel
     );
   } finally {
     globalThis.fetch = prevFetch;
+  }
+});
+
+test('peak/off-peak router, cost circuit breaker, and two-stage web_search with 400 fallback keep every call strictly < 0.01 RMB', async () => {
+  resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
+
+  // Tuesday 10:30 Beijing (02:30 UTC) = Peak; Tuesday 06:30 Beijing (Mon 22:30 UTC) = Off-Peak; Saturday 10:30 = Off-Peak
+  const tuePeak = new Date('2026-12-08T02:30:00Z');
+  const tue0630OffPeak = new Date('2026-12-07T22:30:00Z');
+  const tueLunchOffPeak = new Date('2026-12-08T04:30:00Z'); // 12:30 CST
+  const satMorningOffPeak = new Date('2026-12-12T02:30:00Z'); // Sat 10:30 CST
+
+  assert.equal(isDeepSeekPeakTime(tuePeak), true);
+  assert.equal(isDeepSeekPeakTime(tue0630OffPeak), false);
+  assert.equal(isDeepSeekPeakTime(tueLunchOffPeak), false);
+  assert.equal(isDeepSeekPeakTime(satMorningOffPeak), false);
+
+  // Off-peak 06:30 review gets max + 1600; Peak gets max + 800 + |ct<=300 suffix
+  const offPeakBudget = resolveEffectiveThinkingBudget(
+    { task: 'EXERCISE_REC' },
+    { now: tue0630OffPeak }
+  );
+  assert.equal(offPeakBudget.thinkingLevel, 'max');
+  assert.equal(offPeakBudget.maxTokens, 1600);
+  assert.equal(offPeakBudget.userPromptSuffix, '');
+
+  const peakBudget = resolveEffectiveThinkingBudget(
+    { task: 'EXERCISE_REC' },
+    { now: tuePeak }
+  );
+  assert.equal(peakBudget.thinkingLevel, 'max');
+  assert.equal(peakBudget.maxTokens, 800);
+  assert.equal(peakBudget.userPromptSuffix, '|ct<=300');
+
+  // Circuit breaker activates after 3 consecutive cache hit rates < 80% -> downgrades non-urgent peak max to high 600
+  for (let i = 0; i < 3; i++) {
+    recordProviderUsage(
+      { usage: { prompt_tokens: 1500, prompt_cache_hit_tokens: 500, completion_tokens: 200 } },
+      'high',
+      'FOOD_SEARCH',
+      tuePeak
+    );
+  }
+  const tel = getAiUsageTelemetry();
+  assert.equal(tel.consecutiveLowCacheHits, 3);
+  assert.equal(tel.circuitBreakerActive, true);
+  assert.ok(estimateDeepSeekCostRmb({ promptTokens: 1500, cacheHitTokens: 500, completionTokens: 200, isPeak: true }) < 0.01);
+
+  const guardedPeak = resolveEffectiveThinkingBudget(
+    { task: 'EXERCISE_REC', hasClinicalAlert: false },
+    { now: tuePeak }
+  );
+  assert.equal(guardedPeak.thinkingLevel, 'high');
+  assert.equal(guardedPeak.maxTokens, 600);
+  assert.equal(guardedPeak.downgradedByGuard, true);
+
+  // Urgent clinical red-flag still keeps max 800 even when circuit breaker is active
+  const urgentPeak = resolveEffectiveThinkingBudget(
+    { task: 'TOILET_REVIEW', hasClinicalAlert: true },
+    { now: tuePeak }
+  );
+  assert.equal(urgentPeak.thinkingLevel, 'max');
+  assert.equal(urgentPeak.maxTokens, 800);
+
+  // Web search snippet truncation strictly caps output length
+  const longText = '营养成分热量蛋白质碳水脂肪钠'.repeat(200);
+  const truncated = truncateWebSearchContext(longText, 500);
+  assert.ok(truncated.length < longText.length && truncated.length <= 800);
+
+  // Two-stage web_search flow (Round 1 low 150 + Round 2 high 450) with graceful 400 tools fallback
+  const prevFetch = globalThis.fetch;
+  const capturedCalls: Array<{ maxTokens?: unknown; effort?: unknown; hasTools?: boolean }> = [];
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+  try {
+    let callNo = 0;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedCalls.push({
+        maxTokens: body.max_tokens,
+        effort: body.reasoning_effort,
+        hasTools: Array.isArray(body.tools),
+      });
+      callNo++;
+      if (callNo === 1) {
+        // Simulate gateway rejecting tools: [{type: 'web_search'}] -> auto-fallback retry without tools
+        return new Response(JSON.stringify({ error: { message: 'unsupported tools web_search' } }), {
+          status: 400,
+        });
+      }
+      if (callNo === 2) {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"sq":"luckin coconut latte","n":"瑞幸生椰拿铁"}' } }] }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"r":[{"n":"瑞幸生椰拿铁(少糖)","b":"瑞幸","cat":"饮料","gi":"m","k":62,"p":1.8,"c":6.5,"f":3.1,"na":45,"g":380,"hg":300,"h":"1杯380ml"}]}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const items = await searchFoodNutritionWithAI('瑞幸生椰拿铁少糖', 'snack', {
+      activeModelId: DEEPSEEK_MODEL.id,
+      models: [DEEPSEEK_MODEL],
+      enableOpenFoodFacts: false,
+    });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].name, '瑞幸生椰拿铁(少糖)');
+    assert.equal(capturedCalls[0].maxTokens, 150);
+    assert.equal(capturedCalls[0].effort, 'low');
+    assert.equal(capturedCalls[0].hasTools, true);
+    assert.equal(capturedCalls[1].hasTools, false);
+    assert.equal(capturedCalls[2].maxTokens, 450);
+    assert.equal(capturedCalls[2].effort, 'high');
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+    resetAiUsageTelemetryForTests();
   }
 });

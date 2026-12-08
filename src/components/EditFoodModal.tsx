@@ -11,6 +11,7 @@ import {
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { AppImeKeyboard } from './AppImeKeyboard';
+import { SegmentedControl } from './SegmentedControl';
 
 interface EditFoodModalProps {
   entry: FoodLogEntry;
@@ -26,7 +27,6 @@ const MEAL_OPTIONS: Array<{ value: MealType; label: string }> = [
   { value: 'lunch', label: '午餐' },
   { value: 'dinner', label: '晚餐' },
   { value: 'late_night', label: '宵夜' },
-  { value: 'snack', label: '零食' },
 ];
 
 export const EditFoodModal: React.FC<EditFoodModalProps> = ({
@@ -37,7 +37,12 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
   onSave,
   onDelete,
 }) => {
-  const [mealType, setMealType] = useState<MealType>(entry.mealType);
+  const [mealType, setMealType] = useState<MealType>(
+    entry.mealType === 'snack' ? 'lunch' : entry.mealType
+  );
+  const [isSnack, setIsSnack] = useState<boolean>(
+    Boolean(entry.isSnack || entry.mealType === 'snack' || entry.source === 'snack_photo')
+  );
   const [name, setName] = useState(entry.name);
   const [time, setTime] = useState(entry.time);
   const [grams, setGrams] = useState(String(entry.grams));
@@ -59,11 +64,11 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
       calculateRecommendedServing(
         per100g,
         remainingBudget,
-        mealType === 'snack' || entry.source === 'snack_photo',
+        isSnack,
         undefined,
         slotRemainingSafeG
       ),
-    [per100g, remainingBudget, mealType, entry.source, slotRemainingSafeG]
+    [per100g, remainingBudget, isSnack, slotRemainingSafeG]
   );
 
   const gramsNum = Math.max(0, Number(grams) || 0);
@@ -85,6 +90,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
     onSave({
       ...entry,
       mealType,
+      isSnack: isSnack || undefined,
       time: time || entry.time,
       name: name.trim() || entry.name,
       grams: cleanG,
@@ -108,26 +114,47 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
           className="px-4 py-3.5 flex items-center justify-between shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
-          <span className="text-sm font-extrabold">修改食物记录</span>
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-extrabold">修改食物记录</span>
+            <button
+              type="button"
+              onClick={() => setIsSnack((v) => !v)}
+              className="text-[10px] font-bold px-2 py-0.5 rounded-full transition active:scale-95"
+              style={
+                isSnack
+                  ? {
+                      backgroundColor: 'color-mix(in srgb, var(--t-carbs) 18%, transparent)',
+                      color: 'var(--t-carbs)',
+                      border: '1px solid color-mix(in srgb, var(--t-carbs) 34%, transparent)',
+                    }
+                  : {
+                      backgroundColor: 'var(--t-card-muted)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              {isSnack ? '已标零食' : '标为零食'}
+            </button>
+          </div>
           <button onClick={onClose} className="p-1.5 rounded-full t-card-muted">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-          <div className="grid grid-cols-5 gap-1">
-            {MEAL_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                onClick={() => setMealType(opt.value)}
-                className={`py-1.5 rounded-xl text-xs font-bold transition ${
-                  mealType === opt.value ? 't-btn-accent' : 't-card-muted'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<MealType>
+            options={MEAL_OPTIONS}
+            value={mealType}
+            onChange={setMealType}
+            surface="muted"
+            fullWidth
+            radiusClass="rounded-xl"
+            thumbRadiusClass="rounded-lg"
+            className="p-0.5 gap-1"
+            itemClassName="py-1.5 text-xs font-bold"
+            inactiveClassName="opacity-65 hover:opacity-100"
+            ariaLabel="餐次选择"
+          />
 
           <div className="grid grid-cols-12 gap-2">
             <div className="col-span-7">
@@ -176,9 +203,13 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
               <div className="text-xs font-bold">
                 综合推荐 {rec.recommendedGrams}g
               </div>
-              <div className="text-[10px] opacity-75 mt-0.5">
-                当日可用 {rec.dailyBudgetGrams}g · 国际健康份 {rec.intlStandardGrams}g
-                {rec.slotCarbCapGrams !== undefined && ` · 控糖上限 ${rec.slotCarbCapGrams}g`}
+              <div className="text-[10px] opacity-75 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                <span>常见一份 {entry.grams}g</span>
+                <span>标准参考份 {rec.intlStandardGrams}g</span>
+                <span>当日可用 {rec.dailyBudgetGrams}g</span>
+                {rec.slotCarbCapGrams !== undefined && (
+                  <span>控糖上限 {rec.slotCarbCapGrams}g</span>
+                )}
               </div>
             </div>
             {rec.recommendedGrams > 0 && (

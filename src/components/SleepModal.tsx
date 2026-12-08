@@ -4,6 +4,7 @@ import type { DailyBodyMetric, SleepQuality } from '../types/health';
 import { calcSleepHoursFromTimes, round1 } from '../utils/nutrition';
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { SegmentedControl } from './SegmentedControl';
 
 interface SleepModalProps {
   isOpen: boolean;
@@ -184,20 +185,19 @@ export const SleepModal: React.FC<SleepModalProps> = ({
         {/* 睡眠质量 */}
         <div className="space-y-1.5">
           <span className="text-[11px] opacity-60 block">睡眠质量</span>
-          <div className="grid grid-cols-4 gap-2">
-            {QUALITIES.map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => setQuality(q)}
-                className={`py-2 rounded-xl text-xs font-bold transition ${
-                  quality === q ? 't-btn-accent' : 't-card-muted'
-                }`}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<SleepQuality>
+            options={QUALITIES.map((q) => ({ value: q, label: q }))}
+            value={quality}
+            onChange={setQuality}
+            surface="muted"
+            fullWidth
+            radiusClass="rounded-xl"
+            thumbRadiusClass="rounded-lg"
+            className="p-0.5 gap-1"
+            itemClassName="py-2 text-xs font-bold"
+            inactiveClassName="opacity-65 hover:opacity-100"
+            ariaLabel="睡眠质量"
+          />
         </div>
 
         <button
