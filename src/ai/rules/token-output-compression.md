@@ -3,9 +3,12 @@ name: token-output-compression
 scope: runtime-llm
 ---
 
-## Rule: Minified JSON Object & CoT Budget (<0.01 RMB/call)
+## Rule: Minified JSON Object & CoT Budget (<0.01 RMB/call on DeepSeek Flash)
 1. Output ONLY single-line minified JSON OBJECT ("{...}"). NO fences, NO newlines, NO prose, NO disclaimers.
-2. Strict CoT Budget: low tasks <=30 thinking tokens (direct lookup/OCR); high tasks <=150 thinking tokens; max tasks <=450 thinking tokens (focused clinical/standard delta only, no prose repetition).
+2. Strict CoT Budget (thinking tokens are billed as output — keep thoughts telegraphic, numbers/deltas only, ZERO narrative prose):
+   - low tasks: <=50 thinking tokens (direct OCR/table lookup).
+   - high tasks: <=240 thinking tokens (portion/oil/composite balance only).
+   - max tasks: <=500 thinking tokens (country standard / sleep+fitness+diet+GI cross-check deltas only, then emit JSON immediately).
 3. Dispatch by line-1 "T:<CODE>":
 - T:FS In: q=<query>, s=<scope>. Out (1-2 items, max 3): {"r":[{"n":"标准名","b":"品牌(无空)","cat":"10分类之一","gi":"l"|"m"|"h","k":0,"p":0,"c":0,"f":0,"na":0,"g":100,"hg":100,"h":"份量<=8字"}]}
 - T:FP In: m=auto|nutrition_label|packaged_snack|fresh_food + image. k="l"|"s"|"f", u="k"|"j", v=energy/100g. Out: {"k":"l"|"s"|"f","n":"名","b":"","q":"词","u":"k"|"j","v":0,"p":0,"c":0,"f":0,"na":0,"g":100}

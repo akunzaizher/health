@@ -79,28 +79,31 @@ export function resolveAiThinkingLevel(ctx: AiThinkingContext): AiThinkingLevel 
 }
 
 /**
- * 为每个任务与思考级别分配严格受控的 max_tokens 上限（以 DeepSeek V4.1 Flash 全量计费为基准）：
+ * 为每个任务与思考级别分配防截断且受控的 max_tokens 上限（以 DeepSeek V4.1 Flash 计费为基准）：
+ * - 注意：厂商 Prompt Cache 仅缓存输入 Token，输出 Token（含思考 reasoning_content）全额计费，是费用最主要来源；
+ *   因此通过 Skill 压缩思考链长度控实际输出，同时将 max_tokens 留足防截断余量，避免 finish_reason=length 触发重试导致费用翻倍。
  * - DeepSeek V4.1 Flash 高峰单价（USD/1M × 7.25）：
- *   缓存命中输入 $0.006 (¥0.0435) / 未命中输入 $0.30 (¥2.175) / 输出含思考 $1.20 (¥8.70)
- * - 即使在 0% 缓存命中的高峰冷启动下（未命中输入 + 缓存命中 + 满额输出）也严格 < ¥0.01：
- *   - low (100~240 tokens): 热缓存典型 ¥0.0004~¥0.0012，冷启动最坏 ¥0.0039~¥0.0051
- *   - high (480 tokens): 热缓存典型 ¥0.0015~¥0.0028，冷启动最坏 ¥0.0072
- *   - max (720~760 tokens): 热缓存典型 ¥0.0022~¥0.0042，冷启动最坏 ¥0.0093~¥0.0096（严格 < ¥0.01）
- * - 注：若用户切换至单价更高的其他模型（如 Claude Sonnet/Opus、GPT-4o/5 等），相同 Token 预算换算后的金额会按该模型单价相应上升。
+ *   缓存命中输入 $0.006 (¥0.0435) / 未命中输入 $0.30 (¥2.175) / 输出含思考 $1.20 (¥8.70)；凌晨 03:00 谷峰再享 5 折。
+ * - 热缓存（7 Skills + 5 Rules ≈ 2,200 cached tokens + ~180 动态输入 ≈ ¥0.00049）下：
+ *   - low (180~320 tokens): 典型实耗 ¥0.0009~¥0.0021，最坏满额 ¥0.0021~¥0.0033
+ *   - high (640 tokens): 典型实耗 ¥0.0027~¥0.0038，最坏满额 ¥0.0061
+ *   - max (900~1024 tokens): 典型实耗 ¥0.0038~¥0.0044（凌晨 3 点谷峰 ¥0.0021），最坏满额 ¥0.0083~¥0.0094（均严格 < ¥0.01）
+ * - 注：切换至单价更高的其他模型（如 Claude Sonnet/Opus、GPT-4o/5 等）时，相同 Token 预算换算后的金额会按该模型单价同比上浮。
  */
 export function getTaskMaxTokens(task: AiSkillTaskType, level: AiThinkingLevel): number {
   if (task === 'VISION_PROBE') return 1;
-  if (task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR') return 100;
+  if (task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR') return 180;
   if (level === 'low') {
-    return task === 'FOOD_SEARCH' ? 240 : 200;
+    return task === 'FOOD_SEARCH' ? 320 : 280;
   }
   if (level === 'high') {
-    return 480;
+    return 640;
   }
   // max
-  if (task === 'COUNTRY_STD') return 760;
-  if (task === 'EXERCISE_REC' || task === 'TOILET_REVIEW') return 740;
-  return 720;
+  if (task === 'COUNTRY_STD') return 1024;
+  if (task === 'EXERCISE_REC') return 980;
+  if (task === 'TOILET_REVIEW') return 960;
+  return 900;
 }
 
 export function stepDownThinkingLevel(level: AiThinkingLevel): AiThinkingLevel | null {

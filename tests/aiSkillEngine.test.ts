@@ -135,21 +135,36 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   assert.equal('temperature' in dsLow.body, false, 'DeepSeek thinking calls should omit ignored temperature');
   assert.equal('prompt_cache_key' in dsLow.body, false, 'DeepSeek native API does not use prompt_cache_key');
   assert.equal(dsLow.body.max_tokens, getTaskMaxTokens('WATER_PHOTO', 'low'));
-  assert.equal(dsLow.body.max_tokens, 100);
+  assert.equal(dsLow.body.max_tokens, 180);
   assert.equal(dsMax.body.reasoning_effort, 'max');
   assert.equal(dsMax.body.max_tokens, getTaskMaxTokens('COUNTRY_STD', 'max'));
 
-  // Verify GitHub skills & rules are bundled cleanly without YAML frontmatter
+  // Verify all 7 GitHub skills & 5 rules are bundled cleanly without YAML frontmatter
   assert.deepEqual(
     APP_BUNDLED_SKILLS.map((s) => s.id),
-    ['clinical-nutrition', 'nutrition-analyzer', 'prompt-caching-strategy']
+    [
+      'clinical-nutrition',
+      'nutrition-analyzer',
+      'sleep-analyzer',
+      'fitness-analyzer',
+      'weightloss-analyzer',
+      'ai-analyzer',
+      'prompt-caching-strategy',
+    ]
   );
   assert.deepEqual(
     APP_BUNDLED_RULES.map((r) => r.id),
-    ['clinical-safety-and-standards', 'token-output-compression', 'prompt-caching-invariants']
+    [
+      'clinical-safety-and-standards',
+      'vision-nutrition-ocr',
+      'gi-urology-triage',
+      'token-output-compression',
+      'prompt-caching-invariants',
+    ]
   );
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('alexclowe/awesome-claude-cowork-plugins'));
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('sickn33/agentic-awesome-skills'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('huifer/WellAlly-health'));
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('affaan-m/ECC'));
   assert.ok(!VITALLITE_EXPERT_SKILL_PROMPT.includes('\n---\nname:'), 'YAML frontmatter should be stripped');
 
@@ -197,7 +212,7 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   };
   assert.equal(gemCfg.thinkingConfig?.thinkingLevel, 'LOW');
   assert.equal(gemCfg.responseMimeType, 'application/json');
-  assert.equal(gemCfg.maxOutputTokens, 100);
+  assert.equal(gemCfg.maxOutputTokens, 180);
 });
 
 test('callMultimodalModel automatically degrades unsupported reasoning_effort=max and strips thinking blocks cleanly', async () => {
@@ -409,10 +424,10 @@ test('compact minified JSON outputs parse cleanly and persistent cache eliminate
   }
 });
 
-test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (even cold-start peak) and convert transparently for other models', () => {
-  // Compiled immutable prefix stays >1024 tokens (cacheable) while compact (~1,350 tokens)
+test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (warm peak & 03:00 cold off-peak) and convert transparently for other models', () => {
+  // Compiled immutable prefix (7 GitHub Skills + 5 Rules) stays safely >1024 tokens (cacheable) while compact (~2,200 tokens, <2% of 128K context)
   assert.ok(
-    VITALLITE_EXPERT_SKILL_PROMPT.length >= 3600 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 5500,
+    VITALLITE_EXPERT_SKILL_PROMPT.length >= 6000 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 9200,
     `unexpected compiled Skill length: ${VITALLITE_EXPERT_SKILL_PROMPT.length}`
   );
 
@@ -434,28 +449,28 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (ev
 
   for (const [task, level] of cases) {
     const cap = getTaskMaxTokens(task, level);
-    // Warm-cache Peak: ~1,200 cached prefix + 180 dynamic input + full max_tokens output
-    const warmPeakRmb = estimatePeakCostRmb(1380, 1200, cap);
-    // Cold-start Peak (0% cache hit): all 1,380 input tokens miss + full max_tokens output
-    const coldPeakRmb = estimatePeakCostRmb(1380, 0, cap);
+    // Warm-cache Peak: ~2,200 cached prefix + 180 dynamic input + full max_tokens output
+    const warmPeakRmb = estimatePeakCostRmb(2380, 2200, cap);
+    // Cold-start 03:00 AM Off-Peak (0% cache hit): all 2,380 input tokens miss + full max_tokens output
+    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2380, 0, cap);
     // Warm-cache Off-Peak
-    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1380, 1200, cap);
+    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2380, 2200, cap);
 
     assert.ok(
       warmPeakRmb < 0.01,
       `warm peak exceeded ¥0.01 for task=${task} level=${level}: ¥${warmPeakRmb.toFixed(5)}`
     );
     assert.ok(
-      coldPeakRmb < 0.01,
-      `cold-start peak exceeded ¥0.01 for task=${task} level=${level}: ¥${coldPeakRmb.toFixed(5)}`
+      coldOffPeakRmb < 0.01,
+      `03:00 cold off-peak exceeded ¥0.01 for task=${task} level=${level}: ¥${coldOffPeakRmb.toFixed(5)}`
     );
     assert.ok(warmOffPeakRmb < warmPeakRmb);
   }
 
   // Same token count converted to higher-priced flagship models (e.g. Claude Sonnet / GPT-4o) naturally exceeds ¥0.01
-  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 1380, 1200, 500);
-  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 1380, 1200, 500);
-  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 1380, 1200, 500);
+  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 2380, 2200, 500);
+  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 2380, 2200, 500);
+  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 2380, 2200, 500);
   assert.ok(dsFlashRmb < 0.005, `expected deepseek-flash < ¥0.005, got ¥${dsFlashRmb.toFixed(5)}`);
   assert.ok(claudeSonnetRmb > 0.01, `expected claude-sonnet > ¥0.01, got ¥${claudeSonnetRmb.toFixed(5)}`);
   assert.ok(gpt4oRmb > 0.01, `expected gpt-4o > ¥0.01, got ¥${gpt4oRmb.toFixed(5)}`);

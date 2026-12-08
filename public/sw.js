@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vitallite-v15';
+const CACHE_NAME = 'vitallite-v16';
 const CORE_ASSETS = [
   '/',
   '/index.html',
