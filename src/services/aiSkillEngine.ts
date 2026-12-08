@@ -267,6 +267,7 @@ export interface ModelParamCompat {
   noPromptCacheKey?: boolean;
   useMaxCompletionTokens?: boolean;
   noTemperature?: boolean;
+  noImageDetail?: boolean;
   noAnthropicThinking?: boolean;
   noAnthropicCacheControl?: boolean;
   noGeminiThinkingConfig?: boolean;
@@ -342,6 +343,14 @@ export function applyCompatFallbackFromError(
       /unsupported|not supported|invalid|only.*default|cannot/i.test(errBody)
     ) {
       cur.noTemperature = true;
+      changed = true;
+    }
+    if (
+      !cur.noImageDetail &&
+      /\bdetail\b/i.test(errBody) &&
+      /image_url|unknown|unrecognized|unsupported|invalid/i.test(errBody)
+    ) {
+      cur.noImageDetail = true;
       changed = true;
     }
   } else if (model.provider === 'anthropic') {
@@ -486,10 +495,17 @@ export function buildSkillProviderRequest(params: {
 
   // OpenAI 兼容协议（含 DeepSeek V4 / V4.1 Flash、OpenAI GPT-5/o3、各类兼容中转）
   const endpoint = normalizeModelEndpoint('openai_compatible', model.endpoint, model.model);
+  const imageDetail =
+    task === 'WATER_PHOTO' || task === 'HANDWRITING_OCR' ? 'low' : 'auto';
   const userContent: string | Array<Record<string, unknown>> = dataUrl
     ? [
         { type: 'text', text: userPrompt },
-        { type: 'image_url', image_url: { url: dataUrl } },
+        {
+          type: 'image_url',
+          image_url: compat.noImageDetail
+            ? { url: dataUrl }
+            : { url: dataUrl, detail: imageDetail },
+        },
       ]
     : userPrompt;
 

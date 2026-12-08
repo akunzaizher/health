@@ -86,7 +86,7 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     setVisionHintKind('none');
     setIsScanning(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 640);
+      const dataUrl = await compressImageToDataUrl(file, 448, 0.7);
       const res = await analyzeWaterPhoto(dataUrl, visionSettings);
       onChangeDelta(res.estimatedMl);
       setLastAutoResult(res);

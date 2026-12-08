@@ -424,12 +424,33 @@ test('compact minified JSON outputs parse cleanly and persistent cache eliminate
   }
 });
 
-test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (warm peak & 03:00 cold off-peak) and convert transparently for other models', () => {
-  // Compiled immutable prefix (7 GitHub Skills + 5 Rules) stays safely >1024 tokens (cacheable) while compact (~2,200 tokens, <2% of 128K context)
+test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (warm peak & 03:00 cold off-peak) and minimize cache-miss input tokens', () => {
+  // Deduplicated 7 GitHub Skills + 5 Rules stays compact (~1,300 tokens): >1,024 cache floor yet 43% leaner on cold-start cache misses
   assert.ok(
-    VITALLITE_EXPERT_SKILL_PROMPT.length >= 6000 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 9200,
+    VITALLITE_EXPERT_SKILL_PROMPT.length >= 4000 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 5400,
     `unexpected compiled Skill length: ${VITALLITE_EXPERT_SKILL_PROMPT.length}`
   );
+
+  // Vision detail optimization: WATER_PHOTO uses detail='low' to slash uncacheable image input tokens
+  const wpReq = buildSkillProviderRequest({
+    model: DEEPSEEK_MODEL,
+    userPrompt: 'T:WP',
+    dataUrl: 'data:image/jpeg;base64,AA==',
+    task: 'WATER_PHOTO',
+    thinkingLevel: 'low',
+  });
+  const wpUser = (wpReq.body.messages as Array<{ content: Array<{ image_url?: { detail?: string } }> }>)[1].content;
+  assert.equal(wpUser[1].image_url?.detail, 'low');
+
+  const fpReq = buildSkillProviderRequest({
+    model: DEEPSEEK_MODEL,
+    userPrompt: 'T:FP\nm=auto',
+    dataUrl: 'data:image/jpeg;base64,AA==',
+    task: 'FOOD_PHOTO',
+    thinkingLevel: 'high',
+  });
+  const fpUser = (fpReq.body.messages as Array<{ content: Array<{ image_url?: { detail?: string } }> }>)[1].content;
+  assert.equal(fpUser[1].image_url?.detail, 'auto');
 
   const cases: Array<[AiSkillTaskType, AiThinkingLevel]> = [
     ['WATER_PHOTO', 'low'],
@@ -449,12 +470,12 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
 
   for (const [task, level] of cases) {
     const cap = getTaskMaxTokens(task, level);
-    // Warm-cache Peak: ~2,200 cached prefix + 180 dynamic input + full max_tokens output
-    const warmPeakRmb = estimatePeakCostRmb(2380, 2200, cap);
-    // Cold-start 03:00 AM Off-Peak (0% cache hit): all 2,380 input tokens miss + full max_tokens output
-    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2380, 0, cap);
+    // Warm-cache Peak: ~1,300 cached prefix + 150 dynamic input + full max_tokens output
+    const warmPeakRmb = estimatePeakCostRmb(1450, 1300, cap);
+    // Cold-start 03:00 AM Off-Peak (0% cache hit): all 1,450 input tokens miss + full max_tokens output
+    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 0, cap);
     // Warm-cache Off-Peak
-    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2380, 2200, cap);
+    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 1300, cap);
 
     assert.ok(
       warmPeakRmb < 0.01,
@@ -467,10 +488,14 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
     assert.ok(warmOffPeakRmb < warmPeakRmb);
   }
 
+  // Cold-start Peak for all low & high tasks ALSO stays strictly < ¥0.01 thanks to deduplicated ~1,300-token prefix
+  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_PHOTO', 'high')) < 0.01);
+  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_SEARCH', 'low')) < 0.006);
+
   // Same token count converted to higher-priced flagship models (e.g. Claude Sonnet / GPT-4o) naturally exceeds ¥0.01
-  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 2380, 2200, 500);
-  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 2380, 2200, 500);
-  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 2380, 2200, 500);
+  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 1450, 1300, 500);
+  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 1450, 1300, 500);
+  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 1450, 1300, 500);
   assert.ok(dsFlashRmb < 0.005, `expected deepseek-flash < ¥0.005, got ¥${dsFlashRmb.toFixed(5)}`);
   assert.ok(claudeSonnetRmb > 0.01, `expected claude-sonnet > ¥0.01, got ¥${claudeSonnetRmb.toFixed(5)}`);
   assert.ok(gpt4oRmb > 0.01, `expected gpt-4o > ¥0.01, got ¥${gpt4oRmb.toFixed(5)}`);

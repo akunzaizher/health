@@ -528,7 +528,11 @@ export async function searchFoodNutritionWithAI(
   return results;
 }
 
-export function compressImageToDataUrl(file: File, maxDim = 1024): Promise<string> {
+export function compressImageToDataUrl(
+  file: File,
+  maxDim = 640,
+  quality = 0.74
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('读取图片失败'));
@@ -546,7 +550,7 @@ export function compressImageToDataUrl(file: File, maxDim = 1024): Promise<strin
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.src = reader.result as string;
     };

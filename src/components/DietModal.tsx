@@ -439,8 +439,9 @@ export const DietModal: React.FC<DietModalProps> = ({
     setVisionUnsupportedHit(false);
     setIsAnalyzing(true);
     try {
-      const maxDim = scanMode === 'nutrition_label' || scanMode === 'auto' ? 896 : 768;
-      const dataUrl = await compressImageToDataUrl(file, maxDim);
+      const maxDim = scanMode === 'nutrition_label' ? 768 : 576;
+      const quality = scanMode === 'nutrition_label' ? 0.78 : 0.74;
+      const dataUrl = await compressImageToDataUrl(file, maxDim, quality);
       setPreviewUrl(dataUrl);
       const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods);
       applyPhotoResult(res);

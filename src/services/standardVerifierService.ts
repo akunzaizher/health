@@ -334,34 +334,37 @@ export async function verifyToiletHealthWithAI(params: {
     );
 
   const bowelDesc =
-    bowelLogs.length === 0
-      ? '无'
-      : bowelLogs
+    bowelLogs.length > 0
+      ? bowelLogs
           .map(
             (b) =>
               `${b.time}:${STOOL_FORM_META[b.form].label}/${STOOL_COLOR_META[b.color].label}${
                 b.feeling ? `/${BOWEL_FEELING_META[b.feeling]}` : ''
               }`
           )
-          .join(';');
+          .join(';')
+      : '';
 
   const foodDesc =
     params.dayFoods.length > 0
       ? params.dayFoods
-          .slice(0, 12)
+          .slice(0, 8)
           .map((f) => `${f.name}${f.grams}g`)
           .join(',')
-      : '无';
+      : '';
   const prevFoodDesc =
     params.prevDayFoods.length > 0
       ? params.prevDayFoods
-          .slice(0, 8)
+          .slice(0, 5)
           .map((f) => f.name)
           .join(',')
-      : '无';
+      : '';
 
   const genderCode = params.gender === 'male' ? 'M' : 'F';
-  const prompt = `T:TR\nc=${country.code}(${country.name})|g=${genderCode}|a=${params.age}|ur=${rec.urinationMin}-${rec.urinationMax}|br=${rec.bowelMinToday}-${rec.bowelMaxToday}|u=${urination}|w=${waterMl}|bl=${bowelDesc}|df=${foodDesc}|pf=${prevFoodDesc}`;
+  const blSeg = bowelDesc ? `|bl=${bowelDesc}` : '';
+  const dfSeg = foodDesc ? `|df=${foodDesc}` : '';
+  const pfSeg = prevFoodDesc ? `|pf=${prevFoodDesc}` : '';
+  const prompt = `T:TR\nc=${country.code}(${country.name})|g=${genderCode}|a=${params.age}|ur=${rec.urinationMin}-${rec.urinationMax}|br=${rec.bowelMinToday}-${rec.bowelMaxToday}|u=${urination}|w=${waterMl}${blSeg}${dfSeg}${pfSeg}`;
 
   const rawText = await callMultimodalModel(prompt, model, undefined, {
     task: 'TOILET_REVIEW',
@@ -526,17 +529,17 @@ export async function getAiExerciseRecommendation(params: {
   const foodSummary =
     dayFoods.length > 0
       ? dayFoods
-          .slice(0, 10)
+          .slice(0, 8)
           .map((f) => `${f.name}${f.grams}g(${f.calories}k)`)
           .join(',')
-      : '无';
+      : '';
   const exSummary =
     dayExercises.length > 0
       ? dayExercises
-          .slice(0, 6)
+          .slice(0, 5)
           .map((e) => `${e.name}${e.durationMin}m(${e.caloriesBurned}k)`)
           .join(',')
-      : '无';
+      : '';
 
   const goalsParts: string[] = [];
   if (profile.healthGoals?.targetWeightKg) goalsParts.push(`w${profile.healthGoals.targetWeightKg}`);
@@ -547,11 +550,14 @@ export async function getAiExerciseRecommendation(params: {
   const bfSeg = profile.bodyFatPct !== undefined ? `|bf=${profile.bodyFatPct}` : '';
   const waSeg = profile.waistCm !== undefined ? `|wa=${profile.waistCm}` : '';
   const glSeg = goalsParts.length > 0 ? `|gl=${goalsParts.join(',')}` : '';
+  const fdSeg = foodSummary ? `|fd=${foodSummary}` : '';
+  const exSeg = exSummary ? `|ex=${exSummary}` : '';
   const slSeg = scientificRec.sleepHours
-    ? `${scientificRec.sleepHours}h(${scientificRec.sleepQuality ?? '-'})`
-    : '无';
+    ? `|sl=${scientificRec.sleepHours}h(${scientificRec.sleepQuality ?? '-'})`
+    : '';
+  const giSeg = scientificRec.giCautionActive ? '|gi=1' : '';
 
-  const prompt = `T:ER\nc=${country.code}(${country.name})|g=${genderCode}|a=${profile.age ?? 25}|h=${profile.heightCm}|w=${profile.weightKg}|bmi=${scientificRec.bmiValue}(${scientificRec.bmiStatus})${bfSeg}${waSeg}${glSeg}|gd=${scientificRec.guidelineSource}|tg=k${targets.calories},w${targets.waterMl}|in=k${scientificRec.dayIntakeKcal},p${scientificRec.dayIntakeProtein},cb${scientificRec.dayIntakeCarbs},f${scientificRec.dayIntakeFat},na${scientificRec.dayIntakeSodiumMg},sn${scientificRec.daySnackKcal},ln${scientificRec.dayLateNightKcal}|fd=${foodSummary}|st=${scientificRec.completedSteps}(${scientificRec.completedStepKcal}k)|ex=${exSummary}|sl=${slSeg}|wt=${scientificRec.waterMl}|gi=${scientificRec.giCautionActive ? 1 : 0}|7d=s${scientificRec.recentContext.avgDailySteps},m${scientificRec.recentContext.avgDailyExerciseMin},hl${scientificRec.recentContext.consecutiveHighLoadDays}|rb=s${scientificRec.recommendedSteps},m${scientificRec.recommendedActiveMin},k${scientificRec.recommendedTotalKcal},w${scientificRec.recommendedWaterMl}`;
+  const prompt = `T:ER\nc=${country.code}(${country.name})|g=${genderCode}|a=${profile.age ?? 25}|h=${profile.heightCm}|w=${profile.weightKg}|bmi=${scientificRec.bmiValue}(${scientificRec.bmiStatus})${bfSeg}${waSeg}${glSeg}|gd=${scientificRec.guidelineSource}|tg=k${targets.calories},w${targets.waterMl}|in=k${scientificRec.dayIntakeKcal},p${scientificRec.dayIntakeProtein},cb${scientificRec.dayIntakeCarbs},f${scientificRec.dayIntakeFat},na${scientificRec.dayIntakeSodiumMg},sn${scientificRec.daySnackKcal},ln${scientificRec.dayLateNightKcal}${fdSeg}|st=${scientificRec.completedSteps}(${scientificRec.completedStepKcal}k)${exSeg}${slSeg}|wt=${scientificRec.waterMl}${giSeg}|7d=s${scientificRec.recentContext.avgDailySteps},m${scientificRec.recentContext.avgDailyExerciseMin},hl${scientificRec.recentContext.consecutiveHighLoadDays}|rb=s${scientificRec.recommendedSteps},m${scientificRec.recommendedActiveMin},k${scientificRec.recommendedTotalKcal},w${scientificRec.recommendedWaterMl}`;
 
   const rawText = await callMultimodalModel(prompt, model, undefined, {
     task: 'EXERCISE_REC',

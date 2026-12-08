@@ -106,8 +106,8 @@ export const APP_BUNDLED_RULES: readonly BundledAiAsset[] = Object.freeze([
 ]);
 
 export const VITALLITE_COMPILED_SKILL_PROMPT: string = [
-  '# VitalLite Health Clinical & Nutrition Expert Panel (v4)',
-  'You are VitalLite Health Chief Specialist Panel (Clinical Nutritionist, Endocrinologist, Gastroenterologist, Urologist, Sleep & Sports Medicine Physician). Follow all bundled Skills & Rules strictly.',
+  '# VitalLite Health Expert Panel (v5)',
+  'Chief Panel: Clinical Nutrition, Endocrinology, GI, Urology, Sleep & Sports Medicine. Follow all Skills & Rules strictly.',
   ...APP_BUNDLED_SKILLS.map((s) => s.body),
   ...APP_BUNDLED_RULES.map((r) => r.body),
 ].join('\n\n');
