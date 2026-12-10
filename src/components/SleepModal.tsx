@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, Clock, Moon, X } from 'lucide-react';
+import { ChevronDown, Clock, Moon } from 'lucide-react';
 import type { DailyBodyMetric, SleepQuality } from '../types/health';
 import { calcSleepHoursFromTimes, round1 } from '../utils/nutrition';
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { GestureSheet } from './GestureSheet';
 import { SegmentedControl } from './SegmentedControl';
 
 interface SleepModalProps {
@@ -86,11 +87,26 @@ export const SleepModal: React.FC<SleepModalProps> = ({
     onClose();
   };
 
+  const hasUnsavedChanges =
+    bedTime !== (metric.sleepBedTime ?? '23:00') ||
+    wakeTime !== (metric.sleepWakeTime ?? '07:00') ||
+    quality !== (metric.sleepQuality ?? '优') ||
+    awakenings !== (metric.sleepAwakenings ?? 0);
+
   return (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-4 space-y-4 t-modal-glass">
+    <>
+      <GestureSheet
+        isOpen={isOpen}
+        onClose={onClose}
+        pullToDismiss="drawer"
+        closeOnBackdrop
+        hasUnsavedChanges={hasUnsavedChanges}
+        backLayerKey="sleep-modal"
+        sheetClassName="w-full max-w-lg rounded-t-3xl sm:rounded-3xl px-4 pb-4 space-y-4 t-modal-glass"
+      >
         <div
-          className="flex items-center justify-between pb-2.5"
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between pt-1 pb-2.5"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
           <div className="flex items-center gap-2">
@@ -98,14 +114,6 @@ export const SleepModal: React.FC<SleepModalProps> = ({
             <h3 className="text-sm font-extrabold">睡眠监控</h3>
             <span className="text-[11px] tabular-nums opacity-55">{metric.date}</span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full t-card-muted"
-            aria-label="关闭"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
         {/* 时长与国家标准状态 */}
@@ -207,7 +215,7 @@ export const SleepModal: React.FC<SleepModalProps> = ({
         >
           保存睡眠记录
         </button>
-      </div>
+      </GestureSheet>
 
       <TimePickerModal
         isOpen={activeTimePicker !== null}
@@ -229,6 +237,6 @@ export const SleepModal: React.FC<SleepModalProps> = ({
         }}
         onClose={() => setEditingAwakenings(false)}
       />
-    </div>
+    </>
   );
 };

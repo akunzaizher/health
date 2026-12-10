@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Clock, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, Trash2 } from 'lucide-react';
 import type { FoodLogEntry, MealType, NutritionPer100g } from '../types/health';
 import {
   calculateRecommendedServing,
@@ -8,10 +8,14 @@ import {
   scaleNutrition,
   type MealCarbSlotStatus,
 } from '../utils/nutrition';
+import { formatServingRecommendationView } from '../utils/servingCopy';
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { AppImeKeyboard } from './AppImeKeyboard';
+import { GestureSheet } from './GestureSheet';
+import { ElasticScrollView } from './ElasticScrollView';
 import { SegmentedControl } from './SegmentedControl';
+import { useModalBackLayer } from '../utils/modalBackStack';
 
 interface EditFoodModalProps {
   entry: FoodLogEntry;
@@ -107,11 +111,39 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
     onClose();
   };
 
+  const initialMealType: MealType = entry.mealType === 'snack' ? 'lunch' : entry.mealType;
+  const initialIsSnack = Boolean(
+    entry.isSnack || entry.mealType === 'snack' || entry.source === 'snack_photo'
+  );
+  const hasUnsavedChanges =
+    mealType !== initialMealType ||
+    isSnack !== initialIsSnack ||
+    name.trim() !== entry.name.trim() ||
+    time !== entry.time ||
+    Math.round(gramsNum) !== Math.round(entry.grams) ||
+    per100g.kcal !== entry.per100g.kcal ||
+    per100g.protein !== entry.per100g.protein ||
+    per100g.carbs !== entry.per100g.carbs ||
+    per100g.fat !== entry.per100g.fat;
+
+  useModalBackLayer(nameImeOpen, () => setNameImeOpen(false), 'edit-food-ime');
+
   return (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass">
+    <>
+      <GestureSheet
+        isOpen={true}
+        onClose={onClose}
+        pullToDismiss="drawer"
+        closeOnBackdrop
+        hasUnsavedChanges={hasUnsavedChanges}
+        backLayerKey="edit-food-modal"
+        sheetClassName={`w-full max-w-lg ${
+          nameImeOpen ? 'max-h-[92dvh] sm:max-h-[90vh]' : 'max-h-[78dvh] sm:max-h-[80vh]'
+        } transition-[max-height] duration-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass`}
+      >
         <div
-          className="px-4 py-3.5 flex items-center justify-between shrink-0"
+          data-sheet-drag-zone="true"
+          className="px-4 pt-1 pb-3 flex items-center justify-between shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
           <div className="flex items-center gap-2">
@@ -136,12 +168,9 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
               {isSnack ? '已标零食' : '标为零食'}
             </button>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-full t-card-muted">
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3.5">
           <SegmentedControl<MealType>
             options={MEAL_OPTIONS}
             value={mealType}
@@ -197,30 +226,45 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
             </div>
           </div>
 
-          {/* 综合推荐食用量（结合本时段稳糖碳水） */}
-          <div className="t-pill-soft rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <div className="min-w-0 tabular-nums">
-              <div className="text-xs font-bold">
-                综合推荐 {rec.recommendedGrams}g
-              </div>
-              <div className="text-[10px] opacity-75 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
-                <span>常见一份 {entry.grams}g</span>
-                <span>标准参考份 {rec.intlStandardGrams}g</span>
-                <span>当日可用 {rec.dailyBudgetGrams}g</span>
-                {rec.slotCarbCapGrams !== undefined && (
-                  <span>控糖上限 {rec.slotCarbCapGrams}g</span>
+          {/* 本餐建议食用量（结合本时段稳糖碳水） */}
+          {(() => {
+            const recView = formatServingRecommendationView({
+              rec,
+              per100g: entry.per100g,
+              baseGrams: entry.grams,
+              baseRole: 'edit',
+            });
+            return (
+              <div className="t-pill-soft rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0 tabular-nums">
+                  <div className="text-xs font-bold">{recView.headline}</div>
+                  <div className="text-[10px] opacity-80 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                    {recView.details.map((d, idx) => (
+                      <span
+                        key={idx}
+                        className={d.emphasize ? 'font-bold' : undefined}
+                        style={
+                          d.emphasize && recView.limitingFactor !== 'dietary'
+                            ? { color: 'var(--t-danger)' }
+                            : undefined
+                        }
+                      >
+                        {d.text}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {rec.recommendedGrams > 0 && (
+                  <button
+                    onClick={() => setGrams(String(rec.recommendedGrams))}
+                    className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0"
+                  >
+                    采用
+                  </button>
                 )}
               </div>
-            </div>
-            {rec.recommendedGrams > 0 && (
-              <button
-                onClick={() => setGrams(String(rec.recommendedGrams))}
-                className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0"
-              >
-                采用
-              </button>
-            )}
-          </div>
+            );
+          })()}
 
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -262,7 +306,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
             <div
               className="px-3 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 tabular-nums"
               style={{
-                backgroundColor: 'rgba(201,68,58,0.14)',
+                backgroundColor: 'var(--t-danger-soft)',
                 color: 'var(--t-danger)',
               }}
             >
@@ -324,7 +368,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
               保存修改
             </button>
           </div>
-        </div>
+        </ElasticScrollView>
         <AppImeKeyboard
           isOpen={nameImeOpen}
           value={name}
@@ -333,7 +377,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
           onSubmit={() => setNameImeOpen(false)}
           submitLabel="完成"
         />
-      </div>
+      </GestureSheet>
       <TimePickerModal
         isOpen={timePickerOpen}
         initialTime={time}
@@ -409,6 +453,6 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
         }}
         onClose={() => setActiveMetric(null)}
       />
-    </div>
+    </>
   );
 };

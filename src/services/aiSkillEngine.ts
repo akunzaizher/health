@@ -402,7 +402,8 @@ export function resetModelParamCompatForTests(): void {
 export function applyCompatFallbackFromError(
   model: Pick<VisionModelItem, 'provider' | 'endpoint' | 'model'>,
   errBody: string,
-  level: AiThinkingLevel
+  level: AiThinkingLevel,
+  sentBody?: Record<string, unknown>
 ): boolean {
   const key = getModelCompatKey(model);
   const cur: ModelParamCompat = { ...(modelCompatMap.get(key) ?? {}) };
@@ -412,7 +413,7 @@ export function applyCompatFallbackFromError(
     if (
       !cur.noWebSearch &&
       /web_search|\btools\b/i.test(errBody) &&
-      /unknown|unrecognized|unsupported|unexpected|not allowed|invalid|variant/i.test(errBody)
+      /unknown|unrecognized|unsupported|unexpected|not allowed|invalid|variant|unprocessable|extra/i.test(errBody)
     ) {
       cur.noWebSearch = true;
       changed = true;
@@ -429,7 +430,7 @@ export function applyCompatFallbackFromError(
     } else if (
       !cur.noReasoningEffort &&
       /reasoning_effort/i.test(errBody) &&
-      /unknown|unrecognized|unsupported|unexpected|not allowed|extra_forbidden|invalid/i.test(errBody)
+      /unknown|unrecognized|unsupported|unexpected|not allowed|extra_forbidden|invalid|unprocessable/i.test(errBody)
     ) {
       cur.noReasoningEffort = true;
       changed = true;
@@ -437,7 +438,7 @@ export function applyCompatFallbackFromError(
     if (
       !cur.noThinkingObject &&
       /\bthinking\b/i.test(errBody) &&
-      /unknown|unrecognized|unsupported|unexpected|not allowed|extra_forbidden|invalid/i.test(errBody)
+      /unknown|unrecognized|unsupported|unexpected|not allowed|extra_forbidden|invalid|unprocessable/i.test(errBody)
     ) {
       cur.noThinkingObject = true;
       changed = true;
@@ -470,6 +471,29 @@ export function applyCompatFallbackFromError(
       cur.noImageDetail = true;
       changed = true;
     }
+
+    // 兜底：部分接口对 400 / 422 仅返回笼统错误信息（未指明具体字段），按安全优先级逐项剥离扩展参数
+    if (!changed && sentBody) {
+      if (!cur.noWebSearch && 'tools' in sentBody) {
+        cur.noWebSearch = true;
+        changed = true;
+      } else if (!cur.noResponseFormat && 'response_format' in sentBody) {
+        cur.noResponseFormat = true;
+        changed = true;
+      } else if (!cur.noReasoningEffort && 'reasoning_effort' in sentBody) {
+        cur.noReasoningEffort = true;
+        changed = true;
+      } else if (!cur.noThinkingObject && 'thinking' in sentBody) {
+        cur.noThinkingObject = true;
+        changed = true;
+      } else if (!cur.noPromptCacheKey && 'prompt_cache_key' in sentBody) {
+        cur.noPromptCacheKey = true;
+        changed = true;
+      } else if (!cur.noTemperature && 'temperature' in sentBody) {
+        cur.noTemperature = true;
+        changed = true;
+      }
+    }
   } else if (model.provider === 'anthropic') {
     if (
       !cur.noAnthropicThinking &&
@@ -483,6 +507,15 @@ export function applyCompatFallbackFromError(
       cur.noAnthropicCacheControl = true;
       changed = true;
     }
+    if (!changed && sentBody) {
+      if (!cur.noAnthropicThinking && ('thinking' in sentBody || 'output_config' in sentBody)) {
+        cur.noAnthropicThinking = true;
+        changed = true;
+      } else if (!cur.noAnthropicCacheControl) {
+        cur.noAnthropicCacheControl = true;
+        changed = true;
+      }
+    }
   } else if (model.provider === 'gemini') {
     if (
       !cur.noGeminiThinkingConfig &&
@@ -494,6 +527,15 @@ export function applyCompatFallbackFromError(
     if (!cur.noGeminiJsonMode && /responseMimeType|response_mime_type/i.test(errBody)) {
       cur.noGeminiJsonMode = true;
       changed = true;
+    }
+    if (!changed && sentBody) {
+      if (!cur.noGeminiThinkingConfig) {
+        cur.noGeminiThinkingConfig = true;
+        changed = true;
+      } else if (!cur.noGeminiJsonMode) {
+        cur.noGeminiJsonMode = true;
+        changed = true;
+      }
     }
   }
 
@@ -521,9 +563,10 @@ export function buildSkillProviderRequest(params: {
   maxTokensOverride?: number;
   isPeak?: boolean;
   enableWebSearch?: boolean;
+  disableThinking?: boolean;
   compat?: ModelParamCompat;
 }): BuiltProviderPayload {
-  const { model, userPrompt, dataUrl, task, thinkingLevel } = params;
+  const { model, userPrompt, dataUrl, task, thinkingLevel, disableThinking } = params;
   const compat = params.compat ?? getModelParamCompat(model);
   const apiKey = sanitizeApiKey(model.apiKey);
   const maxTokens =
@@ -549,7 +592,7 @@ export function buildSkillProviderRequest(params: {
     if (!compat.noGeminiJsonMode) {
       generationConfig.responseMimeType = 'application/json';
     }
-    if (!compat.noGeminiThinkingConfig) {
+    if (!disableThinking && !compat.noGeminiThinkingConfig) {
       generationConfig.thinkingConfig = {
         thinkingLevel:
           thinkingLevel === 'max' ? 'HIGH' : thinkingLevel === 'high' ? 'MEDIUM' : 'LOW',
@@ -597,7 +640,7 @@ export function buildSkillProviderRequest(params: {
       messages: [{ role: 'user', content }],
     };
 
-    if (!compat.noAnthropicThinking) {
+    if (!disableThinking && !compat.noAnthropicThinking) {
       body.thinking = { type: 'adaptive' };
       body.output_config = { effort: thinkingLevel };
     }
@@ -647,7 +690,7 @@ export function buildSkillProviderRequest(params: {
   const deepSeek = isDeepSeekModel(model);
 
   // DeepSeek 思考模式下 temperature 无效，仅非 DeepSeek 协议发送低温度
-  if (!deepSeek && !compat.noTemperature) {
+  if ((!deepSeek || disableThinking) && !compat.noTemperature) {
     body.temperature = 0.1;
   }
 
@@ -658,11 +701,11 @@ export function buildSkillProviderRequest(params: {
   const effectiveEffort =
     thinkingLevel === 'max' && compat.downgradeMaxToHigh ? 'high' : thinkingLevel;
 
-  if (!compat.noReasoningEffort) {
+  if (!disableThinking && !compat.noReasoningEffort) {
     body.reasoning_effort = effectiveEffort;
   }
   if (deepSeek && !compat.noThinkingObject) {
-    body.thinking = { type: 'enabled' };
+    body.thinking = { type: disableThinking ? 'disabled' : 'enabled' };
   }
   if (deepSeek && params.enableWebSearch && !compat.noWebSearch) {
     body.tools = [{ type: 'web_search' }];

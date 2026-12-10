@@ -1,7 +1,237 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Calendar, Check, Delete, Keyboard, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, Delete, Keyboard } from 'lucide-react';
 import { getBirthDateBounds, MAX_SELECTABLE_AGE } from '../utils/nutrition';
+import {
+  getCanonicalInfiniteScrollTop,
+  getInfiniteWheelCopyCount,
+  recenterInfiniteScrollTop,
+  resolveInfiniteWheelIndex,
+} from '../utils/infiniteWheelMath';
+import { GestureSheet } from './GestureSheet';
+
+const WHEEL_ITEM_H = 36;
+const WHEEL_VISIBLE_ROWS = 5;
+const WHEEL_VIEWPORT_H = WHEEL_ITEM_H * WHEEL_VISIBLE_ROWS; // 180px
+const WHEEL_PAD_Y = WHEEL_ITEM_H * 2; // 72px
+
+interface InfiniteBirthWheelColumnProps {
+  label: string;
+  items: number[];
+  value: number | null;
+  fallbackValue: number;
+  syncNonce: number;
+  onChange: (val: number) => void;
+}
+
+/**
+ * 无限上下循环滚动滚轮列（支持丝滑惯性无限循环 + 居中吸附 + 点击直达）
+ */
+const InfiniteBirthWheelColumn: React.FC<InfiniteBirthWheelColumnProps> = ({
+  label,
+  items,
+  value,
+  fallbackValue,
+  syncNonce,
+  onChange,
+}) => {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
+  const isJumpingRef = useRef(false);
+  const isTouchingRef = useRef(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const copies = useMemo(() => getInfiniteWheelCopyCount(items.length), [items.length]);
+  const repeatedItems = useMemo(() => {
+    const out: Array<{ val: number; flatIdx: number }> = [];
+    for (let c = 0; c < copies; c++) {
+      for (let i = 0; i < items.length; i++) {
+        out.push({ val: items[i], flatIdx: c * items.length + i });
+      }
+    }
+    return out;
+  }, [copies, items]);
+
+  const itemsSig = `${items.length}:${items[0] ?? ''}:${items[items.length - 1] ?? ''}`;
+
+  // 初始化、切回滚轮模式或可选范围变化（如切换月份天数变化）时精准居中定位
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || items.length === 0) return;
+    const targetVal = valueRef.current ?? fallbackValue;
+    let idx = items.indexOf(targetVal);
+    if (idx < 0) {
+      // 找最接近的合法值
+      let bestIdx = 0;
+      let bestDiff = Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const diff = Math.abs(items[i] - targetVal);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      idx = bestIdx;
+    }
+
+    isJumpingRef.current = true;
+    el.scrollTop = getCanonicalInfiniteScrollTop(idx, items.length, WHEEL_ITEM_H);
+    const raf1 = requestAnimationFrame(() => {
+      const raf2 = requestAnimationFrame(() => {
+        isJumpingRef.current = false;
+      });
+      void raf2;
+    });
+    return () => cancelAnimationFrame(raf1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncNonce, itemsSig]);
+
+  useEffect(() => {
+    return () => {
+      if (snapTimerRef.current !== null) {
+        window.clearTimeout(snapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleSnap = () => {
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+    }
+    snapTimerRef.current = window.setTimeout(() => {
+      snapTimerRef.current = null;
+      if (isTouchingRef.current) return;
+      const el = scrollerRef.current;
+      if (!el || items.length === 0) return;
+      const { flatIndex, logicalIndex } = resolveInfiniteWheelIndex(
+        el.scrollTop,
+        items.length,
+        WHEEL_ITEM_H
+      );
+      const targetTop = flatIndex * WHEEL_ITEM_H;
+      if (Math.abs(el.scrollTop - targetTop) > 0.8) {
+        el.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+      const nextVal = items[logicalIndex];
+      if (nextVal !== undefined && nextVal !== valueRef.current) {
+        onChangeRef.current(nextVal);
+      }
+    }, 105);
+  };
+
+  const handleScroll = () => {
+    const el = scrollerRef.current;
+    if (!el || isJumpingRef.current || items.length === 0) return;
+
+    const recentered = recenterInfiniteScrollTop(el.scrollTop, items.length, WHEEL_ITEM_H);
+    if (recentered !== null) {
+      isJumpingRef.current = true;
+      el.scrollTop = recentered;
+      isJumpingRef.current = false;
+    }
+
+    const { logicalIndex } = resolveInfiniteWheelIndex(el.scrollTop, items.length, WHEEL_ITEM_H);
+    const nextVal = items[logicalIndex];
+    if (nextVal !== undefined && nextVal !== valueRef.current) {
+      onChangeRef.current(nextVal);
+    }
+
+    if (!isTouchingRef.current) {
+      scheduleSnap();
+    }
+  };
+
+  const handleItemClick = (flatIdx: number, val: number) => {
+    const el = scrollerRef.current;
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
+    }
+    if (!el) {
+      onChangeRef.current(val);
+      return;
+    }
+    const targetTop = flatIdx * WHEEL_ITEM_H;
+    if (Math.abs(el.scrollTop - targetTop) < 1) {
+      onChangeRef.current(val);
+      return;
+    }
+    el.scrollTo({ top: targetTop, behavior: 'smooth' });
+  };
+
+  const isSelected = value !== null;
+
+  return (
+    <div className="t-card-muted rounded-2xl overflow-hidden">
+      <div
+        className="text-[10px] font-bold text-center py-1.5"
+        style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
+      >
+        {label}
+      </div>
+      <div className="relative" style={{ height: `${WHEEL_VIEWPORT_H}px` }}>
+        {/* 居中高亮选中轨道 */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-1.5 rounded-xl transition-opacity ${
+            isSelected ? 't-btn-accent' : 't-pill-soft opacity-60'
+          }`}
+          style={{ top: `${WHEEL_PAD_Y}px`, height: `${WHEEL_ITEM_H}px` }}
+        />
+        <div
+          ref={scrollerRef}
+          data-sheet-scroll-body="true"
+          data-no-sheet-drag="true"
+          onScroll={handleScroll}
+          onTouchStart={() => {
+            isTouchingRef.current = true;
+            if (snapTimerRef.current !== null) {
+              window.clearTimeout(snapTimerRef.current);
+              snapTimerRef.current = null;
+            }
+          }}
+          onTouchEnd={() => {
+            isTouchingRef.current = false;
+            scheduleSnap();
+          }}
+          onTouchCancel={() => {
+            isTouchingRef.current = false;
+            scheduleSnap();
+          }}
+          className="relative z-10 h-full overflow-y-auto no-scrollbar px-1.5"
+          style={{
+            WebkitOverflowScrolling: 'touch',
+            overscrollBehaviorY: 'contain',
+            paddingTop: `${WHEEL_PAD_Y}px`,
+            paddingBottom: `${WHEEL_PAD_Y}px`,
+          }}
+        >
+          {repeatedItems.map(({ val, flatIdx }) => {
+            const active = isSelected && value === val;
+            return (
+              <button
+                key={flatIdx}
+                type="button"
+                onClick={() => handleItemClick(flatIdx, val)}
+                className="w-full flex items-center justify-center rounded-xl text-xs tabular-nums transition-opacity select-none"
+                style={{
+                  height: `${WHEEL_ITEM_H}px`,
+                  fontWeight: active ? 800 : 600,
+                  color: active ? 'var(--t-accent-fg)' : 'var(--t-text-primary)',
+                  opacity: active ? 1 : 0.68,
+                }}
+              >
+                {val}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 interface BirthDatePickerModalProps {
   isOpen: boolean;
@@ -173,23 +403,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
   );
   const [quickErr, setQuickErr] = useState<string | null>(null);
   const [inputMode, setInputMode] = useState<'wheel' | 'keypad'>('wheel');
-
-  const yearColRef = useRef<HTMLDivElement | null>(null);
-  const monthColRef = useRef<HTMLDivElement | null>(null);
-  const dayColRef = useRef<HTMLDivElement | null>(null);
-
-  const scrollWheelsToSelected = (behavior: ScrollBehavior = 'instant' as ScrollBehavior) => {
-    window.setTimeout(() => {
-      [yearColRef, monthColRef, dayColRef].forEach((ref) => {
-        const el = ref.current?.querySelector<HTMLElement>('[data-selected="true"]');
-        if (el) {
-          el.scrollIntoView({ block: 'center', behavior });
-        } else if (ref.current) {
-          ref.current.scrollTop = 0;
-        }
-      });
-    }, 30);
-  };
+  const [wheelSyncNonce, setWheelSyncNonce] = useState(0);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -211,7 +425,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
     setClearedOutOfBounds(false);
     setQuickErr(null);
     setInputMode('wheel');
-    scrollWheelsToSelected('instant' as ScrollBehavior);
+    setWheelSyncNonce((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, value]);
 
@@ -506,7 +720,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
       setDayStr(selD !== null ? pad2(selD) : '');
       setQuickErr(null);
       setInputMode('wheel');
-      scrollWheelsToSelected('smooth');
+      setWheelSyncNonce((n) => n + 1);
     }
   };
 
@@ -539,61 +753,54 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
     d: dayInvalid,
   });
 
-  const portalTarget =
-    typeof document !== 'undefined'
-      ? document.getElementById('app-modal-root') ?? document.body
-      : null;
+  return (
+    <GestureSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      usePortal
+      pullToDismiss="none"
+      closeOnBackdrop
+      backLayerKey="birth-date-modal"
+      sheetClassName="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass"
+    >
+      {/* 顶栏：标题 + 模式切换 + 滚轮模式专属清空按钮 */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold flex items-center gap-1.5 shrink-0">
+          <Calendar className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
+          选择出生日期
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleSwitchMode}
+            className="text-[11px] font-bold px-2.5 py-1 rounded-full t-pill-soft inline-flex items-center gap-1 active:scale-95 transition"
+          >
+            {inputMode === 'keypad' ? (
+              <>
+                <WheelDialIcon className="w-3.5 h-3.5" />
+                滚轮
+              </>
+            ) : (
+              <>
+                <Keyboard className="w-3.5 h-3.5" />
+                键盘
+              </>
+            )}
+          </button>
 
-  const modalNode = (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass">
-        {/* 顶栏：标题 + 模式切换 + 滚轮模式专属清空按钮 + 关闭（数字键盘页不再重复放右上角清空按钮） */}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-bold flex items-center gap-1.5 shrink-0">
-            <Calendar className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
-            选择出生日期
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleSwitchMode}
-              className="text-[11px] font-bold px-2.5 py-1 rounded-full t-pill-soft inline-flex items-center gap-1 active:scale-95 transition"
-            >
-              {inputMode === 'keypad' ? (
-                <>
-                  <WheelDialIcon className="w-3.5 h-3.5" />
-                  滚轮
-                </>
-              ) : (
-                <>
-                  <Keyboard className="w-3.5 h-3.5" />
-                  键盘
-                </>
-              )}
-            </button>
-
-            {inputMode === 'wheel' &&
-              (!allCleared || (savedOutOfBounds && !clearedOutOfBounds)) && (
-                <button
-                  type="button"
-                  onClick={handleClearDraft}
-                  className="text-xs font-semibold px-2.5 py-1 rounded-full t-card-muted active:scale-95 transition"
-                  style={{ color: 'var(--t-danger)' }}
-                >
-                  清空
-                </button>
-              )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-full t-card-muted"
-              aria-label="关闭"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          {inputMode === 'wheel' &&
+            (!allCleared || (savedOutOfBounds && !clearedOutOfBounds)) && (
+              <button
+                type="button"
+                onClick={handleClearDraft}
+                className="text-xs font-semibold px-2.5 py-1 rounded-full t-card-muted active:scale-95 transition"
+                style={{ color: 'var(--t-danger)' }}
+              >
+                清空
+              </button>
+            )}
         </div>
+      </div>
 
         {/* 若已存出生日期随真实时间已自然跨过 120 岁（如跨 121 岁生日），提示当前动态合法范围，支持保留、清空或重选 */}
         {savedOutOfBounds && allCleared && !clearedOutOfBounds && savedParts && (
@@ -658,7 +865,10 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
 
         {inputMode === 'keypad' ? (
           /* 液态玻璃 xxxx/xx/xx 数字键盘 */
-          <div className="grid grid-cols-3 gap-2 tabular-nums select-none">
+          <div
+            data-no-sheet-drag="true"
+            className="grid grid-cols-3 gap-2 tabular-nums select-none"
+          >
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
               <button
                 key={digit}
@@ -693,136 +903,79 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
             </button>
           </div>
         ) : (
-          /* 三列滚轮式 年 / 月 / 日 选择器（仅保留纯数字，无单位后缀） */
-          <div className="grid grid-cols-3 gap-2 tabular-nums">
-            {/* 年 */}
-            <div className="t-card-muted rounded-2xl overflow-hidden">
-              <div
-                className="text-[10px] font-bold text-center py-1.5"
-                style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
-              >
-                年
-              </div>
-              <div ref={yearColRef} className="h-44 overflow-y-auto no-scrollbar p-1.5 space-y-1">
-                {years.map((y) => {
-                  const active = selY === y;
-                  return (
-                    <button
-                      key={y}
-                      type="button"
-                      data-selected={active}
-                      onClick={() => {
-                        setSelY(y);
-                        const nextMinM = y === bounds.minY ? bounds.minM : 1;
-                        const nextMaxM = y === bounds.maxY ? bounds.maxM : 12;
-                        const clampedM =
-                          selM !== null ? Math.min(nextMaxM, Math.max(nextMinM, selM)) : null;
-                        let clampedD = selD;
-                        if (clampedM !== null && clampedD !== null) {
-                          const monthDays = new Date(y, clampedM, 0).getDate();
-                          const nextMinD =
-                            y === bounds.minY && clampedM === bounds.minM ? bounds.minD : 1;
-                          const nextMaxD =
-                            y === bounds.maxY && clampedM === bounds.maxM
-                              ? Math.min(monthDays, bounds.maxD)
-                              : monthDays;
-                          clampedD = Math.min(nextMaxD, Math.max(nextMinD, clampedD));
-                        }
-                        setSelM(clampedM);
-                        setSelD(clampedD);
-                        setYearStr(String(y));
-                        setMonthStr(clampedM !== null ? pad2(clampedM) : '');
-                        setDayStr(clampedD !== null ? pad2(clampedD) : '');
-                        setQuickErr(null);
-                      }}
-                      className={`w-full py-1.5 rounded-xl text-xs font-bold transition ${
-                        active ? 't-btn-accent' : 'opacity-70 hover:opacity-100'
-                      }`}
-                    >
-                      {y}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          /* 三列无限循环滚轮式 年 / 月 / 日 选择器（仅保留纯数字，无单位后缀） */
+          <div data-no-sheet-drag="true" className="grid grid-cols-3 gap-2 tabular-nums">
+            <InfiniteBirthWheelColumn
+              label="年"
+              items={years}
+              value={selY}
+              fallbackValue={Math.min(bounds.maxY, Math.max(bounds.minY, 2000))}
+              syncNonce={wheelSyncNonce}
+              onChange={(y) => {
+                setSelY(y);
+                const nextMinM = y === bounds.minY ? bounds.minM : 1;
+                const nextMaxM = y === bounds.maxY ? bounds.maxM : 12;
+                const clampedM =
+                  selM !== null ? Math.min(nextMaxM, Math.max(nextMinM, selM)) : null;
+                let clampedD = selD;
+                if (clampedM !== null && clampedD !== null) {
+                  const monthDays = new Date(y, clampedM, 0).getDate();
+                  const nextMinD =
+                    y === bounds.minY && clampedM === bounds.minM ? bounds.minD : 1;
+                  const nextMaxD =
+                    y === bounds.maxY && clampedM === bounds.maxM
+                      ? Math.min(monthDays, bounds.maxD)
+                      : monthDays;
+                  clampedD = Math.min(nextMaxD, Math.max(nextMinD, clampedD));
+                }
+                setSelM(clampedM);
+                setSelD(clampedD);
+                setYearStr(String(y));
+                setMonthStr(clampedM !== null ? pad2(clampedM) : '');
+                setDayStr(clampedD !== null ? pad2(clampedD) : '');
+                setQuickErr(null);
+              }}
+            />
 
-            {/* 月 */}
-            <div className="t-card-muted rounded-2xl overflow-hidden">
-              <div
-                className="text-[10px] font-bold text-center py-1.5"
-                style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
-              >
-                月
-              </div>
-              <div ref={monthColRef} className="h-44 overflow-y-auto no-scrollbar p-1.5 space-y-1">
-                {wheelMonths.map((m) => {
-                  const active = selM === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      data-selected={active}
-                      onClick={() => {
-                        setSelM(m);
-                        let clampedD = selD;
-                        if (clampedD !== null) {
-                          const refYear = selY ?? 2000;
-                          const monthDays = new Date(refYear, m, 0).getDate();
-                          const nextMinD =
-                            selY === bounds.minY && m === bounds.minM ? bounds.minD : 1;
-                          const nextMaxD =
-                            selY === bounds.maxY && m === bounds.maxM
-                              ? Math.min(monthDays, bounds.maxD)
-                              : monthDays;
-                          clampedD = Math.min(nextMaxD, Math.max(nextMinD, clampedD));
-                        }
-                        setSelD(clampedD);
-                        setMonthStr(pad2(m));
-                        setDayStr(clampedD !== null ? pad2(clampedD) : '');
-                        setQuickErr(null);
-                      }}
-                      className={`w-full py-1.5 rounded-xl text-xs font-bold transition ${
-                        active ? 't-btn-accent' : 'opacity-70 hover:opacity-100'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <InfiniteBirthWheelColumn
+              label="月"
+              items={wheelMonths}
+              value={selM}
+              fallbackValue={6}
+              syncNonce={wheelSyncNonce}
+              onChange={(m) => {
+                setSelM(m);
+                let clampedD = selD;
+                if (clampedD !== null) {
+                  const refYear = selY ?? 2000;
+                  const monthDays = new Date(refYear, m, 0).getDate();
+                  const nextMinD =
+                    selY === bounds.minY && m === bounds.minM ? bounds.minD : 1;
+                  const nextMaxD =
+                    selY === bounds.maxY && m === bounds.maxM
+                      ? Math.min(monthDays, bounds.maxD)
+                      : monthDays;
+                  clampedD = Math.min(nextMaxD, Math.max(nextMinD, clampedD));
+                }
+                setSelD(clampedD);
+                setMonthStr(pad2(m));
+                setDayStr(clampedD !== null ? pad2(clampedD) : '');
+                setQuickErr(null);
+              }}
+            />
 
-            {/* 日 */}
-            <div className="t-card-muted rounded-2xl overflow-hidden">
-              <div
-                className="text-[10px] font-bold text-center py-1.5"
-                style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
-              >
-                日
-              </div>
-              <div ref={dayColRef} className="h-44 overflow-y-auto no-scrollbar p-1.5 space-y-1">
-                {wheelDays.map((d) => {
-                  const active = selD === d;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      data-selected={active}
-                      onClick={() => {
-                        setSelD(d);
-                        setDayStr(pad2(d));
-                        setQuickErr(null);
-                      }}
-                      className={`w-full py-1.5 rounded-xl text-xs font-bold transition ${
-                        active ? 't-btn-accent' : 'opacity-70 hover:opacity-100'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <InfiniteBirthWheelColumn
+              label="日"
+              items={wheelDays}
+              value={selD}
+              fallbackValue={15}
+              syncNonce={wheelSyncNonce}
+              onChange={(d) => {
+                setSelD(d);
+                setDayStr(pad2(d));
+                setQuickErr(null);
+              }}
+            />
           </div>
         )}
 
@@ -835,16 +988,13 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
             type="button"
             disabled={!canConfirm}
             onClick={handleCommit}
-            className={`px-5 py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center gap-1 transition ${
+            className={`px-5 py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center transition ${
               canConfirm ? 'active:scale-95' : 'opacity-40 cursor-not-allowed'
             }`}
           >
-            <Check className="w-3.5 h-3.5" /> 确定
+            确定
           </button>
         </div>
-      </div>
-    </div>
+    </GestureSheet>
   );
-
-  return portalTarget ? createPortal(modalNode, portalTarget) : modalNode;
 };

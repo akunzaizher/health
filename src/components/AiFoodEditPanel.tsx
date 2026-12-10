@@ -1,65 +1,141 @@
 import React, { useState } from 'react';
 import { ChevronDown, PenLine } from 'lucide-react';
 import type {
+  BrandEntityKind,
   FoodCategory,
   FoodItem,
   FoodLibraryCategory,
+  FoodLibrarySection,
+  FoodSubCategory,
   GlycemicLevel,
 } from '../types/health';
 import {
-  FOOD_LIBRARY_CATEGORIES,
-  getFoodLibraryCategory,
+  FOOD_LIBRARY_SECTIONS,
+  FOOD_SUB_CATEGORIES,
+  getFoodSubCategory,
+  resolveFoodEntityKind,
   resolveFoodGi,
 } from '../data/foodDatabase';
 import { kcalToKj } from '../utils/nutrition';
+import { resolveServingUnit } from '../utils/servingCopy';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { SegmentedControl } from './SegmentedControl';
 
 interface AiFoodEditPanelProps {
   item: FoodItem;
-  isEditingName: boolean;
+  title?: string;
+  activeTextTarget?: 'name' | 'brand' | null;
   onStartEditName: () => void;
+  onStartEditBrand: () => void;
   onUpdate: (updated: FoodItem) => void;
   onDone: () => void;
 }
 
-function mapLibCatToLegacy(cat: FoodLibraryCategory): FoodCategory {
-  switch (cat) {
-    case '主食菜肴':
+function mapSubCatToLegacyCategory(subCat: FoodSubCategory): FoodCategory {
+  switch (subCat) {
+    case '主食':
       return '主食';
-    case '肉蛋蔬果':
+    case '菜肴':
+    case '汤羹':
+    case '调味':
+      return '国际餐食';
+    case '蔬菜':
+    case '水果':
+      return '蔬果';
+    case '肉禽':
+    case '海鲜':
+    case '蛋豆':
       return '蛋白质';
-    case '快餐速食':
-      return '快餐外食';
-    case '乳品饮品':
+    case '乳品':
+    case '饮料':
       return '饮品';
-    case '零食冰品':
+    case '零食':
+    case '冰品':
       return '包装零食';
+  }
+}
+
+function mapSubCatToLegacyLibCategory(
+  subCat: FoodSubCategory,
+  brandKind?: BrandEntityKind
+): FoodLibraryCategory {
+  switch (subCat) {
+    case '主食':
+    case '菜肴':
+      return brandKind === 'store' ? '快餐速食' : '主食菜肴';
+    case '汤羹':
+    case '调味':
+      return '主食菜肴';
+    case '蔬菜':
+    case '水果':
+    case '肉禽':
+    case '海鲜':
+    case '蛋豆':
+      return '肉蛋蔬果';
+    case '乳品':
+    case '饮料':
+      return '乳品饮品';
+    case '零食':
+    case '冰品':
+      return '零食冰品';
   }
 }
 
 type EditNumField = 'kcal' | 'protein' | 'carbs' | 'fat' | 'sodiumMg' | 'defaultServingG';
 
 /**
- * AI 查询结果的可调整编辑区（在食品库与搜索寻食中共用，全程采用应用内置键盘）
+ * 食品营养与归属编辑面板（AI 候选编辑与自定义食品二次编辑共用，全程采用应用内置键盘）
  */
 export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
   item,
-  isEditingName,
+  title = '编辑信息（每 100g）',
+  activeTextTarget = null,
   onStartEditName,
+  onStartEditBrand,
   onUpdate,
   onDone,
 }) => {
   const [activeField, setActiveField] = useState<EditNumField | null>(null);
-  const currentLibCat = getFoodLibraryCategory(item);
+  const currentSubCat = getFoodSubCategory(item);
   const currentGi = resolveFoodGi(item);
+  const resolvedKind = resolveFoodEntityKind(item);
+  const currentSection: FoodLibrarySection =
+    item.brandKind === 'store'
+      ? '门店精选'
+      : item.brandKind === 'brand'
+        ? '品牌好物'
+        : resolvedKind === 'store'
+          ? '门店精选'
+          : resolvedKind === 'brand'
+            ? '品牌好物'
+            : '常规食饮';
+  const unit = resolveServingUnit(item);
 
-  const updateCategory = (nextCat: FoodLibraryCategory) => {
-    const isSnack = nextCat === '零食冰品';
+  const handleChangeSection = (nextSection: FoodLibrarySection) => {
+    if (nextSection === '常规食饮') {
+      onUpdate({
+        ...item,
+        brand: undefined,
+        brandKind: undefined,
+        libraryCategory: mapSubCatToLegacyLibCategory(currentSubCat, undefined),
+      });
+      return;
+    }
+    const nextKind: BrandEntityKind = nextSection === '门店精选' ? 'store' : 'brand';
     onUpdate({
       ...item,
-      libraryCategory: nextCat,
-      category: mapLibCatToLegacy(nextCat),
+      brandKind: nextKind,
+      libraryCategory: mapSubCatToLegacyLibCategory(currentSubCat, nextKind),
+    });
+  };
+
+  const handleChangeSubCategory = (nextSubCat: FoodSubCategory) => {
+    const isSnack = nextSubCat === '零食' || nextSubCat === '冰品';
+    onUpdate({
+      ...item,
+      subCategory: nextSubCat,
+      libraryCategory: mapSubCatToLegacyLibCategory(nextSubCat, item.brandKind),
+      category: mapSubCatToLegacyCategory(nextSubCat),
       isSnack,
       mealScopes: isSnack ? ['snack'] : ['breakfast', 'lunch', 'dinner', 'late_night'],
     });
@@ -143,8 +219,8 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
       case 'defaultServingG':
         return {
           key: `ai-edit-serving-${item.id}`,
-          label: '参考单份克重',
-          unit: 'g',
+          label: '单份规格',
+          unit,
           mode: 'keypad',
           value: item.defaultServingG,
           min: 5,
@@ -159,6 +235,9 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
     }
   })();
 
+  const isEditingName = activeTextTarget === 'name';
+  const isEditingBrand = activeTextTarget === 'brand';
+
   return (
     <div
       className="px-3.5 py-3 space-y-2.5 text-xs"
@@ -167,25 +246,28 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
     >
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-semibold" style={{ color: 'var(--t-text-secondary)' }}>
-          调整 AI 检索数据（每 100g）
+          {title}
         </span>
         <button
           type="button"
           onClick={onDone}
           className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full t-pill-soft"
         >
-          完成调整
+          完成
         </button>
       </div>
 
-      {/* 名称编辑（唤起应用内置中英手写键盘） */}
+      {/* 名称编辑 */}
       <button
         type="button"
         onClick={onStartEditName}
         className="w-full t-input rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 text-left"
         style={
           isEditingName
-            ? { borderColor: 'var(--t-accent)', boxShadow: '0 0 0 2px color-mix(in srgb, var(--t-accent) 22%, transparent)' }
+            ? {
+                borderColor: 'var(--t-accent)',
+                boxShadow: '0 0 0 2px color-mix(in srgb, var(--t-accent) 22%, transparent)',
+              }
             : undefined
         }
       >
@@ -201,22 +283,72 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
         <PenLine className="w-3.5 h-3.5 shrink-0 opacity-55" />
       </button>
 
-      {/* 分类选择 */}
+      {/* 一级归属：门店精选 / 品牌好物 / 常规食饮 */}
+      <div className="space-y-1.5">
+        <span className="text-[10px] block" style={{ color: 'var(--t-text-secondary)' }}>
+          归属分组
+        </span>
+        <SegmentedControl<FoodLibrarySection>
+          options={FOOD_LIBRARY_SECTIONS.map((s) => ({ value: s, label: s }))}
+          value={currentSection}
+          onChange={handleChangeSection}
+          surface="muted"
+          fullWidth
+          radiusClass="rounded-xl"
+          thumbRadiusClass="rounded-lg"
+          className="p-0.5 gap-1"
+          itemClassName="py-1 text-[11px] font-semibold"
+          inactiveClassName="opacity-70 hover:opacity-100"
+          ariaLabel="归属分组"
+        />
+
+        {currentSection !== '常规食饮' && (
+          <button
+            type="button"
+            onClick={onStartEditBrand}
+            className="w-full t-input rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 text-left"
+            style={
+              isEditingBrand
+                ? {
+                    borderColor: 'var(--t-accent)',
+                    boxShadow: '0 0 0 2px color-mix(in srgb, var(--t-accent) 22%, transparent)',
+                  }
+                : undefined
+            }
+          >
+            <span className="truncate flex items-center gap-1">
+              <span style={item.brand ? undefined : { color: 'var(--t-text-secondary)', opacity: 0.72 }}>
+                {item.brand ||
+                  (currentSection === '门店精选' ? '点击输入门店名（可新建）' : '点击输入品牌名（可新建）')}
+              </span>
+              {isEditingBrand && (
+                <span
+                  className="inline-block w-[1.5px] h-3.5 animate-pulse"
+                  style={{ background: 'var(--t-accent)' }}
+                />
+              )}
+            </span>
+            <PenLine className="w-3.5 h-3.5 shrink-0 opacity-55" />
+          </button>
+        )}
+      </div>
+
+      {/* 13 项细化品类 */}
       <div className="space-y-1">
         <span className="text-[10px] block" style={{ color: 'var(--t-text-secondary)' }}>
-          所属分类
+          细化品类
         </span>
-        <div className="grid grid-cols-5 gap-1">
-          {FOOD_LIBRARY_CATEGORIES.map((cat) => (
+        <div className="flex flex-wrap gap-1">
+          {FOOD_SUB_CATEGORIES.map((sc) => (
             <button
-              key={cat}
+              key={sc}
               type="button"
-              onClick={() => updateCategory(cat)}
-              className={`py-1 rounded-lg text-[11px] font-semibold transition ${
-                currentLibCat === cat ? 't-btn-accent' : 't-card'
+              onClick={() => handleChangeSubCategory(sc)}
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition ${
+                currentSubCat === sc ? 't-btn-accent' : 't-card'
               }`}
             >
-              {cat}
+              {sc}
             </button>
           ))}
         </div>
@@ -273,17 +405,19 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
         ))}
       </div>
 
-      {/* 参考单份克重 */}
+      {/* 单份规格 */}
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <span className="text-[11px]" style={{ color: 'var(--t-text-secondary)' }}>
-          参考单份克重
+          单份规格
         </span>
         <button
           type="button"
           onClick={() => setActiveField('defaultServingG')}
           className="px-3 py-1 rounded-xl t-input text-xs font-semibold tabular-nums flex items-center gap-1.5 active:scale-95 transition"
         >
-          <span>{item.defaultServingG} g</span>
+          <span>
+            {item.defaultServingG} {unit}
+          </span>
           <ChevronDown className="w-3 h-3 opacity-45" />
         </button>
       </div>
@@ -313,7 +447,7 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
             if (activeField === 'kcal') {
               nextPer.kj = kcalToKj(nextPer.kcal);
             }
-            onUpdate({ ...item, per100g: nextPer });
+            onUpdate({ ...item, per100g: nextPer, energyWarning: false });
           }
         }}
         onClose={() => setActiveField(null)}

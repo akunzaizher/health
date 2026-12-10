@@ -179,7 +179,7 @@ export const WORLD_FOODS_EXPANDED: FoodItem[] = [
   item('dairy-lowfat-milk', '低脂纯牛奶', '全球', '饮品', ['breakfast', 'late_night'], 46, 3.3, 4.9, 1.5, 250, 250, 'low', ['low fat milk', '低脂奶', '半脱脂牛奶'], 52),
   item('dairy-yogurt-plain', '原味发酵酸奶（无添加糖）', '全球', '饮品', ['breakfast', 'late_night'], 62, 3.6, 4.8, 3.1, 150, 150, 'low', ['yogurt', '老酸奶', '发酵乳'], 58),
   item('dairy-cheese-stick', '原制奶酪棒', '全球', '蛋白质', ['breakfast', 'late_night'], 265, 16.5, 5.2, 19.5, 20, 20, 'low', ['cheese stick', '儿童奶酪', '干酪'], 480),
-  item('dairy-cottage', '低脂茅屋奶酪（Cottage Cheese）', '欧美', '蛋白质', ['breakfast', 'lunch', 'dinner', 'late_night'], 98, 11.1, 3.4, 4.3, 100, 100, 'low', ['cottage cheese', '夸克奶酪'], 320),
+  item('dairy-cottage', '低脂茅屋奶酪', '欧美', '蛋白质', ['breakfast', 'lunch', 'dinner', 'late_night'], 98, 11.1, 3.4, 4.3, 100, 100, 'low', ['cottage cheese', '夸克奶酪'], 320),
   item('dairy-butter', '无盐黄油', '全球', '蛋白质', ['breakfast', 'lunch', 'dinner'], 717, 0.9, 0.1, 81.1, 10, 10, 'low', ['butter', '牛油'], 11),
   item('prt-whey', '乳清蛋白粉（1勺30g）', '全球', '蛋白质', ['breakfast', 'lunch', 'dinner', 'late_night'], 392, 78.0, 8.0, 5.0, 30, 30, 'low', ['whey protein', '蛋白粉', 'プロテイン', '프로틴'], 180),
 
@@ -233,16 +233,16 @@ export const WORLD_FOODS_EXPANDED: FoodItem[] = [
   // 国际单品名菜
   item('intl-croissant', '法式黄油可颂', '欧美', '主食', ['breakfast'], 406, 8.2, 45.8, 21.0, 60, 50, 'high', ['croissant', '牛角包', 'クロワッサン', '크루아상'], 420),
   item('intl-baguette', '法棍面包', '欧美', '主食', ['breakfast', 'lunch'], 272, 9.2, 55.8, 1.6, 70, 60, 'high', ['baguette', '法棍'], 580),
-  item('intl-pancake', '美式松饼（Pancake）', '美国', '主食', ['breakfast'], 227, 6.4, 34.0, 7.2, 120, 100, 'high', ['pancake', 'waffle', '华夫饼', 'パンケーキ'], 390),
+  item('intl-pancake', '美式松饼', '美国', '主食', ['breakfast'], 227, 6.4, 34.0, 7.2, 120, 100, 'high', ['pancake', 'waffle', '华夫饼', 'パンケーキ'], 390),
   item('intl-eggs-benedict', '班尼迪克蛋', '美国', '蛋白质', ['breakfast'], 225, 11.4, 11.2, 14.8, 180, 150, 'low', ['eggs benedict'], 410),
   item('intl-fries', '炸薯条', '美国', '国际餐食', ['lunch', 'dinner'], 312, 3.4, 41.4, 14.7, 110, 80, 'high', ['french fries', '薯条'], 260),
   item('intl-nuggets', '脆皮炸鸡块', '美国', '国际餐食', ['lunch', 'dinner'], 296, 15.5, 16.0, 18.8, 100, 90, 'medium', ['chicken nuggets', '鸡块'], 540),
   item('intl-mushroom-soup', '奶油蘑菇汤', '欧美', '国际餐食', ['breakfast', 'lunch', 'dinner', 'late_night'], 78, 2.2, 8.4, 3.8, 240, 220, 'medium', ['mushroom soup'], 340),
   item('intl-uk-roast', '英式烤牛肉', '英国', '国际餐食', ['lunch', 'dinner'], 178, 22.8, 2.4, 8.2, 150, 130, 'low', ['sunday roast', 'roast beef'], 310),
-  item('intl-paella', '西班牙海鲜饭（Paella）', '欧美', '国际餐食', ['lunch', 'dinner'], 164, 9.8, 20.5, 4.6, 300, 240, 'medium', ['paella'], 420),
+  item('intl-paella', '西班牙海鲜饭', '欧美', '国际餐食', ['lunch', 'dinner'], 164, 9.8, 20.5, 4.6, 300, 240, 'medium', ['paella'], 420),
   item('intl-sausage', '德式烤肠', '欧美', '国际餐食', ['lunch', 'dinner'], 292, 14.2, 2.8, 24.8, 100, 85, 'low', ['bratwurst', '德国烤肠', '热狗肠'], 780),
-  item('intl-kebab', '土耳其烤肉卷（Kebab）', '中东', '国际餐食', ['lunch', 'dinner', 'late_night'], 212, 13.4, 18.8, 9.2, 240, 200, 'medium', ['kebab', 'shawarma', '沙威玛'], 520),
-  item('intl-tonkatsu', '日式炸猪排（Tonkatsu）', '日本', '国际餐食', ['lunch', 'dinner'], 286, 17.5, 16.2, 16.8, 150, 120, 'medium', ['tonkatsu', '猪排饭'], 390),
+  item('intl-kebab', '土耳其烤肉卷', '中东', '国际餐食', ['lunch', 'dinner', 'late_night'], 212, 13.4, 18.8, 9.2, 240, 200, 'medium', ['kebab', 'shawarma', '沙威玛'], 520),
+  item('intl-tonkatsu', '日式炸猪排', '日本', '国际餐食', ['lunch', 'dinner'], 286, 17.5, 16.2, 16.8, 150, 120, 'medium', ['tonkatsu', '猪排饭'], 390),
   item('intl-oyakodon', '日式亲子丼', '日本', '国际餐食', ['lunch', 'dinner'], 158, 9.2, 21.8, 3.6, 350, 280, 'high', ['oyakodon', '亲子饭'], 420),
   item('intl-unadon', '日式鳗鱼饭', '日本', '国际餐食', ['lunch', 'dinner'], 206, 9.8, 26.2, 6.8, 320, 260, 'high', ['unadon', 'unagi', '鳗鱼饭'], 410),
   item('intl-oden', '日式关东煮（萝卜/蛋/魔芋）', '日本', '国际餐食', ['lunch', 'dinner', 'late_night'], 58, 4.6, 5.4, 1.8, 320, 300, 'low', ['oden', 'おでん'], 420),
@@ -253,9 +253,9 @@ export const WORLD_FOODS_EXPANDED: FoodItem[] = [
   item('intl-samgyeopsal', '韩式烤五花肉', '韩国', '国际餐食', ['lunch', 'dinner'], 368, 16.5, 0.8, 33.2, 120, 90, 'low', ['samgyeopsal', '삼겹살'], 260),
   item('intl-hainanese-chicken', '新加坡海南鸡饭', '东南亚', '国际餐食', ['lunch', 'dinner'], 176, 10.8, 19.6, 6.0, 350, 280, 'medium', ['hainanese chicken rice', '海南鸡饭'], 440),
   item('intl-tomyum', '泰式冬阴功海鲜汤', '东南亚', '国际餐食', ['lunch', 'dinner'], 62, 5.8, 4.2, 2.4, 320, 300, 'low', ['tom yum', '冬阴功'], 540),
-  item('intl-laksa', '新加坡叻沙（Laksa）', '东南亚', '国际餐食', ['lunch', 'dinner'], 158, 6.2, 16.4, 7.6, 380, 300, 'medium', ['laksa', '叻沙'], 560),
-  item('intl-biryani', '印度香饭（Biryani）', '印度', '国际餐食', ['lunch', 'dinner'], 172, 8.2, 22.4, 5.4, 280, 230, 'medium', ['biryani'], 390),
-  item('intl-poke-bowl', '三文鱼牛油果波奇饭（Poke）', '美国', '国际餐食', ['lunch', 'dinner'], 156, 11.2, 16.8, 5.2, 320, 280, 'low', ['poke bowl', '波奇饭'], 360),
+  item('intl-laksa', '新加坡叻沙', '东南亚', '国际餐食', ['lunch', 'dinner'], 158, 6.2, 16.4, 7.6, 380, 300, 'medium', ['laksa', '叻沙'], 560),
+  item('intl-biryani', '印度香饭', '印度', '国际餐食', ['lunch', 'dinner'], 172, 8.2, 22.4, 5.4, 280, 230, 'medium', ['biryani'], 390),
+  item('intl-poke-bowl', '三文鱼牛油果波奇饭', '美国', '国际餐食', ['lunch', 'dinner'], 156, 11.2, 16.8, 5.2, 320, 280, 'low', ['poke bowl', '波奇饭'], 360),
 
   // ================ 6. 更多通用零食（仅保留无特定品牌的常规品类，全部品牌单品已按品牌聚合） ================
   {

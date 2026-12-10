@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Check, Clock, X } from 'lucide-react';
+import { Clock } from 'lucide-react';
+import { GestureSheet } from './GestureSheet';
 
 interface TimePickerModalProps {
   isOpen: boolean;
@@ -186,6 +186,7 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
   const [m, setM] = useState(0);
   const [openNonce, setOpenNonce] = useState(0);
   const wasOpenRef = useRef(false);
+  const sheetDismissRef = useRef<(() => void) | null>(null);
 
   // 仅在弹窗由关闭 -> 打开的瞬间读取 initialTime，打开期间完全定格不随外部时钟变动
   useEffect(() => {
@@ -200,36 +201,30 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const portalTarget =
-    typeof document !== 'undefined'
-      ? document.getElementById('app-modal-root') ?? document.body
-      : null;
+  return (
+    <GestureSheet
+      isOpen={isOpen}
+      onClose={onCancel}
+      dismissRef={sheetDismissRef}
+      usePortal
+      zIndexClass="z-[60]"
+      pullToDismiss="none"
+      closeOnBackdrop
+      backLayerKey="time-picker-modal"
+      sheetClassName="w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold flex items-center gap-1.5">
+          <Clock className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
+          {title}
+        </span>
+        <span className="text-sm font-black tabular-nums t-pill-soft px-3 py-0.5 rounded-full">
+          {pad2(h)}:{pad2(m)}
+        </span>
+      </div>
 
-  const modalNode = (
-    <div className="fixed inset-0 z-[60] t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-bold flex items-center gap-1.5">
-            <Clock className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
-            {title}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <span className="text-sm font-black tabular-nums t-pill-soft px-3 py-0.5 rounded-full">
-              {pad2(h)}:{pad2(m)}
-            </span>
-            <button
-              type="button"
-              onClick={onCancel}
-              className="p-1.5 rounded-full t-card-muted"
-              aria-label="关闭"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* 时 / 分双列无限循环液态玻璃滚轮 */}
-        <div className="grid grid-cols-2 gap-2.5 tabular-nums">
+      {/* 时 / 分双列无限循环液态玻璃滚轮 */}
+      <div data-no-sheet-drag="true" className="grid grid-cols-2 gap-2.5 tabular-nums">
           <div className="t-card-muted rounded-2xl overflow-hidden">
             <div
               className="text-[10px] font-bold text-center py-1.5"
@@ -265,7 +260,7 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
         <div className="grid grid-cols-2 gap-2 pt-1">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => (sheetDismissRef.current ? sheetDismissRef.current() : onCancel())}
             className="py-2.5 rounded-2xl t-card-muted text-xs font-bold active:scale-95 transition"
           >
             取消
@@ -273,14 +268,11 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
           <button
             type="button"
             onClick={() => onConfirm(`${pad2(h)}:${pad2(m)}`)}
-            className="py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition"
+            className="py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center active:scale-95 transition"
           >
-            <Check className="w-3.5 h-3.5" /> 确定
+            确定
           </button>
         </div>
-      </div>
-    </div>
+    </GestureSheet>
   );
-
-  return portalTarget ? createPortal(modalNode, portalTarget) : modalNode;
 };

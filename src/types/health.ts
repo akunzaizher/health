@@ -13,6 +13,29 @@ export type FoodCategory =
   | '国际餐食'
   | '快餐外食';
 
+export type BrandEntityKind = 'store' | 'brand';
+
+/** 食品库一级 3 大分组（门店精选 / 品牌好物 / 常规食饮） */
+export type FoodLibrarySection = '门店精选' | '品牌好物' | '常规食饮';
+
+/** 商品与食材 13 项细化品类（不含快餐） */
+export type FoodSubCategory =
+  | '主食'
+  | '菜肴'
+  | '汤羹'
+  | '蔬菜'
+  | '水果'
+  | '肉禽'
+  | '海鲜'
+  | '蛋豆'
+  | '乳品'
+  | '饮料'
+  | '零食'
+  | '冰品'
+  | '调味';
+
+export type FoodDataSource = '官方成分表' | '食物成分表' | '条码库' | '估算参考';
+
 export type FoodLibraryCategory =
   | '主食菜肴'
   | '肉蛋蔬果'
@@ -78,10 +101,18 @@ export interface FoodItem {
   id: string;
   name: string;
   brand?: string;
+  /** 显式归属的实体类型（门店精选 store / 品牌好物 brand），支持 AI 或用户新增任意门店/品牌 */
+  brandKind?: BrandEntityKind;
   origin?: string;
   category: FoodCategory;
-  /** 食品库 5 大综合分类（主食菜肴/肉蛋蔬果/快餐速食/乳品饮品/零食冰品） */
+  /** 13 项细化品类（主食/菜肴/汤羹/蔬菜/水果/肉禽/海鲜/蛋豆/乳品/饮料/零食/冰品/调味） */
+  subCategory?: FoodSubCategory;
+  /** 食品库旧版 5 大综合分类（兼容历史数据） */
   libraryCategory?: FoodLibraryCategory;
+  /** 营养数据来源标识 */
+  dataSource?: FoodDataSource;
+  /** 宏量热值交叉校验存在明显偏差时标记待复核 */
+  energyWarning?: boolean;
   /**
    * 严格分库：该食物所属的餐次范围（零食与正餐/宵夜彻底隔离）
    */
@@ -205,6 +236,20 @@ export interface WaterCupPreset {
   capacityMl: number;
 }
 
+export type WaterLogSource = 'cup' | 'half_cup' | 'custom' | 'photo' | 'quick';
+
+export interface WaterLogEntry {
+  id: string;
+  /** 记录时间 HH:mm */
+  time: string;
+  /** 本次饮水量 (ml) */
+  ml: number;
+  /** 水杯或容器名称 */
+  cupName?: string;
+  /** 记录方式 */
+  source?: WaterLogSource;
+}
+
 export interface DailyBodyMetric {
   date: string;
   weightKg?: number;
@@ -216,6 +261,8 @@ export interface DailyBodyMetric {
   sleepQuality?: SleepQuality;
   sleepAwakenings?: number;
   waterMl: number;
+  /** 当日带时间戳的饮水明细 */
+  waterLogs?: WaterLogEntry[];
   /** 当日有效展示步数（实时计步 / 原生硬件计步累计） */
   steps?: number;
   /** 传感器实时计步当日累计 */
@@ -331,4 +378,8 @@ export interface AppState {
   bodyMetrics: Record<string, DailyBodyMetric>;
   mealTemplates: MealTemplate[];
   customFoods: FoodItem[];
+  /** 食品库收藏的单品 ID（内置与自定义食品通用） */
+  favoriteFoodIds?: string[];
+  /** 食品库收藏的门店/品牌名称（门店精选与品牌好物通用） */
+  favoriteBrands?: string[];
 }

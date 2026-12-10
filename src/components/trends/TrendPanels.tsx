@@ -877,7 +877,7 @@ export const EnergyBalancePanel: React.FC<{
                     activeDay.intake === 0
                       ? 'var(--t-card-bg)'
                       : activeSurplus > 120
-                        ? 'rgba(201,68,58,0.14)'
+                        ? 'var(--t-danger-soft)'
                         : 'var(--t-accent-soft)',
                   color:
                     activeDay.intake === 0
@@ -1312,7 +1312,7 @@ export const HabitMatrixPanel: React.FC<{
               style={{
                 backgroundColor: st.bg,
                 opacity: st.opacity,
-                color: st.active ? '#FFFFFF' : 'var(--t-text-primary)',
+                color: st.active ? 'var(--t-on-solid)' : 'var(--t-text-primary)',
                 outline: isPicked ? '2px solid var(--t-accent)' : 'none',
                 outlineOffset: '1px',
               }}

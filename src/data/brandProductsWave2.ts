@@ -194,8 +194,8 @@ export const BRAND_PRODUCTS_WAVE2: FoodItem[] = [
   drink('bp3-drk-monster-mango', '魔爪 芒果狂欢能量饮料', '魔爪', '美国', 48, 0, 11.8, 0, 46, 330, 250, 'high', '1罐330ml', ['monster', '芒果魔爪']),
 
   // if 椰子水
-  drink('bp3-drk-if-coco', 'if 100%泰国纯椰子水', 'if', '泰国', 20, 0.0, 4.8, 0.0, 32, 350, 350, 'low', '1瓶350ml', ['if椰子水', '椰子水']),
-  drink('bp3-drk-if-namhom', 'if 溢福香水椰子水', 'if', '泰国', 22, 0.0, 5.2, 0.0, 34, 350, 350, 'low', '1瓶350ml', ['香水椰', '椰子水']),
+  drink('bp3-drk-if-coco', '溢福 100%泰国纯椰子水', 'if', '泰国', 20, 0.0, 4.8, 0.0, 32, 350, 350, 'low', '1瓶350ml', ['if椰子水', '椰子水']),
+  drink('bp3-drk-if-namhom', '溢福 香水椰子水', 'if', '泰国', 22, 0.0, 5.2, 0.0, 34, 350, 350, 'low', '1瓶350ml', ['香水椰', '椰子水']),
 
   // 佳得乐 Gatorade
   drink('bp3-drk-gat-blue', '佳得乐 蓝莓味运动饮料', '佳得乐', '美国', 24, 0, 6.0, 0, 45, 600, 350, 'medium', '1瓶600ml', ['gatorade', '运动饮料']),
@@ -215,9 +215,9 @@ export const BRAND_PRODUCTS_WAVE2: FoodItem[] = [
   drink('bp3-drk-bud-zero', '百威 0.0%无醇啤酒', '百威', '美国', 16, 0.2, 3.8, 0, 6, 330, 330, 'medium', '1听330ml', ['budweiser', '无醇百威']),
   drink('bp3-drk-heineken-orig', '喜力 经典拉格啤酒', '喜力', '荷兰', 42, 0.4, 3.2, 0, 6, 330, 330, 'medium', '1听330ml', ['heineken', '喜力啤酒']),
   drink('bp3-drk-heineken-00', '喜力 0.0无醇啤酒', '喜力', '荷兰', 21, 0.2, 4.8, 0, 6, 330, 330, 'medium', '1听330ml', ['heineken', '喜力0.0']),
-  drink('bp3-drk-rio-peach', 'RIO 微醺白桃味鸡尾酒（3%）', 'RIO', '中国', 52, 0, 8.8, 0, 12, 330, 220, 'high', '1罐330ml', ['微醺白桃', '锐澳']),
-  drink('bp3-drk-rio-grape', 'RIO 微醺葡萄味鸡尾酒（3%）', 'RIO', '中国', 54, 0, 9.2, 0, 12, 330, 220, 'high', '1罐330ml', ['微醺葡萄', '锐澳']),
-  drink('bp3-drk-rio-lime', 'RIO 清爽青桔味鸡尾酒（5%）', 'RIO', '中国', 48, 0, 4.6, 0, 14, 330, 250, 'medium', '1罐330ml', ['RIO清爽', '锐澳']),
+  drink('bp3-drk-rio-peach', '锐澳 微醺白桃味鸡尾酒（3%）', 'RIO', '中国', 52, 0, 8.8, 0, 12, 330, 220, 'high', '1罐330ml', ['微醺白桃', '锐澳']),
+  drink('bp3-drk-rio-grape', '锐澳 微醺葡萄味鸡尾酒（3%）', 'RIO', '中国', 54, 0, 9.2, 0, 12, 330, 220, 'high', '1罐330ml', ['微醺葡萄', '锐澳']),
+  drink('bp3-drk-rio-lime', '锐澳 清爽青桔味鸡尾酒（5%）', 'RIO', '中国', 48, 0, 4.6, 0, 14, 330, 250, 'medium', '1罐330ml', ['RIO清爽', '锐澳']),
 
   // 盒马原切薯片补齐
   snack('bp3-snk-hema-chips', '盒马 原切海盐黑松露薯片', '盒马', '中国', 528, 6.6, 53.0, 32.2, 490, 30, 25, 'high', '约30g', ['freshippo', '盒马薯片']),
@@ -269,15 +269,15 @@ export const BRAND_PRODUCTS_WAVE2: FoodItem[] = [
   drink('bp3-tea-coco-grapefruit', 'CoCo都可 鲜葡萄柚果粒茶（微糖）', 'CoCo都可', '中国', 32, 0.3, 7.6, 0.0, 12, 500, 350, 'medium', '中杯500ml', ['coco', '葡萄柚果粒茶']),
 
   // Tims 天好咖啡
-  meal('bp3-meal-tims-bagel', 'Tims 原味经典贝果（纯胚）', 'Tims', '加拿大', '主食', '快餐速食', ['breakfast', 'lunch'], 268, 9.6, 53.5, 1.6, 420, 100, 95, 'high', '1个约100g', ['tim hortons', '原味贝果']),
-  meal('bp3-meal-tims-beef', 'Tims 黑松露牛肉贝果堡', 'Tims', '加拿大', '快餐外食', '快餐速食', ['breakfast', 'lunch', 'dinner'], 232, 12.8, 31.0, 6.4, 490, 195, 180, 'medium', '1个约195g', ['tim hortons', '牛肉贝果堡']),
-  meal('bp3-meal-tims-egg', 'Tims 微笑厚蛋培根贝果堡', 'Tims', '加拿大', '快餐外食', '快餐速食', ['breakfast', 'lunch'], 246, 11.4, 29.8, 8.8, 520, 185, 175, 'medium', '1个约185g', ['tim hortons', '培根蛋贝果']),
-  drink('bp3-tea-tims-latte', 'Tims 鲜萃拿铁（大杯·无糖）', 'Tims', '加拿大', 42, 2.2, 3.6, 2.0, 40, 420, 350, 'low', '大杯420ml', ['tim hortons', '鲜萃拿铁']),
+  meal('bp3-meal-tims-bagel', '天好咖啡 原味经典贝果（纯胚）', 'Tims', '加拿大', '主食', '快餐速食', ['breakfast', 'lunch'], 268, 9.6, 53.5, 1.6, 420, 100, 95, 'high', '1个约100g', ['tim hortons', '原味贝果']),
+  meal('bp3-meal-tims-beef', '天好咖啡 黑松露牛肉贝果堡', 'Tims', '加拿大', '快餐外食', '快餐速食', ['breakfast', 'lunch', 'dinner'], 232, 12.8, 31.0, 6.4, 490, 195, 180, 'medium', '1个约195g', ['tim hortons', '牛肉贝果堡']),
+  meal('bp3-meal-tims-egg', '天好咖啡 微笑厚蛋培根贝果堡', 'Tims', '加拿大', '快餐外食', '快餐速食', ['breakfast', 'lunch'], 246, 11.4, 29.8, 8.8, 520, 185, 175, 'medium', '1个约185g', ['tim hortons', '培根蛋贝果']),
+  drink('bp3-tea-tims-latte', '天好咖啡 鲜萃拿铁（大杯·无糖）', 'Tims', '加拿大', 42, 2.2, 3.6, 2.0, 40, 420, 350, 'low', '大杯420ml', ['tim hortons', '鲜萃拿铁']),
 
   // Peet's 皮爷咖啡 & 茉莉奶白
-  drink('bp3-tea-peets-flatwhite', "Peet's 澳洲小白咖啡（无糖）", "Peet's", '美国', 52, 2.8, 4.2, 2.6, 44, 300, 300, 'low', '1杯300ml', ['皮爷咖啡', '澳白']),
-  drink('bp3-tea-peets-latte', "Peet's 经典大杯拿铁（全脂无糖）", "Peet's", '美国', 44, 2.4, 3.8, 2.1, 42, 420, 350, 'low', '大杯420ml', ['皮爷咖啡', '皮爷拿铁']),
-  drink('bp3-tea-peets-coldbrew', "Peet's 招牌冷萃黑咖啡（无糖）", "Peet's", '美国', 3, 0.2, 0.4, 0.0, 6, 380, 380, 'low', '1杯380ml', ['皮爷咖啡', '冷萃'], ['breakfast', 'lunch', 'snack'], false),
+  drink('bp3-tea-peets-flatwhite', "皮爷咖啡 澳洲小白咖啡（无糖）", "Peet's", '美国', 52, 2.8, 4.2, 2.6, 44, 300, 300, 'low', '1杯300ml', ['皮爷咖啡', '澳白']),
+  drink('bp3-tea-peets-latte', "皮爷咖啡 经典大杯拿铁（全脂无糖）", "Peet's", '美国', 44, 2.4, 3.8, 2.1, 42, 420, 350, 'low', '大杯420ml', ['皮爷咖啡', '皮爷拿铁']),
+  drink('bp3-tea-peets-coldbrew', "皮爷咖啡 招牌冷萃黑咖啡（无糖）", "Peet's", '美国', 3, 0.2, 0.4, 0.0, 6, 380, 380, 'low', '1杯380ml', ['皮爷咖啡', '冷萃'], ['breakfast', 'lunch', 'snack'], false),
   drink('bp3-tea-mlnb-orig', '茉莉奶白 招牌茉莉奶白（不另加糖）', '茉莉奶白', '中国', 32, 1.0, 3.8, 1.4, 24, 470, 380, 'low', '1杯470ml', ['茉莉奶白', '轻乳茶']),
   drink('bp3-tea-mlnb-zhizi', '茉莉奶白 栀子奶白（不另加糖）', '茉莉奶白', '中国', 33, 1.0, 4.0, 1.4, 24, 470, 380, 'low', '1杯470ml', ['栀子奶白']),
   drink('bp3-tea-mlnb-bailan', '茉莉奶白 白兰金萱（不另加糖）', '茉莉奶白', '中国', 31, 0.9, 3.7, 1.3, 22, 470, 380, 'low', '1杯470ml', ['白兰金萱']),

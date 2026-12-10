@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Calendar,
   ChevronDown,
@@ -7,10 +6,9 @@ import {
   Lock,
   Plus,
   RotateCcw,
-  ShieldCheck,
+  Shield,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   AppState,
@@ -41,6 +39,7 @@ import {
   type ModelEditDraft,
 } from '../utils/aiModelConfig';
 import { BirthDatePickerModal } from './BirthDatePickerModal';
+import { GestureDialog } from './GestureSheet';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { SegmentedControl } from './SegmentedControl';
 import {
@@ -56,6 +55,8 @@ import {
   MultimodalAiIcon,
 } from './SettingsIcons';
 import {
+  getEffectiveKeyboardScaleFactor,
+  getEffectiveKeyScaleFactor,
   resetKeyboardPrefs,
   setKeyboardPrefs,
   useKeyboardPrefs,
@@ -82,6 +83,8 @@ import {
 
 interface SettingsTabProps {
   state: AppState;
+  /** 常驻挂载滑页模式下标识设置页当前是否可见（切离设置页时自动暂停 1s 时钟并收起展开抽屉） */
+  isActive?: boolean;
   autoFocusAi?: boolean;
   onConsumeAutoFocusAi?: () => void;
   onUpdateProfile: (profile: UserProfile) => void;
@@ -91,19 +94,21 @@ interface SettingsTabProps {
 
 const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
   switch (id) {
-    case 'aura_ring':
+    case 'aura_ring': // 层境浮坞：景深层叠卡片 + 底部悬浮胶囊
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <circle cx="28" cy="13" r="9" fill="none" stroke="currentColor" strokeOpacity="0.22" strokeWidth="2.5" />
-          <circle cx="28" cy="13" r="9" fill="none" stroke="var(--t-protein)" strokeWidth="2.5" strokeDasharray="38 25" />
-          <rect x="13" y="27" width="30" height="4.5" rx="2.2" fill="currentColor" opacity="0.22" />
+          <rect x="11" y="2" width="34" height="5" rx="2.5" fill="currentColor" opacity="0.14" />
+          <rect x="7" y="5" width="42" height="6" rx="3" fill="currentColor" opacity="0.22" />
+          <rect x="4" y="8.5" width="48" height="14" rx="4" fill="var(--t-accent)" opacity="0.34" />
+          <rect x="4" y="25" width="21" height="7" rx="2.5" fill="currentColor" opacity="0.15" />
+          <rect x="28" y="25" width="24" height="7" rx="2.5" fill="currentColor" opacity="0.15" />
         </svg>
       );
     case 'sand_bento':
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
           <rect x="4" y="2" width="48" height="4" rx="2" fill="currentColor" opacity="0.16" />
-          <rect x="4" y="9" width="26" height="22" rx="4" fill="var(--t-protein)" opacity="0.3" />
+          <rect x="4" y="9" width="26" height="22" rx="4" fill="var(--t-accent)" opacity="0.34" />
           <rect x="33" y="9" width="19" height="9.5" rx="3" fill="currentColor" opacity="0.16" />
           <rect x="33" y="21.5" width="19" height="9.5" rx="3" fill="currentColor" opacity="0.16" />
         </svg>
@@ -111,36 +116,43 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
     case 'side_rail':
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <rect x="3" y="2" width="9" height="30" rx="3" fill="var(--t-protein)" opacity="0.35" />
+          <rect x="3" y="2" width="9" height="30" rx="3" fill="var(--t-accent)" opacity="0.38" />
           <rect x="16" y="2" width="36" height="10" rx="3" fill="currentColor" opacity="0.16" />
           <rect x="16" y="15" width="36" height="7" rx="2.5" fill="currentColor" opacity="0.14" />
           <rect x="16" y="25" width="36" height="7" rx="2.5" fill="currentColor" opacity="0.14" />
         </svg>
       );
-    case 'top_deck':
+    case 'top_deck': // 简报视窗：顶部下划线页签 + 头版大字 + 3×2 细线格
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <rect x="4" y="2" width="48" height="6" rx="3" fill="var(--t-protein)" opacity="0.35" />
-          <rect x="4" y="11" width="48" height="8" rx="2.5" fill="currentColor" opacity="0.16" />
-          <rect x="4" y="22" width="15" height="10" rx="3" fill="currentColor" opacity="0.14" />
-          <rect x="22" y="22" width="15" height="10" rx="3" fill="currentColor" opacity="0.14" />
-          <rect x="40" y="22" width="12" height="10" rx="3" fill="currentColor" opacity="0.14" />
+          <line x1="4" y1="6.5" x2="52" y2="6.5" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1" />
+          <rect x="5" y="4.8" width="10" height="2" rx="1" fill="var(--t-accent)" />
+          <rect x="4" y="10" width="22" height="8" rx="2" fill="currentColor" opacity="0.24" />
+          <rect x="30" y="10" width="22" height="8" rx="2" fill="currentColor" opacity="0.12" />
+          <rect x="4" y="21" width="14.5" height="10" rx="2" fill="currentColor" opacity="0.15" />
+          <rect x="20.7" y="21" width="14.5" height="10" rx="2" fill="currentColor" opacity="0.15" />
+          <rect x="37.5" y="21" width="14.5" height="10" rx="2" fill="currentColor" opacity="0.15" />
         </svg>
       );
-    case 'mocha_ledger':
+    case 'mocha_ledger': // 脉动时序：左侧纵贯时间轴 + 右侧时序餐卡 + 底部动态展开单岛
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <rect x="4" y="2" width="48" height="5" rx="2" fill="var(--t-protein)" opacity="0.3" />
-          <rect x="4" y="10" width="48" height="10" rx="2.5" fill="currentColor" opacity="0.16" />
-          <rect x="4" y="23" width="48" height="4" rx="2" fill="currentColor" opacity="0.14" />
-          <rect x="4" y="29" width="48" height="4" rx="2" fill="currentColor" opacity="0.14" />
+          <line x1="8" y1="5" x2="8" y2="23" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1.2" />
+          <circle cx="8" cy="6.5" r="2.1" fill="var(--t-accent)" />
+          <circle cx="8" cy="14" r="1.8" fill="currentColor" opacity="0.35" />
+          <circle cx="8" cy="21.5" r="1.8" fill="currentColor" opacity="0.22" />
+          <rect x="14" y="3" width="38" height="6.5" rx="2.5" fill="var(--t-accent)" opacity="0.26" />
+          <rect x="14" y="11" width="38" height="5.5" rx="2" fill="currentColor" opacity="0.14" />
+          <rect x="14" y="18.5" width="38" height="5.5" rx="2" fill="currentColor" opacity="0.12" />
+          <rect x="12" y="27" width="32" height="5" rx="2.5" fill="currentColor" opacity="0.16" />
+          <rect x="14" y="28" width="11" height="3" rx="1.5" fill="var(--t-accent)" />
         </svg>
       );
     case 'carbon_focus':
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
           {[10, 22, 34, 46].map((cx) => (
-            <circle key={cx} cx={cx} cy="11" r="4.5" fill="none" stroke="var(--t-protein)" strokeWidth="2" />
+            <circle key={cx} cx={cx} cy="11" r="4.5" fill="none" stroke="var(--t-accent)" strokeWidth="2" />
           ))}
           <rect x="4" y="21" width="48" height="10" rx="3" fill="currentColor" opacity="0.16" />
         </svg>
@@ -148,7 +160,7 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
     case 'horizon_split': // 灵动双栏：左竖柱 + 右叠层
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <rect x="4" y="3" width="18" height="28" rx="4" fill="var(--t-protein)" opacity="0.34" />
+          <rect x="4" y="3" width="18" height="28" rx="4" fill="var(--t-accent)" opacity="0.36" />
           <rect x="26" y="3" width="26" height="8" rx="2.5" fill="currentColor" opacity="0.16" />
           <rect x="26" y="13" width="26" height="7" rx="2.5" fill="currentColor" opacity="0.14" />
           <rect x="26" y="22" width="12" height="9" rx="2.5" fill="currentColor" opacity="0.14" />
@@ -158,7 +170,7 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
     case 'card_stack': // 表盘矩阵：半圆弧表盘 + 3×2 方格（完整居中无裁切）
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <path d="M 17 14.5 A 11 11 0 0 1 39 14.5" fill="none" stroke="var(--t-protein)" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M 17 14.5 A 11 11 0 0 1 39 14.5" fill="none" stroke="var(--t-accent)" strokeWidth="2.6" strokeLinecap="round" />
           {[6, 22, 38].map((x) => (
             <rect key={`r1-${x}`} x={x} y="18" width="12" height="6" rx="2" fill="currentColor" opacity="0.16" />
           ))}
@@ -206,6 +218,7 @@ function smoothRevealElement(el: HTMLElement | null) {
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   state,
+  isActive = true,
   autoFocusAi,
   onConsumeAutoFocusAi,
   onUpdateProfile,
@@ -286,9 +299,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     return () => window.clearTimeout(timer);
   }, [autoFocusAi, onConsumeAutoFocusAi]);
 
-  // 国家日期时间精准对齐整秒边界（切回前台立即同步，误差 < 20ms）
+  // 切离设置页时自动收起已展开的手风琴板块（切换界面架构时由 preserveLayoutOpenOnce 短暂保持）
+  useEffect(() => {
+    if (isActive) return;
+    setCountryMealsOpen(false);
+    setActivePanel((prev) => (prev === 'layout' && preserveLayoutOpenOnce ? prev : null));
+  }, [isActive]);
+
+  // 国家日期时间精准对齐整秒边界（仅设置页激活时运行，零后台重绘开销）
   const [nowSec, setNowSec] = useState<Date>(() => new Date());
   useEffect(() => {
+    if (!isActive) return;
     let timerId: number | null = null;
     const tick = () => {
       setNowSec(new Date());
@@ -301,6 +322,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         tick();
       }
     };
+    setNowSec(new Date());
     const initialDelay = 1000 - (Date.now() % 1000) + 15;
     timerId = window.setTimeout(tick, initialDelay);
     document.addEventListener('visibilitychange', onResume);
@@ -310,7 +332,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       document.removeEventListener('visibilitychange', onResume);
       window.removeEventListener('focus', onResume);
     };
-  }, []);
+  }, [isActive]);
 
   // 出生日期统一选择弹窗（替代零散三格输入，并避免小屏溢出）
   const [birthPickerOpen, setBirthPickerOpen] = useState(false);
@@ -839,10 +861,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           onChange={(code) => patchProfile({ countryCode: code })}
           surface="muted"
           fullWidth
-          radiusClass="rounded-xl"
-          thumbRadiusClass="rounded-lg"
-          className="p-0.5 gap-1"
-          itemClassName="py-1.5 text-xs font-bold"
+          radiusClass="rounded-full"
+          thumbRadiusClass="rounded-full"
+          className="p-0 overflow-hidden"
+          itemClassName="py-2 text-xs font-bold"
           inactiveClassName="opacity-65 hover:opacity-100"
           ariaLabel="国家选择"
         />
@@ -853,8 +875,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <span
               className="px-2 py-0.5 rounded-full font-bold shrink-0"
               style={{
-                backgroundColor: ageStd.isMinor ? 'rgba(59, 130, 246, 0.14)' : 'var(--t-accent-soft)',
-                color: ageStd.isMinor ? 'var(--t-carbs)' : 'var(--t-accent-soft-text)',
+                backgroundColor: ageStd.isMinor ? 'var(--t-water-soft)' : 'var(--t-accent-soft)',
+                color: ageStd.isMinor ? 'var(--t-water-soft-text)' : 'var(--t-accent-soft-text)',
               }}
             >
               {ageStd.isMinor ? '未成年' : ageStd.isSenior ? '老年' : '成年'} · {ageStd.stageLabel}
@@ -902,7 +924,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               className="w-full flex items-center justify-between gap-2 font-bold text-left"
             >
               <span className="flex items-center gap-1.5 min-w-0">
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
+                <Shield className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
                 <span className="truncate">AI 标准核验 · {aiCheck.headline}</span>
               </span>
               <ChevronDown
@@ -924,7 +946,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         style={{
                           backgroundColor:
                             it.verdict === '建议留意'
-                              ? 'rgba(201, 68, 58, 0.14)'
+                              ? 'var(--t-danger-soft)'
                               : 'var(--t-accent-soft)',
                           color:
                             it.verdict === '建议留意'
@@ -963,7 +985,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <span
                 className="text-[11px] font-extrabold tabular-nums px-2 py-0.5 rounded-full"
                 style={{
-                  backgroundColor: bmi.isHealthy ? 'var(--t-accent-soft)' : 'rgba(201,68,58,0.14)',
+                  backgroundColor: bmi.isHealthy ? 'var(--t-accent-soft)' : 'var(--t-danger-soft)',
                   color: bmi.isHealthy ? 'var(--t-accent-soft-text)' : 'var(--t-danger)',
                 }}
               >
@@ -1253,8 +1275,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 {currentThemeMeta.swatches.map((hex, i) => (
                   <span
                     key={i}
-                    className="w-2.5 h-2.5 rounded-full border border-black/15"
-                    style={{ backgroundColor: hex }}
+                    className="w-2.5 h-2.5 rounded-full"
+                    style={{
+                      backgroundColor: hex,
+                      border: currentThemeMeta.isDark
+                        ? '1px solid rgba(255,255,255,0.26)'
+                        : '1px solid rgba(0,0,0,0.12)',
+                    }}
                   />
                 ))}
               </span>
@@ -1278,7 +1305,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       backgroundColor: t.vars.pageBg,
                       backgroundImage: t.vars.pageMesh,
                       color: t.vars.textPrimary,
-                      border: active ? `2px solid ${t.vars.accent}` : `1px solid ${t.vars.borderColor}`,
+                      border: active
+                        ? `2px solid ${t.vars.accent}`
+                        : `1px solid ${t.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'}`,
+                      boxShadow: active
+                        ? `0 0 0 2px color-mix(in srgb, ${t.vars.accent} 24%, transparent)`
+                        : undefined,
                     }}
                   >
                     <span className="text-xs font-bold">{t.name}</span>
@@ -1286,8 +1318,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       {t.swatches.map((hex, i) => (
                         <span
                           key={i}
-                          className="w-3.5 h-3.5 rounded-full border border-black/15"
-                          style={{ backgroundColor: hex }}
+                          className="w-3.5 h-3.5 rounded-full"
+                          style={{
+                            backgroundColor: hex,
+                            border: t.isDark
+                              ? '1px solid rgba(255,255,255,0.26)'
+                              : '1px solid rgba(0,0,0,0.12)',
+                          }}
                         />
                       ))}
                     </div>
@@ -1398,16 +1435,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <div className="pt-1.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     {['Q', 'W', 'E', '1', '2'].map((sample) => {
-                      const kb = keyboardScale / 100;
-                      const ky = keyScale / 100;
+                      const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
+                      const ky = getEffectiveKeyScaleFactor(keyScale);
                       const h = Math.round(
-                        Math.max(28, Math.min(50, 34 * kb * (0.45 + 0.55 * ky)))
+                        Math.max(28, Math.min(62, 34 * kb * (0.45 + 0.55 * ky)))
                       );
                       const w = Math.round(
-                        Math.max(26, Math.min(44, 32 * (0.45 + 0.55 * ky)))
+                        Math.max(26, Math.min(50, 32 * (0.45 + 0.55 * ky)))
                       );
                       const fs = Number(
-                        Math.max(12, Math.min(20, 14 * (0.35 + 0.65 * ky))).toFixed(1)
+                        Math.max(12, Math.min(22, 14 * (0.35 + 0.65 * ky))).toFixed(1)
                       );
                       return (
                         <span
@@ -1774,134 +1811,109 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         onClose={() => setActiveMetricKey(null)}
       />
 
-      {/* 应用风格液态玻璃弹窗：删除已配置大模型二次确认 */}
-      {pendingDeleteModel &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[70] t-modal-backdrop flex items-center justify-center p-5"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setPendingDeleteModel(null);
+      {/* 应用风格液态玻璃弹窗：删除已配置大模型二次确认（蒙层点击无响应） */}
+      <GestureDialog
+        isOpen={Boolean(pendingDeleteModel)}
+        onCancel={() => setPendingDeleteModel(null)}
+        backLayerKey="settings-delete-model-dialog"
+      >
+        {pendingDeleteModel && (
+          <>
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: 'var(--t-danger-soft)',
+                  color: 'var(--t-danger)',
+                }}
+              >
+                <Trash2 className="w-4 h-4" />
+              </span>
+              <h3 className="text-[15px] font-bold truncate">
+                删除「{pendingDeleteModel.name}」？
+              </h3>
+            </div>
+
+            <p
+              className="text-xs leading-relaxed"
+              style={{ color: 'var(--t-text-secondary)' }}
+            >
+              删除后将移除该模型的接口与密钥配置。
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteModel(null)}
+                className="py-2.5 rounded-2xl t-card-muted text-xs font-semibold active:scale-95 transition"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = pendingDeleteModel.id;
+                  setPendingDeleteModel(null);
+                  handleDeleteModel(targetId);
+                }}
+                className="py-2.5 rounded-2xl text-xs font-bold active:scale-95 transition"
+                style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+              >
+                确认删除
+              </button>
+            </div>
+          </>
+        )}
+      </GestureDialog>
+
+      {/* 应用风格液态玻璃弹窗：清空数据确认（蒙层点击无响应） */}
+      <GestureDialog
+        isOpen={resetConfirmOpen}
+        onCancel={() => setResetConfirmOpen(false)}
+        backLayerKey="settings-reset-data-dialog"
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: 'var(--t-danger-soft)',
+              color: 'var(--t-danger)',
             }}
           >
-            <div className="w-full max-w-[332px] rounded-3xl t-modal-glass p-5 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: 'rgba(201, 68, 58, 0.14)',
-                      color: 'var(--t-danger)',
-                    }}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </span>
-                  <h3 className="text-[15px] font-bold truncate">
-                    删除「{pendingDeleteModel.name}」？
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPendingDeleteModel(null)}
-                  aria-label="关闭"
-                  className="p-1.5 rounded-full t-card-muted active:scale-95 transition shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+            <Trash2 className="w-4 h-4" />
+          </span>
+          <h3 className="text-[15px] font-bold">清空所有数据？</h3>
+        </div>
 
-              <p
-                className="text-xs leading-relaxed"
-                style={{ color: 'var(--t-text-secondary)' }}
-              >
-                删除后将移除该模型的接口与密钥配置。
-              </p>
+        <p
+          className="text-xs leading-relaxed"
+          style={{ color: 'var(--t-text-secondary)' }}
+        >
+          将清空全部记录与个人配置，并全局恢复至默认状态，操作不可恢复。
+        </p>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPendingDeleteModel(null)}
-                  className="py-2.5 rounded-2xl t-card-muted text-xs font-semibold active:scale-95 transition"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetId = pendingDeleteModel.id;
-                    setPendingDeleteModel(null);
-                    handleDeleteModel(targetId);
-                  }}
-                  className="py-2.5 rounded-2xl text-xs font-bold text-white active:scale-95 transition"
-                  style={{ backgroundColor: 'var(--t-danger)' }}
-                >
-                  确认删除
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.getElementById('app-modal-root') ?? document.body
-        )}
-
-      {/* 应用风格液态玻璃弹窗：清空数据确认 */}
-      {resetConfirmOpen &&
-        createPortal(
-          <div className="fixed inset-0 z-[70] t-modal-backdrop flex items-center justify-center p-5">
-            <div className="w-full max-w-[332px] rounded-3xl t-modal-glass p-5 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-8 h-8 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: 'rgba(201, 68, 58, 0.14)',
-                      color: 'var(--t-danger)',
-                    }}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </span>
-                  <h3 className="text-[15px] font-bold">清空所有数据？</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setResetConfirmOpen(false)}
-                  aria-label="关闭"
-                  className="p-1.5 rounded-full t-card-muted active:scale-95 transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p
-                className="text-xs leading-relaxed"
-                style={{ color: 'var(--t-text-secondary)' }}
-              >
-                将清空全部记录与个人配置，并全局恢复至默认状态，操作不可恢复。
-              </p>
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setResetConfirmOpen(false)}
-                  className="py-2.5 rounded-2xl t-card-muted text-xs font-semibold active:scale-95 transition"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetConfirmOpen(false);
-                    setActivePanel(null);
-                    onResetAllLogs();
-                  }}
-                  className="py-2.5 rounded-2xl text-xs font-bold text-white active:scale-95 transition"
-                  style={{ backgroundColor: 'var(--t-danger)' }}
-                >
-                  确认清空
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.getElementById('app-modal-root') ?? document.body
-        )}
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setResetConfirmOpen(false)}
+            className="py-2.5 rounded-2xl t-card-muted text-xs font-semibold active:scale-95 transition"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setResetConfirmOpen(false);
+              setActivePanel(null);
+              onResetAllLogs();
+            }}
+            className="py-2.5 rounded-2xl text-xs font-bold active:scale-95 transition"
+            style={{ backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }}
+          >
+            确认清空
+          </button>
+        </div>
+      </GestureDialog>
     </div>
   );
 };

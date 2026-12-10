@@ -12,6 +12,8 @@ import {
   type ImeCandidateItem,
 } from '../data/pinyinDict';
 import {
+  getEffectiveKeyboardScaleFactor,
+  getEffectiveKeyScaleFactor,
   resetKeyboardPrefs,
   setKeyboardPrefs,
   useKeyboardPrefs,
@@ -87,6 +89,26 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   foods = EMPTY_FOODS,
 }) => {
   const { keyboardScale, keyScale } = useKeyboardPrefs();
+  const [viewportH, setViewportH] = useState<number>(() =>
+    typeof window !== 'undefined'
+      ? Math.round(window.visualViewport?.height || window.innerHeight || 760)
+      : 760
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => {
+      const h = Math.round(window.visualViewport?.height || window.innerHeight || 760);
+      setViewportH((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+    };
+  }, []);
   const freqVer = useImeFreqVersion();
   const dictVer = usePinyinDictVersion();
 
@@ -119,20 +141,32 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   }, [isOpen]);
 
   const dims = useMemo(() => {
-    const kb = keyboardScale / 100;
-    const ky = keyScale / 100;
-    const qwertyKeyH = Math.round(Math.max(30, Math.min(56, 38 * kb * (0.45 + 0.55 * ky))));
-    const bottomKeyH = Math.round(Math.max(32, Math.min(54, 38 * kb * (0.5 + 0.5 * ky))));
-    const numKeyH = Math.round(Math.max(34, Math.min(58, 42 * kb * (0.45 + 0.55 * ky))));
+    const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
+    const ky = getEffectiveKeyScaleFactor(keyScale);
+    const rawQwertyKeyH = Math.max(30, Math.min(72, 38 * kb * (0.45 + 0.55 * ky)));
+    const rawBottomKeyH = Math.max(32, Math.min(68, 38 * kb * (0.5 + 0.5 * ky)));
+    const rawNumKeyH = Math.max(34, Math.min(74, 42 * kb * (0.45 + 0.55 * ky)));
+    const rawRowGap = Math.max(4, Math.min(13, 6 * kb));
+    const rawDockPadTop = Math.max(4, Math.min(9, 5.5 * kb));
+    const rawDockPadBottom = Math.max(4, Math.min(7, 4.5 * kb));
+
+    // 按当前真实视口高度（兼容手机浏览器地址栏压缩高度）施加安全上限，确保放大至 125% 时底部牢牢锚定且永不裁切
+    const maxRowsBudget = Math.max(152, Math.floor(viewportH * 0.44));
+    const desiredRowsH = rawQwertyKeyH * 3 + rawBottomKeyH + rawRowGap * 3;
+    const fitRatio = desiredRowsH > maxRowsBudget ? maxRowsBudget / desiredRowsH : 1;
+
+    const qwertyKeyH = Math.round(rawQwertyKeyH * fitRatio);
+    const bottomKeyH = Math.round(rawBottomKeyH * fitRatio);
+    const numKeyH = Math.round(rawNumKeyH * fitRatio);
     const keyGapX = Math.max(2, Math.min(8, Math.round(5.5 - (ky - 1) * 10)));
-    const rowGap = Math.max(4, Math.min(11, Math.round(6 * kb)));
-    const dockPadX = Math.max(4, Math.min(16, Math.round(10 - (kb - 1) * 12)));
-    const dockPadTop = Math.max(6, Math.min(14, Math.round(8 * kb)));
-    const dockPadBottom = Math.max(8, Math.min(18, Math.round(10 * kb)));
+    const rowGap = Math.max(3, Math.round(rawRowGap * fitRatio));
+    const dockPadX = Math.max(3, Math.min(16, Math.round(10 - (kb - 1) * 12)));
+    const dockPadTop = Math.max(4, Math.round(rawDockPadTop * fitRatio));
+    const dockPadBottom = Math.max(4, Math.round(rawDockPadBottom * fitRatio));
     const keyFontPx = Number(
-      Math.max(12.5, Math.min(22, 15.5 * (0.35 + 0.65 * ky))).toFixed(1)
+      Math.max(12.5, Math.min(24, 15.5 * (0.35 + 0.65 * ky) * Math.min(1, fitRatio + 0.08))).toFixed(1)
     );
-    const keyRadius = Math.max(8, Math.min(16, Math.round(11 * (0.5 + 0.5 * ky))));
+    const keyRadius = Math.max(8, Math.min(18, Math.round(11 * (0.5 + 0.5 * ky))));
 
     return {
       qwertyKeyH,
@@ -146,7 +180,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
       keyFontPx,
       keyRadius,
     };
-  }, [keyboardScale, keyScale]);
+  }, [keyboardScale, keyScale, viewportH]);
 
   const stopBackspaceRepeat = useCallback(() => {
     if (bsTimeoutRef.current !== null) {
@@ -338,6 +372,8 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
 
   return (
     <div
+      data-app-ime-open="true"
+      data-no-sheet-drag="true"
       className="shrink-0 ime-dock select-none touch-manipulation relative z-20"
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
@@ -348,11 +384,11 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
         paddingLeft: `${dims.dockPadX}px`,
         paddingRight: `${dims.dockPadX}px`,
         paddingTop: `${dims.dockPadTop}px`,
-        paddingBottom: `${dims.dockPadBottom}px`,
+        paddingBottom: `max(${dims.dockPadBottom}px, env(safe-area-inset-bottom, 0px))`,
       }}
     >
-      {/* 精简顶栏（设置按钮居最左、收起按钮居最右，无全键/9键/手写切换 UI） */}
-      <div className="flex items-center justify-between gap-1.5 mb-2">
+      {/* 精简固定高度顶栏：输入时在左设置与右收起之间原地展示拼音与候选词，键位永不下移 */}
+      <div className="h-[34px] flex items-center gap-1.5 mb-1.5">
         <button
           type="button"
           onPointerDown={(e) => {
@@ -366,12 +402,57 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             setShowSizePanel((v) => !v);
           }}
           aria-label="自定义键盘与键位大小"
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+          className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center transition-colors ${
             showSizePanel ? 't-btn-accent' : 'ime-surface'
           }`}
         >
           <SlidersHorizontal className="w-3.5 h-3.5 opacity-80" />
         </button>
+
+        {showCandidateBar ? (
+          <div className="flex-1 min-w-0 h-full rounded-2xl px-1.5 ime-surface flex items-center gap-1 overflow-hidden">
+            {(preCommitted || composing) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  installGhostClickShield(e.clientX, e.clientY, 360);
+                  commitRawText(preCommitted + composing, false);
+                }}
+                className="shrink-0 max-w-[92px] truncate px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
+                style={{
+                  background: 'color-mix(in srgb, var(--t-accent) 16%, transparent)',
+                  color: 'var(--t-accent)',
+                }}
+              >
+                {`${preCommitted}${composing}`}
+              </button>
+            )}
+            <div
+              ref={candidateStripRef}
+              className="flex-1 min-w-0 h-full flex items-center gap-1 overflow-x-auto no-scrollbar touch-pan-x"
+            >
+              {activeCandidates.map((cand, idx) => (
+                <button
+                  key={`${cand.text}-${idx}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    installGhostClickShield(e.clientX, e.clientY, 360);
+                    selectCandidateItem(cand);
+                  }}
+                  className="shrink-0 px-2 py-0.5 rounded-xl text-[13px] font-medium ime-key-fn active:scale-95"
+                >
+                  {cand.text}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 min-w-0" />
+        )}
 
         <button
           type="button"
@@ -392,15 +473,18 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             onClose();
           }}
           aria-label="收起键盘"
-          className="w-7 h-7 rounded-full ime-surface flex items-center justify-center"
+          className="w-7 h-7 rounded-full shrink-0 ime-surface flex items-center justify-center"
         >
           <ChevronDown className="w-4 h-4 opacity-75" />
         </button>
       </div>
 
-      {/* 自定义键盘大小 / 键位大小滑块面板 */}
+      {/* 自定义键盘大小 / 键位大小滑块面板（向上浮层展示，避免顶推下方按键） */}
       {showSizePanel && (
-        <div className="mb-2 rounded-2xl px-3 py-2.5 ime-surface space-y-2 text-[11px] tabular-nums">
+        <div
+          className="absolute left-2 right-2 bottom-full mb-1.5 rounded-2xl px-3 py-2.5 t-modal-glass shadow-xl space-y-2 text-[11px] tabular-nums z-30"
+          style={{ border: '1px solid var(--t-border)' }}
+        >
           <div className="flex items-center justify-between">
             <span className="font-bold opacity-80">键盘尺寸自定义</span>
             <button
@@ -449,60 +533,6 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
           </div>
         </div>
       )}
-
-      {/* 拼音逐字/多段预选与中文候选栏（最多 100 个候选，长串输入自动分上下行确保候选栏全宽畅览） */}
-      {showCandidateBar && (() => {
-        const composingDisplay = `${preCommitted}${composing}`;
-        const stackComposing = composingDisplay.length >= 9;
-        return (
-          <div
-            className={`mb-2 rounded-2xl px-2 py-1 ime-surface min-h-[36px] ${
-              stackComposing ? 'flex flex-col gap-1' : 'flex items-center gap-1.5'
-            }`}
-          >
-            {composingDisplay && (
-              <div className={stackComposing ? 'flex items-center justify-between gap-1.5 px-0.5' : 'shrink-0'}>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    installGhostClickShield(e.clientX, e.clientY, 360);
-                    commitRawText(preCommitted + composing, false);
-                  }}
-                  className="shrink-0 max-w-full truncate px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
-                  style={{
-                    background: 'color-mix(in srgb, var(--t-accent) 16%, transparent)',
-                    color: 'var(--t-accent)',
-                  }}
-                >
-                  {composingDisplay}
-                </button>
-              </div>
-            )}
-            <div
-              ref={candidateStripRef}
-              className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x min-w-0"
-            >
-              {activeCandidates.map((cand, idx) => (
-                <button
-                  key={`${cand.text}-${idx}`}
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    installGhostClickShield(e.clientX, e.clientY, 360);
-                    selectCandidateItem(cand);
-                  }}
-                  className="shrink-0 px-2.5 py-1 rounded-xl text-[13px] font-medium ime-key-fn active:scale-95"
-                >
-                  {cand.text}
-                </button>
-              ))}
-            </div>
-          </div>
-        );
-      })()}
 
       {/* 1. 拼音/英文 全键盘 */}
       {mode === 'qwerty' && (

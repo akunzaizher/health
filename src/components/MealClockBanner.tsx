@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, Plus, ShieldCheck } from 'lucide-react';
+import { Clock, Plus, Shield } from 'lucide-react';
 import type { CountryCode, FoodLogEntry, MealType } from '../types/health';
 import { getCountryStandard, type CountryClockInfo } from '../data/countries';
 import type { MealCarbSlotStatus } from '../utils/nutrition';
@@ -64,12 +64,12 @@ export const MealClockBanner: React.FC<MealClockBannerProps> = ({
           className="inline-flex items-center gap-1 text-[10px] font-bold tabular-nums px-2 py-0.5 rounded-full"
           style={{
             backgroundColor: currentSlotCarb.isOver
-              ? 'rgba(201, 68, 58, 0.14)'
+              ? 'var(--t-danger-soft)'
               : 'var(--t-accent-soft)',
             color: currentSlotCarb.isOver ? 'var(--t-danger)' : 'var(--t-accent-soft-text)',
           }}
         >
-          <ShieldCheck className="w-3 h-3" />
+          <Shield className="w-3 h-3" />
           {currentSlotCarb.isOver
             ? `${currentSlotCarb.label}碳水已超上限`
             : `${currentSlotCarb.label}剩余碳水 ${currentSlotCarb.remainingSafeG}g`}

@@ -1,8 +1,8 @@
 /**
  * 全局智能展开滚动工具：
- * - 当展开后的完整卡片在当前滚动视口内已经可以一面完整展示时，页面保持静止不动；
- * - 仅当展开内容超出底部可视区，或上方旧项收起导致当前项顶出视口上方时，
- *   先在绘制前同步锚定防闪跳，再平滑滚动将该项置顶展示。
+ * - 只要展开后的完整卡片在不改变滚动位置时已经完整落在当前视口内，页面绝对静止不动；
+ * - 仅当上方大段旧展开内容收起把目标项顶出视口顶部，或展开后的内容超出视口底部时，
+ *   才先锚定防闪跳再平滑滚动到目标项顶端。
  */
 export function smartScrollExpandedIntoView(
   scroller: HTMLElement | null,
@@ -19,20 +19,19 @@ export function smartScrollExpandedIntoView(
   const visibleTop = scrollerRect.top + 4;
   const visibleBottom = scrollerRect.bottom - Math.min(12, Math.max(6, bottomPad * 0.4));
 
-  const currentOffset = targetRect.top - scrollerRect.top;
-  const shiftedUpByCollapse =
-    prevOffsetTop !== null && currentOffset < prevOffsetTop - 4;
-
-  // 情况 1：上方没有塌陷移位，且整张展开后的卡片已经完整落在当前一面视口内 -> 页面保持静止不动
-  if (!shiftedUpByCollapse && targetRect.top >= visibleTop && targetRect.bottom <= visibleBottom) {
+  // 情况 1：不调整 scrollTop 时，整张展开后的卡片已经完整落在当前一面视口内 -> 页面保持完全静止
+  if (targetRect.top >= visibleTop && targetRect.bottom <= visibleBottom) {
     return;
   }
 
+  const currentOffset = targetRect.top - scrollerRect.top;
   const contentY = scroller.scrollTop + currentOffset;
   const targetTop = Math.max(0, Math.round(contentY - topPadding));
+  const shiftedUpByCollapse =
+    prevOffsetTop !== null && currentOffset < prevOffsetTop - 4;
 
-  // 情况 2：上方旧展开项收起导致当前点击项上移 -> 绘制前先同步锚定到点击前位置防闪跳
-  if (shiftedUpByCollapse) {
+  // 情况 2：上方大段旧展开项收起导致当前点击项被挤出视口顶部 -> 绘制前先同步锚定到点击前位置防闪跳
+  if (shiftedUpByCollapse && targetRect.top < visibleTop) {
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const anchorTop = Math.max(
       0,
@@ -40,14 +39,13 @@ export function smartScrollExpandedIntoView(
     );
     scroller.scrollTop = anchorTop;
 
-    // 锚定后再次检查：若整张展开卡已经可以在当前一面完整展示，则直接原地静止展开，无需再额外滚动
     const anchoredRect = targetEl.getBoundingClientRect();
     if (anchoredRect.top >= visibleTop && anchoredRect.bottom <= visibleBottom) {
       return;
     }
   }
 
-  // 情况 3：展开后的内容一面装不下（或仍超出可视区） -> 平滑滚动至该项最顶端
+  // 情况 3：展开后的内容一面装不下（或被挤出可视区） -> 平滑滚动至该项最顶端
   const rafId = window.requestAnimationFrame(() => {
     scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
   });

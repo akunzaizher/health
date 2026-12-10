@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   Camera,
@@ -14,7 +14,6 @@ import {
   Moon,
   Pencil,
   Plus,
-  Trash2,
   Utensils,
 } from 'lucide-react';
 import type { FoodLogEntry, MealType } from '../../types/health';
@@ -49,44 +48,49 @@ const MiniDateStrip: React.FC<{
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const weekday = getWeekdayLabel(selectedDate);
 
-  // 1 · 环镜极简：居中悬浮液态玻璃胶囊
+  // 1 · 流光看板：左上大号日期眉标 + 右侧轻切胶囊
   if (variant === 'aura_pill') {
     return (
-      <div className="flex items-center justify-center gap-2">
-        <div className="inline-flex items-center gap-1 t-card-muted rounded-full px-1.5 py-1">
-          <button
-            onClick={() => onChangeDate(shiftDateStr(selectedDate, -1))}
-            className="w-6 h-6 rounded-full flex items-center justify-center opacity-65 hover:opacity-100 active:scale-90 transition"
-            aria-label="前一天"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={onOpenDateJump}
-            className="inline-flex items-center gap-1 px-2 text-xs font-bold tabular-nums active:opacity-70 transition"
-          >
-            <span>
-              {isToday ? '今天' : `${mNum}月${dNum}日`} · {weekday}
-            </span>
-            <ChevronDown className="w-3 h-3 opacity-55" />
-          </button>
-          <button
-            onClick={() => onChangeDate(shiftDateStr(selectedDate, 1))}
-            disabled={isToday}
-            className="w-6 h-6 rounded-full flex items-center justify-center opacity-65 hover:opacity-100 disabled:opacity-20 active:scale-90 transition"
-            aria-label="后一天"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          onClick={onOpenDateJump}
+          className="flex items-baseline gap-1.5 text-left active:opacity-70 transition tabular-nums"
+        >
+          <span className="text-xl font-black tracking-tight leading-none">
+            {mNum}/{pad2(dNum)}
+          </span>
+          <span className="text-xs font-bold opacity-65">
+            {isToday ? '今天' : `${yNum}`} · {weekday}
+          </span>
+          <ChevronDown className="w-3.5 h-3.5 opacity-45 self-center" />
+        </button>
+        <div className="flex items-center gap-1">
+          {!isToday && (
+            <button
+              onClick={() => onChangeDate(todayStr)}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-full t-pill-soft active:scale-95 transition"
+            >
+              今
+            </button>
+          )}
+          <div className="inline-flex items-center t-card-muted rounded-full p-0.5">
+            <button
+              onClick={() => onChangeDate(shiftDateStr(selectedDate, -1))}
+              className="w-7 h-7 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 active:scale-90 transition"
+              aria-label="前一天"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => onChangeDate(shiftDateStr(selectedDate, 1))}
+              disabled={isToday}
+              className="w-7 h-7 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 disabled:opacity-25 active:scale-90 transition"
+              aria-label="后一天"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-        {!isToday && (
-          <button
-            onClick={() => onChangeDate(todayStr)}
-            className="text-[11px] font-bold px-2.5 py-1 rounded-full t-pill-soft active:scale-95 transition"
-          >
-            回今
-          </button>
-        )}
       </div>
     );
   }
@@ -192,7 +196,7 @@ const MiniDateStrip: React.FC<{
               <ChevronDown className="w-3 h-3 opacity-55" />
             </div>
             <div className="text-[10px] opacity-60 mt-0.5">
-              {weekday} · {isToday ? '今日手账' : '往日记录'}
+              {weekday} · {isToday ? '今日节律' : '往日节律'}
             </div>
           </div>
         </button>
@@ -378,20 +382,233 @@ const MiniDateStrip: React.FC<{
 };
 
 /* =====================================================================
- * 1 · 环镜极简 (Aura Ring)
+ * 1 · 智能叠卡 (Smart Stack)
+ * 仿 iOS 主屏景深叠放主卡（热量 / 营养 / 体征三卡支持左右跟手滑动循环切换与点击切换）+ 快捷记录双翼
  * ===================================================================== */
 export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
+  const [stackIdx, setStackIdx] = useState<0 | 1 | 2>(0);
+  const deckRef = useRef<HTMLDivElement | null>(null);
+  const frontCardRef = useRef<HTMLElement | null>(null);
+  const backCard1Ref = useRef<HTMLDivElement | null>(null);
+  const backCard2Ref = useRef<HTMLDivElement | null>(null);
+
   const sum = summarizeFoodLogs(p.dayFoods);
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const budget = p.targets.calories + burned;
   const rem = budget - sum.calories;
-  const calPct = Math.min(1, sum.calories / Math.max(1, budget));
-  const proPct = Math.min(1, sum.protein / Math.max(1, p.targets.protein));
+  const calPct = Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100));
+  const waterPct = Math.min(100, Math.round((p.dayMetric.waterMl / Math.max(1, p.targets.waterMl)) * 100));
+  const stepsVal = p.dayMetric.steps ?? 0;
 
-  const r1 = 74;
-  const c1 = 2 * Math.PI * r1;
-  const r2 = 57;
-  const c2 = 2 * Math.PI * r2;
+  const stackTabs: Array<{ idx: 0 | 1 | 2; label: string }> = [
+    { idx: 0, label: '热量' },
+    { idx: 1, label: '营养' },
+    { idx: 2, label: '体征' },
+  ];
+
+  const cycleStack = () => setStackIdx((prev) => ((prev + 1) % 3) as 0 | 1 | 2);
+
+  // 叠卡 120Hz 跟手左右滑动切换（自动与外层主页滑页及纵向滚动互斥）
+  useEffect(() => {
+    const deck = deckRef.current;
+    const front = frontCardRef.current;
+    if (!deck || !front) return;
+
+    let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastTs = 0;
+    let velocityX = 0;
+    let offsetX = 0;
+    let rafId: number | null = null;
+    let animTimer: number | null = null;
+    let suppressClickUntil = 0;
+
+    const cancelTimers = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (animTimer !== null) {
+        window.clearTimeout(animTimer);
+        animTimer = null;
+      }
+    };
+
+    const resetDeckVisual = (animate: boolean) => {
+      const b1 = backCard1Ref.current;
+      const b2 = backCard2Ref.current;
+      const tr = animate
+        ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out'
+        : 'none';
+      front.style.transition = tr;
+      front.style.transform = 'translate3d(0, 0, 0) rotate(0deg) scale(1)';
+      front.style.opacity = '1';
+      if (b1) {
+        b1.style.transition = tr;
+        b1.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        b1.style.opacity = '0.75';
+      }
+      if (b2) {
+        b2.style.transition = tr;
+        b2.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        b2.style.opacity = '0.45';
+      }
+      if (animate) {
+        animTimer = window.setTimeout(() => {
+          animTimer = null;
+          front.style.willChange = 'auto';
+          front.style.transition = '';
+          front.style.transform = '';
+          front.style.opacity = '';
+          if (b1) {
+            b1.style.transition = '';
+            b1.style.transform = '';
+            b1.style.opacity = '';
+          }
+          if (b2) {
+            b2.style.transition = '';
+            b2.style.transform = '';
+            b2.style.opacity = '';
+          }
+        }, 235);
+      } else {
+        front.style.willChange = 'auto';
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        mode = 'idle';
+        return;
+      }
+      cancelTimers();
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      lastX = startX;
+      lastTs = performance.now();
+      velocityX = 0;
+      offsetX = 0;
+      mode = 'pending';
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (mode === 'idle' || mode === 'vertical' || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const curX = t.clientX;
+      const curY = t.clientY;
+      const dx = curX - startX;
+      const dy = curY - startY;
+
+      if (mode === 'pending') {
+        if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+          mode = 'vertical';
+          return;
+        }
+        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          mode = 'horizontal';
+          front.style.willChange = 'transform, opacity';
+        } else {
+          return;
+        }
+      }
+
+      if (e.cancelable) e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(4, now - lastTs);
+      velocityX = velocityX * 0.45 + ((curX - lastX) / dt) * 0.55;
+      lastX = curX;
+      lastTs = now;
+      offsetX = Math.max(-180, Math.min(180, dx));
+
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (mode !== 'horizontal') return;
+          const rot = Math.max(-6.5, Math.min(6.5, offsetX * 0.032));
+          const dropY = Math.abs(offsetX) * 0.04;
+          const progress = Math.min(1, Math.abs(offsetX) / 140);
+
+          front.style.transition = 'none';
+          front.style.transform = `translate3d(${offsetX.toFixed(1)}px, ${dropY.toFixed(1)}px, 0) rotate(${rot.toFixed(2)}deg)`;
+          front.style.opacity = (1 - progress * 0.24).toFixed(3);
+
+          const b1 = backCard1Ref.current;
+          if (b1) {
+            b1.style.transition = 'none';
+            b1.style.transform = `translate3d(0, ${(progress * 5).toFixed(1)}px, 0) scale(${(1 + progress * 0.035).toFixed(3)})`;
+            b1.style.opacity = (0.75 + progress * 0.22).toFixed(3);
+          }
+          const b2 = backCard2Ref.current;
+          if (b2) {
+            b2.style.transition = 'none';
+            b2.style.transform = `translate3d(0, ${(progress * 3).toFixed(1)}px, 0) scale(${(1 + progress * 0.025).toFixed(3)})`;
+            b2.style.opacity = (0.45 + progress * 0.22).toFixed(3);
+          }
+        });
+      }
+    };
+
+    const finishDrag = (cancelled: boolean) => {
+      if (mode !== 'horizontal') {
+        mode = 'idle';
+        return;
+      }
+      mode = 'idle';
+      cancelTimers();
+      suppressClickUntil = performance.now() + 240;
+
+      const shouldCommit =
+        !cancelled &&
+        (Math.abs(offsetX) >= 46 || (Math.abs(offsetX) >= 22 && Math.abs(velocityX) >= 0.34));
+
+      if (!shouldCommit) {
+        resetDeckVisual(true);
+        return;
+      }
+
+      const dir = offsetX < 0 ? -1 : 1;
+      front.style.transition = 'transform 135ms ease-in, opacity 125ms ease-in';
+      front.style.transform = `translate3d(${dir * 136}px, 8px, 0) rotate(${dir * 6}deg)`;
+      front.style.opacity = '0';
+
+      animTimer = window.setTimeout(() => {
+        setStackIdx((prev) => ((prev + (dir < 0 ? 1 : 2)) % 3) as 0 | 1 | 2);
+        // 新卡片从背卡层顺势浮升到位
+        front.style.transition = 'none';
+        front.style.transform = 'translate3d(0, -6px, 0) scale(0.965)';
+        front.style.opacity = '0.72';
+        void front.offsetHeight;
+        resetDeckVisual(true);
+      }, 135);
+    };
+
+    const onTouchEnd = () => finishDrag(false);
+    const onTouchCancel = () => finishDrag(true);
+    const onClickCapture = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    deck.addEventListener('click', onClickCapture, true);
+    deck.addEventListener('touchstart', onTouchStart, { passive: true });
+    deck.addEventListener('touchmove', onTouchMove, { passive: false });
+    deck.addEventListener('touchend', onTouchEnd, { passive: true });
+    deck.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      cancelTimers();
+      deck.removeEventListener('click', onClickCapture, true);
+      deck.removeEventListener('touchstart', onTouchStart);
+      deck.removeEventListener('touchmove', onTouchMove);
+      deck.removeEventListener('touchend', onTouchEnd);
+      deck.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, []);
 
   return (
     <div className="space-y-3.5">
@@ -403,116 +620,247 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
         onOpenDateJump={p.onOpenDateJump}
       />
 
-      <section className="t-card py-5 px-5 flex flex-col items-center">
-        <div className="relative w-44 h-44 flex items-center justify-center">
-          <svg className="w-44 h-44 -rotate-90" viewBox="0 0 180 180">
-            <circle cx="90" cy="90" r={r1} fill="none" stroke="var(--t-card-muted)" strokeWidth="11" />
-            <circle
-              cx="90"
-              cy="90"
-              r={r1}
-              fill="none"
-              stroke={rem < 0 ? 'var(--t-danger)' : 'var(--t-accent)'}
-              strokeWidth="11"
-              strokeLinecap="round"
-              strokeDasharray={c1}
-              strokeDashoffset={c1 * (1 - calPct)}
-              className="transition-all duration-500"
-            />
-            <circle cx="90" cy="90" r={r2} fill="none" stroke="var(--t-card-muted)" strokeWidth="8" />
-            <circle
-              cx="90"
-              cy="90"
-              r={r2}
-              fill="none"
-              stroke="var(--t-protein)"
-              strokeWidth="8"
-              strokeLinecap="round"
-              strokeDasharray={c2}
-              strokeDashoffset={c2 * (1 - proPct)}
-              className="transition-all duration-500"
-            />
-          </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center tabular-nums">
-            <span className="text-[10px] opacity-55">{rem < 0 ? '超出' : '剩余'}</span>
-            <span
-              className="text-3xl font-extrabold tracking-tight leading-none mt-0.5"
-              style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
-            >
-              {Math.abs(rem)}
-            </span>
-            <span className="text-[10px] mt-1 opacity-55">
-              摄入 {sum.calories} · 消耗 {burned}
-            </span>
-          </div>
-        </div>
-
+      {/* iOS 智能叠卡区（带景深背卡，支持左右跟手滑动循环切卡与点击切换） */}
+      <div ref={deckRef} data-no-page-swipe="true" className="relative pt-3 overflow-visible">
+        {/* 景深层叠背卡 2 */}
         <div
-          className="w-full grid grid-cols-3 gap-2 pt-4 mt-3 text-center tabular-nums"
-          style={{ borderTop: '1px solid var(--t-border)' }}
-        >
-          {[
-            { k: '蛋白', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
-            { k: '碳水', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
-            { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
-          ].map((m) => (
-            <div key={m.k}>
-              <div className="text-[10px] opacity-55">{m.k}</div>
-              <div className="text-sm font-bold mt-0.5">
-                <span style={{ color: m.c }}>{m.v}</span>
-                <span className="text-[11px] font-normal opacity-50">/{m.t}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <div className="grid grid-cols-5 gap-1.5">
-        {[
-          { label: '饮食', Icon: Utensils, onClick: () => p.onOpenDietModal('search') },
-          { label: '饮水', Icon: Droplets, onClick: p.onOpenWaterModal },
-          { label: '睡眠', Icon: Moon, onClick: p.onOpenSleepModal },
-          { label: '步数', Icon: Footprints, onClick: p.onOpenStepsModal },
-          { label: '如厕', Icon: Leaf, onClick: p.onOpenToiletModal },
-        ].map((a) => (
-          <button
-            key={a.label}
-            onClick={a.onClick}
-            className="t-card py-2.5 flex flex-col items-center gap-1 text-[11px] font-bold active:scale-95 transition"
-          >
-            <a.Icon className="w-4 h-4 opacity-80" />
-            {a.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        <HydrationWidget
-          waterMl={p.dayMetric.waterMl}
-          targetMl={p.targets.waterMl}
-          customCupMl={p.customCupMl}
-          variant="compact"
-          onChangeDelta={p.onChangeWaterDelta}
-          onOpenWaterModal={p.onOpenWaterModal}
+          ref={backCard2Ref}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-6 top-0 h-8 rounded-t-[24px] t-card-muted opacity-45"
+        />
+        {/* 景深层叠背卡 1 */}
+        <div
+          ref={backCard1Ref}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-3 top-1.5 h-8 rounded-t-[24px] t-card opacity-75"
         />
 
-        <button
-          onClick={p.onOpenSleepModal}
-          className="t-card p-3.5 text-left flex flex-col justify-between active:scale-[0.98] transition"
+        {/* 前景主焦点卡 */}
+        <section
+          ref={frontCardRef}
+          className="relative z-10 t-card p-4 space-y-3.5 min-h-[178px] flex flex-col justify-between select-none"
         >
-          <span className="text-xs font-semibold flex items-center gap-1 opacity-75">
-            <Moon className="w-3.5 h-3.5" style={{ color: 'var(--t-sleep)' }} /> 睡眠
-          </span>
-          <div className="tabular-nums">
-            <div className="text-lg font-extrabold">
-              {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours} h` : '--'}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-full t-card-muted">
+              {stackTabs.map((t) => (
+                <button
+                  key={t.idx}
+                  type="button"
+                  onClick={() => setStackIdx(t.idx)}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold transition ${
+                    stackIdx === t.idx ? 't-btn-accent' : 'opacity-60 hover:opacity-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
-            <div className="text-[11px] mt-1 opacity-55">
-              {p.dayMetric.sleepQuality ? `质量 ${p.dayMetric.sleepQuality}` : `参考 ${p.targets.sleepMinH}-${p.targets.sleepMaxH}h`}
-            </div>
+            <button
+              type="button"
+              onClick={cycleStack}
+              className="flex items-center gap-1 py-1 px-1.5"
+              aria-label="切换下一张卡片"
+            >
+              {[0, 1, 2].map((i) => (
+                <span
+                  key={i}
+                  className="rounded-full transition-all duration-200"
+                  style={{
+                    width: stackIdx === i ? '14px' : '5px',
+                    height: '5px',
+                    backgroundColor: stackIdx === i ? 'var(--t-accent)' : 'var(--t-text-muted)',
+                    opacity: stackIdx === i ? 1 : 0.4,
+                  }}
+                />
+              ))}
+            </button>
           </div>
-        </button>
+
+          {stackIdx === 0 && (
+            <div className="space-y-3 tabular-nums">
+              <div className="flex items-end justify-between gap-2">
+                <div>
+                  <div className="text-[11px] opacity-55">{rem < 0 ? '超出预算' : '今日剩余'}</div>
+                  <div className="flex items-baseline gap-1 mt-0.5">
+                    <span
+                      className="text-4xl font-black tracking-tight leading-none"
+                      style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
+                    >
+                      {Math.abs(rem)}
+                    </span>
+                    <span className="text-xs font-bold opacity-55">kcal</span>
+                  </div>
+                </div>
+                <div className="text-right text-[11px] space-y-0.5">
+                  <div className="font-bold">摄入 {sum.calories}</div>
+                  <div style={{ color: 'var(--t-protein)' }}>消耗 {burned}</div>
+                </div>
+              </div>
+              <div className="h-2.5 rounded-full t-card-muted overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{
+                    width: `${calPct}%`,
+                    backgroundColor: rem < 0 ? 'var(--t-danger)' : 'var(--t-accent)',
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] opacity-65">
+                <span>目标 {budget} kcal</span>
+                <span>达成 {calPct}%</span>
+              </div>
+            </div>
+          )}
+
+          {stackIdx === 1 && (
+            <div className="space-y-2.5 tabular-nums">
+              {[
+                { k: '蛋白质', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
+                { k: '碳水化合物', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
+                { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
+              ].map((m) => {
+                const mp = Math.min(100, Math.round((m.v / Math.max(1, m.t)) * 100));
+                return (
+                  <div key={m.k} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold opacity-75">{m.k}</span>
+                      <span>
+                        <b style={{ color: m.c }}>{m.v}g</b>
+                        <span className="opacity-45 text-[11px]"> / {m.t}g</span>
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full t-card-muted overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{ width: `${mp}%`, backgroundColor: m.c }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {stackIdx === 2 && (
+            <div className="grid grid-cols-3 gap-2 tabular-nums">
+              <button
+                type="button"
+                onClick={p.onOpenWaterModal}
+                className="t-card-muted rounded-2xl p-2.5 text-left space-y-1 active:scale-95 transition"
+              >
+                <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
+                <div className="text-sm font-black leading-tight">{p.dayMetric.waterMl}</div>
+                <div className="text-[10px] opacity-55">饮水 {waterPct}%</div>
+              </button>
+              <button
+                type="button"
+                onClick={p.onOpenSleepModal}
+                className="t-card-muted rounded-2xl p-2.5 text-left space-y-1 active:scale-95 transition"
+              >
+                <Moon className="w-4 h-4" style={{ color: 'var(--t-sleep)' }} />
+                <div className="text-sm font-black leading-tight">
+                  {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+                </div>
+                <div className="text-[10px] opacity-55">睡眠</div>
+              </button>
+              <button
+                type="button"
+                onClick={p.onOpenStepsModal}
+                className="t-card-muted rounded-2xl p-2.5 text-left space-y-1 active:scale-95 transition"
+              >
+                <Footprints className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
+                <div className="text-sm font-black leading-tight truncate">
+                  {stepsVal.toLocaleString()}
+                </div>
+                <div className="text-[10px] opacity-55">步数</div>
+              </button>
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* 下半区双翼：左饮水快捷 + 右四项速录 */}
+      <div className="grid grid-cols-12 gap-2.5 items-stretch">
+        <div className="col-span-5 t-card p-3.5 flex flex-col justify-between gap-2.5">
+          <button onClick={p.onOpenWaterModal} className="text-left tabular-nums">
+            <div className="text-[11px] font-bold flex items-center gap-1">
+              <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} /> 饮水
+            </div>
+            <div className="text-xl font-black mt-1 leading-none" style={{ color: 'var(--t-water)' }}>
+              {p.dayMetric.waterMl}
+              <span className="text-[10px] font-semibold opacity-60 ml-0.5">ml</span>
+            </div>
+            <div className="text-[10px] opacity-55 mt-1">{waterPct}% 达标</div>
+          </button>
+          <div className="flex gap-1.5">
+            <button
+              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              disabled={p.dayMetric.waterMl <= 0}
+              className="flex-1 py-1.5 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
+            >
+              −
+            </button>
+            <button
+              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              className="flex-1 py-1.5 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        <div className="col-span-7 grid grid-cols-2 gap-2">
+          <button
+            onClick={() => p.onOpenDietModal('scan')}
+            className="t-btn-accent rounded-2xl p-3 text-left flex flex-col justify-between active:scale-95 transition"
+          >
+            <Camera className="w-4 h-4" />
+            <span className="text-xs font-extrabold mt-2">拍照识食</span>
+          </button>
+          <button
+            onClick={() => p.onOpenDietModal('search')}
+            className="t-card p-3 text-left flex flex-col justify-between active:scale-95 transition"
+          >
+            <Utensils className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
+            <span className="text-xs font-bold mt-2">记饮食</span>
+          </button>
+          <button
+            onClick={p.onOpenExerciseModal}
+            className="t-card p-3 text-left flex flex-col justify-between active:scale-95 transition"
+          >
+            <Dumbbell className="w-4 h-4" style={{ color: 'var(--t-fat)' }} />
+            <span className="text-xs font-bold mt-2">运动 {burned > 0 ? `${burned}` : ''}</span>
+          </button>
+          <button
+            onClick={p.onOpenToiletModal}
+            className="t-card p-3 text-left flex flex-col justify-between active:scale-95 transition"
+          >
+            <Leaf className="w-4 h-4" style={{ color: 'var(--t-carbs)' }} />
+            <span className="text-xs font-bold mt-2">
+              如厕 {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* 今日餐食快捷条 */}
+      {p.dayFoods.length > 0 && (
+        <section className="t-card p-3 space-y-1.5">
+          <div className="text-[11px] font-bold opacity-60 px-0.5">今日记录</div>
+          <div className="space-y-1">
+            {p.dayFoods.slice(0, 4).map((f) => (
+              <button
+                key={f.id}
+                onClick={() => p.onEditFood(f)}
+                className="w-full px-2.5 py-1.5 rounded-xl t-card-muted flex items-center justify-between text-xs active:scale-[0.99] transition"
+              >
+                <span className="truncate pr-2 font-semibold">{f.name}</span>
+                <span className="tabular-nums font-bold shrink-0">{f.calories} kcal</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };
@@ -816,140 +1164,216 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
 };
 
 /* =====================================================================
- * 4 · 林深顶导 (Top Deck)
+ * 4 · 简报视窗 (Editorial Digest)
+ * 顶部全宽下划线页签无底栏 + 瑞士头版大字号热量排版 + 极细网格 3×2 指标矩阵
  * ===================================================================== */
 export const TopDeckLayout: React.FC<LayoutHomeProps> = (p) => {
   const sum = summarizeFoodLogs(p.dayFoods);
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const budget = p.targets.calories + burned;
-
-  const bars = [
-    { label: '热量', cur: sum.calories, tgt: budget, color: 'var(--t-accent)' },
-    { label: '蛋白', cur: sum.protein, tgt: p.targets.protein, color: 'var(--t-protein)' },
-    { label: '碳水', cur: sum.carbs, tgt: p.targets.carbs, color: 'var(--t-carbs)' },
-    { label: '脂肪', cur: sum.fat, tgt: p.targets.fat, color: 'var(--t-fat)' },
-  ];
+  const rem = budget - sum.calories;
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <MiniDateStrip
-        variant="ribbon_5"
+        variant="zen_text"
         todayStr={p.todayStr}
         selectedDate={p.selectedDate}
         onChangeDate={p.onChangeDate}
         onOpenDateJump={p.onOpenDateJump}
       />
 
-      <section className="t-card p-4 space-y-3">
-        {bars.map((b) => {
-          const pct = Math.min(100, Math.round((b.cur / Math.max(1, b.tgt)) * 100));
-          return (
-            <div key={b.label} className="space-y-1">
-              <div className="flex justify-between text-xs tabular-nums">
-                <span className="font-semibold">{b.label}</span>
-                <span><b>{b.cur}</b><span className="opacity-50">/{b.tgt}</span></span>
-              </div>
-              <div className="h-2 rounded-full t-card-muted overflow-hidden">
-                <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: b.color }} />
-              </div>
-            </div>
-          );
-        })}
+      {/* 瑞士头版超大号热量读数 + 右侧竖线明细列 */}
+      <section
+        className="py-3 grid grid-cols-[1fr_auto] gap-4 items-center tabular-nums"
+        style={{
+          borderTop: '1.5px solid var(--t-text-primary)',
+          borderBottom: '1px solid var(--t-border)',
+        }}
+      >
+        <button onClick={() => p.onOpenDietModal('search')} className="text-left active:opacity-75 transition">
+          <div className="text-[11px] font-bold tracking-widest opacity-55">
+            {rem < 0 ? 'EXCEEDED · 超出' : 'REMAINING · 剩余'}
+          </div>
+          <div className="flex items-baseline gap-1.5 mt-1">
+            <span
+              className="text-5xl font-black tracking-tight leading-none"
+              style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
+            >
+              {Math.abs(rem)}
+            </span>
+            <span className="text-xs font-bold opacity-50">kcal</span>
+          </div>
+        </button>
+
+        <div
+          className="pl-4 space-y-1.5 text-xs"
+          style={{ borderLeft: '1px solid var(--t-border)' }}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <span className="opacity-55">摄入</span>
+            <b>{sum.calories}</b>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="opacity-55">消耗</span>
+            <b style={{ color: 'var(--t-protein)' }}>{burned}</b>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="opacity-55">预算</span>
+            <span className="opacity-75">{budget}</span>
+          </div>
+        </div>
       </section>
 
-      <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
-        {(
-          [
-            ['breakfast', '早餐'],
-            ['lunch', '午餐'],
-            ['dinner', '晚餐'],
-            ['late_night', '宵夜'],
-          ] as Array<[MealType, string]>
-        ).map(([mt, label]) => {
-          const items = p.dayFoods.filter((f) => f.mealType === mt);
-          const kcal = items.reduce((s, x) => s + x.calories, 0);
-          return (
-            <button
-              key={mt}
-              onClick={() => p.onOpenDietModal('search', mt)}
-              className="t-card p-3.5 w-28 shrink-0 text-left flex flex-col justify-between h-24 active:scale-95 transition"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold">{label}</span>
-                <Plus className="w-3.5 h-3.5 opacity-55" />
-              </div>
-              <div className="tabular-nums">
-                <div className="text-xl font-extrabold">{kcal}</div>
-                <div className="text-[10px] opacity-55">{items.length}项</div>
-              </div>
-            </button>
-          );
-        })}
+      {/* 极细网格 3×2 简报数据矩阵 */}
+      <section
+        className="grid grid-cols-3 rounded-2xl overflow-hidden t-card tabular-nums"
+      >
+        {[
+          { label: '蛋白', val: `${sum.protein}g`, sub: `/${p.targets.protein}g`, color: 'var(--t-protein)', onClick: () => p.onOpenDietModal('search') },
+          { label: '碳水', val: `${sum.carbs}g`, sub: `/${p.targets.carbs}g`, color: 'var(--t-carbs)', onClick: () => p.onOpenDietModal('search') },
+          { label: '脂肪', val: `${sum.fat}g`, sub: `/${p.targets.fat}g`, color: 'var(--t-fat)', onClick: () => p.onOpenDietModal('search') },
+          { label: '睡眠', val: p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--', sub: p.dayMetric.sleepQuality ?? '待记', color: 'var(--t-sleep)', onClick: p.onOpenSleepModal },
+          { label: '步数', val: (p.dayMetric.steps ?? 0).toLocaleString(), sub: `/${p.recommendedSteps}`, color: 'var(--t-protein)', onClick: p.onOpenStepsModal },
+          { label: '如厕', val: `${p.dayMetric.urinationCount ?? 0}/${p.dayMetric.bowelLogs?.length ?? 0}`, sub: '尿/便', color: 'var(--t-carbs)', onClick: p.onOpenToiletModal },
+        ].map((cell, idx) => (
+          <button
+            key={cell.label}
+            type="button"
+            onClick={cell.onClick}
+            className="p-3 text-left active:opacity-70 transition"
+            style={{
+              borderRight: idx % 3 !== 2 ? '1px solid var(--t-border)' : undefined,
+              borderBottom: idx < 3 ? '1px solid var(--t-border)' : undefined,
+            }}
+          >
+            <div className="text-[10px] font-semibold opacity-55">{cell.label}</div>
+            <div className="text-sm font-black mt-1 truncate" style={{ color: cell.color }}>
+              {cell.val}
+            </div>
+            <div className="text-[10px] opacity-45 truncate mt-0.5">{cell.sub}</div>
+          </button>
+        ))}
+      </section>
+
+      {/* 饮水快捷横栏 */}
+      <div className="t-card px-3.5 py-2.5 flex items-center justify-between gap-2 tabular-nums">
+        <button onClick={p.onOpenWaterModal} className="flex items-center gap-2 text-xs font-bold">
+          <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
+          <span>饮水</span>
+          <span style={{ color: 'var(--t-water)' }}>{p.dayMetric.waterMl} ml</span>
+          <span className="text-[10px] opacity-50">/ {p.targets.waterMl}</span>
+        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+            disabled={p.dayMetric.waterMl <= 0}
+            className="px-2.5 py-1 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
+          >
+            −{p.customCupMl}
+          </button>
+          <button
+            onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+            className="px-2.5 py-1 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
+          >
+            +{p.customCupMl}
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="t-card p-3.5 space-y-2.5">
-          <button onClick={p.onOpenWaterModal} className="w-full flex items-center justify-between tabular-nums">
-            <span className="text-xs font-semibold flex items-center gap-1">
-              饮水 <Camera className="w-3 h-3 opacity-55" />
-            </span>
-            <span className="text-xs font-bold" style={{ color: 'var(--t-water)' }}>
-              {p.dayMetric.waterMl}ml
-            </span>
-          </button>
-          <div className="flex gap-1.5 tabular-nums">
+      {/* 今日简报流水 */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-0.5">
+          <span className="text-xs font-extrabold tracking-wide">今日简报</span>
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
-              disabled={p.dayMetric.waterMl <= 0}
-              className="flex-1 py-1.5 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30"
+              onClick={() => p.onOpenDietModal('search')}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-full t-card-muted active:scale-95 transition"
             >
-              −{p.customCupMl}
+              + 餐食
             </button>
             <button
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
-              className="flex-1 py-1.5 rounded-xl t-btn-accent text-xs font-bold"
+              onClick={p.onOpenExerciseModal}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-full t-card-muted active:scale-95 transition"
             >
-              +{p.customCupMl}
+              + 运动
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
-          <button onClick={p.onOpenSleepModal} className="t-card px-2.5 py-2 text-left text-[11px] tabular-nums">
-            <div className="opacity-55 text-[10px]">睡眠</div>
-            <b className="block mt-0.5">{p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}</b>
-          </button>
-          <button onClick={p.onOpenStepsModal} className="t-card px-2.5 py-2 text-left text-[11px] tabular-nums">
-            <div className="opacity-55 text-[10px]">步数</div>
-            <b className="block mt-0.5 truncate">{p.dayMetric.steps ?? 0}</b>
-          </button>
-          <button onClick={p.onOpenExerciseModal} className="t-card px-2.5 py-2 text-left text-[11px] tabular-nums">
-            <div className="opacity-55 text-[10px]">运动</div>
-            <b className="block mt-0.5">{burned}</b>
-          </button>
-          <button onClick={p.onOpenToiletModal} className="t-card px-2.5 py-2 text-left text-[11px] tabular-nums">
-            <div className="opacity-55 text-[10px]">如厕</div>
-            <b className="block mt-0.5">
-              {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
-            </b>
-          </button>
-        </div>
-      </div>
+        {p.dayFoods.length === 0 && p.dayExercises.length === 0 ? (
+          <div
+            className="py-5 text-center text-xs opacity-45"
+            style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)' }}
+          >
+            今日暂无餐食或运动记录
+          </div>
+        ) : (
+          <div className="divide-y" style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)', borderColor: 'var(--t-border)' }}>
+            {p.dayFoods.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => p.onEditFood(f)}
+                className="w-full py-2.5 flex items-center justify-between text-xs text-left active:opacity-65 transition"
+                style={{ borderColor: 'var(--t-border)' }}
+              >
+                <span className="min-w-0 pr-2 flex items-center gap-2">
+                  <span className="tabular-nums opacity-45 shrink-0">{f.time}</span>
+                  <span className="font-semibold truncate">{f.name}</span>
+                </span>
+                <span className="tabular-nums font-bold shrink-0">+{f.calories} kcal</span>
+              </button>
+            ))}
+            {p.dayExercises.map((e) => (
+              <div
+                key={e.id}
+                className="py-2.5 flex items-center justify-between text-xs"
+                style={{ borderColor: 'var(--t-border)' }}
+              >
+                <span className="truncate pr-2">
+                  <span className="tabular-nums opacity-45 mr-2">{e.time}</span>
+                  <span className="font-semibold">{e.name} · {e.durationMin}分</span>
+                </span>
+                <span className="tabular-nums font-bold shrink-0" style={{ color: 'var(--t-protein)' }}>
+                  -{e.caloriesBurned} kcal
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
 
 /* =====================================================================
- * 5 · 焦糖手账 (Mocha Ledger)
+ * 5 · 脉动时序 (Pulse Timeline)
+ * 三色宏量堆叠能量枢纽 + 横排体征胶囊带 + 左侧纵贯时间轴四餐脉络
  * ===================================================================== */
 export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
-  const [openKey, setOpenKey] = useState<'diet' | 'exercise' | null>('diet');
   const sum = summarizeFoodLogs(p.dayFoods);
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
-  const rem = p.targets.calories + burned - sum.calories;
+  const budget = p.targets.calories + burned;
+  const rem = budget - sum.calories;
+
+  const macroKcalP = sum.protein * 4;
+  const macroKcalC = sum.carbs * 4;
+  const macroKcalF = sum.fat * 9;
+  const macroTotalKcal = Math.max(1, macroKcalP + macroKcalC + macroKcalF);
+  const hasIntake = sum.calories > 0;
+  const pctP = hasIntake ? Math.round((macroKcalP / macroTotalKcal) * 100) : 0;
+  const pctC = hasIntake ? Math.round((macroKcalC / macroTotalKcal) * 100) : 0;
+  const pctF = hasIntake ? Math.max(0, 100 - pctP - pctC) : 0;
+
+  const timelineSlots: Array<{ mt: MealType; label: string; tag: string }> = [
+    { mt: 'breakfast', label: '早餐', tag: '晨间启动' },
+    { mt: 'lunch', label: '午餐', tag: '日间续航' },
+    { mt: 'dinner', label: '晚餐', tag: '轻盈收束' },
+    { mt: 'late_night', label: '宵夜', tag: '夜间加餐' },
+  ];
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       <MiniDateStrip
         variant="journal_stamp"
         todayStr={p.todayStr}
@@ -958,151 +1382,209 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
         onOpenDateJump={p.onOpenDateJump}
       />
 
-      <div className="t-card px-4 py-3 flex items-center justify-between text-xs tabular-nums">
-        <div>
-          <span className="text-lg font-extrabold mr-1.5">{Math.abs(rem)}</span>
-          <span className="opacity-55">{rem < 0 ? '超出' : '剩余'} kcal</span>
-        </div>
-        <div className="flex gap-2.5 text-[11px] opacity-75">
-          <span>蛋白{sum.protein}</span>
-          <span>碳水{sum.carbs}</span>
-          <span>脂肪{sum.fat}</span>
-        </div>
-      </div>
-
-      <div className="t-card px-4 py-3 flex items-center justify-between">
-        <button onClick={p.onOpenWaterModal} className="flex items-center gap-2 text-xs font-bold">
-          <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
-          <span className="tabular-nums">{p.dayMetric.waterMl} ml</span>
-          <Camera className="w-3.5 h-3.5 opacity-55" />
-        </button>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
-            disabled={p.dayMetric.waterMl <= 0}
-            className="w-7 h-7 rounded-lg t-card-muted flex items-center justify-center disabled:opacity-30"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => p.onChangeWaterDelta(p.customCupMl)}
-            className="w-7 h-7 rounded-lg t-btn-accent flex items-center justify-center"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <button onClick={p.onOpenStepsModal} className="t-card px-3.5 py-2.5 flex items-center justify-between text-xs font-bold">
-          <span className="flex items-center gap-1.5">
-            <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} /> 步数
-          </span>
-          <span className="tabular-nums font-normal opacity-75">
-            {(p.dayMetric.steps ?? 0).toLocaleString()}
-          </span>
-        </button>
-        <button onClick={p.onOpenToiletModal} className="t-card px-3.5 py-2.5 flex items-center justify-between text-xs font-bold">
-          <span className="flex items-center gap-1.5">
-            <Leaf className="w-3.5 h-3.5" style={{ color: 'var(--t-carbs)' }} /> 如厕
-          </span>
-          <span className="tabular-nums font-normal opacity-75">
-            {p.dayMetric.urinationCount ?? 0} / {p.dayMetric.bowelLogs?.length ?? 0}
-          </span>
-        </button>
-      </div>
-
-      <button onClick={p.onOpenSleepModal} className="w-full t-card px-4 py-3 flex items-center justify-between text-xs font-bold">
-        <span className="flex items-center gap-2">
-          <Moon className="w-4 h-4" style={{ color: 'var(--t-sleep)' }} /> 睡眠
-        </span>
-        <span className="tabular-nums font-normal opacity-65">
-          {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h · ${p.dayMetric.sleepQuality ?? ''}` : '未记录'}
-        </span>
-      </button>
-
-      <div className="t-card overflow-hidden">
-        <button
-          onClick={() => setOpenKey((k) => (k === 'diet' ? null : 'diet'))}
-          className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold"
-        >
-          <span className="flex items-center gap-2">
-            <Utensils className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
-            饮食 · <span className="tabular-nums">{sum.calories} kcal</span>
-          </span>
-          <ChevronDown className={`w-4 h-4 transition ${openKey === 'diet' ? 'rotate-180' : ''}`} />
-        </button>
-        {openKey === 'diet' && (
-          <div className="px-4 pb-3.5 pt-2 space-y-2" style={{ borderTop: '1px solid var(--t-border)' }}>
-            <div className="flex gap-2">
-              <button onClick={() => p.onOpenDietModal('scan')} className="flex-1 py-2 rounded-xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1">
-                <Camera className="w-3.5 h-3.5" /> 拍照
-              </button>
-              <button onClick={() => p.onOpenDietModal('search')} className="flex-1 py-2 rounded-xl t-card-muted text-xs font-bold">
-                搜索
-              </button>
+      {/* 能量三色宏量堆叠枢纽 */}
+      <section className="t-card p-4 space-y-3 tabular-nums">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[11px] opacity-55">{rem < 0 ? '超出预算' : '今日剩余'}</div>
+            <div className="flex items-baseline gap-1 mt-0.5">
+              <span
+                className="text-4xl font-black tracking-tight leading-none"
+                style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
+              >
+                {Math.abs(rem)}
+              </span>
+              <span className="text-xs font-bold opacity-50">kcal</span>
             </div>
-            {p.dayFoods.map((f) => (
-              <div key={f.id} className="flex items-center justify-between text-xs py-1">
-                <button
-                  onClick={() => p.onEditFood(f)}
-                  className="min-w-0 pr-2 text-left flex-1 flex items-center gap-1.5 active:opacity-75 transition"
-                >
-                  <span className="truncate">
-                    {f.name} · {f.grams}g
-                  </span>
-                  {(f.isSnack || f.mealType === 'snack' || f.source === 'snack_photo') && (
-                    <span
-                      className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
-                      style={{
-                        backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
-                        color: 'var(--t-carbs)',
-                      }}
-                    >
-                      零食
-                    </span>
-                  )}
-                </button>
-                <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                  <b>{f.calories}</b>
-                  <button onClick={() => p.onEditFood(f)} className="opacity-45 hover:opacity-100" aria-label="修改食物">
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button onClick={() => p.onDeleteFood(f.id)} className="opacity-45 hover:opacity-100" aria-label="删除食物">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
           </div>
-        )}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => p.onOpenDietModal('scan')}
+              className="h-8 px-3 rounded-full t-btn-accent inline-flex items-center gap-1 text-[11px] font-bold active:scale-95 transition"
+            >
+              <Camera className="w-3.5 h-3.5" /> 拍照
+            </button>
+            <button
+              type="button"
+              onClick={p.onOpenExerciseModal}
+              className="h-8 px-2.5 rounded-full t-card-muted inline-flex items-center gap-1 text-[11px] font-bold active:scale-95 transition"
+            >
+              <Dumbbell className="w-3.5 h-3.5" style={{ color: 'var(--t-fat)' }} />
+              {burned > 0 ? burned : '运动'}
+            </button>
+          </div>
+        </div>
+
+        {/* 三色宏量供能比例条 */}
+        <div className="h-2.5 rounded-full t-card-muted overflow-hidden flex gap-0.5 p-0.5">
+          {hasIntake ? (
+            <>
+              <div
+                className="h-full rounded-l-full transition-[width] duration-300"
+                style={{ width: `${pctP}%`, backgroundColor: 'var(--t-protein)' }}
+              />
+              <div
+                className="h-full transition-[width] duration-300"
+                style={{ width: `${pctC}%`, backgroundColor: 'var(--t-carbs)' }}
+              />
+              <div
+                className="h-full rounded-r-full transition-[width] duration-300"
+                style={{ width: `${pctF}%`, backgroundColor: 'var(--t-fat)' }}
+              />
+            </>
+          ) : (
+            <div className="h-full w-full rounded-full opacity-20" style={{ backgroundColor: 'var(--t-text-muted)' }} />
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--t-protein)' }} />
+            <span className="opacity-60">蛋白</span>
+            <b className="ml-auto">{sum.protein}g</b>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--t-carbs)' }} />
+            <span className="opacity-60">碳水</span>
+            <b className="ml-auto">{sum.carbs}g</b>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--t-fat)' }} />
+            <span className="opacity-60">脂肪</span>
+            <b className="ml-auto">{sum.fat}g</b>
+          </div>
+        </div>
+      </section>
+
+      {/* 体征脉冲胶囊带（4 项横向紧凑直显 + 饮水一键加杯） */}
+      <div className="grid grid-cols-4 gap-1.5 tabular-nums">
+        <div className="t-card p-2.5 flex flex-col justify-between gap-1.5">
+          <button type="button" onClick={p.onOpenWaterModal} className="text-left">
+            <div className="flex items-center justify-between">
+              <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
+              <span className="text-[9px] opacity-50">饮水</span>
+            </div>
+            <div className="text-xs font-black mt-1 truncate">{p.dayMetric.waterMl}ml</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+            className="w-full py-0.5 rounded-lg t-pill-soft text-[10px] font-bold active:scale-95 transition"
+          >
+            +{p.customCupMl}
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={p.onOpenSleepModal}
+          className="t-card p-2.5 text-left flex flex-col justify-between active:scale-95 transition"
+        >
+          <div className="flex items-center justify-between">
+            <Moon className="w-3.5 h-3.5" style={{ color: 'var(--t-sleep)' }} />
+            <span className="text-[9px] opacity-50">睡眠</span>
+          </div>
+          <div className="text-xs font-black mt-2">
+            {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={p.onOpenStepsModal}
+          className="t-card p-2.5 text-left flex flex-col justify-between active:scale-95 transition"
+        >
+          <div className="flex items-center justify-between">
+            <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
+            <span className="text-[9px] opacity-50">步数</span>
+          </div>
+          <div className="text-xs font-black mt-2 truncate">
+            {(p.dayMetric.steps ?? 0).toLocaleString()}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={p.onOpenToiletModal}
+          className="t-card p-2.5 text-left flex flex-col justify-between active:scale-95 transition"
+        >
+          <div className="flex items-center justify-between">
+            <Leaf className="w-3.5 h-3.5" style={{ color: 'var(--t-carbs)' }} />
+            <span className="text-[9px] opacity-50">如厕</span>
+          </div>
+          <div className="text-xs font-black mt-2">
+            {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
+          </div>
+        </button>
       </div>
 
-      <div className="t-card overflow-hidden">
-        <button
-          onClick={() => setOpenKey((k) => (k === 'exercise' ? null : 'exercise'))}
-          className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold"
-        >
-          <span className="flex items-center gap-2">
-            <Dumbbell className="w-4 h-4" style={{ color: 'var(--t-fat)' }} />
-            运动 · <span className="tabular-nums">{burned} kcal</span>
-          </span>
-          <ChevronDown className={`w-4 h-4 transition ${openKey === 'exercise' ? 'rotate-180' : ''}`} />
-        </button>
-        {openKey === 'exercise' && (
-          <div className="px-4 pb-3.5 pt-2 space-y-2" style={{ borderTop: '1px solid var(--t-border)' }}>
-            <button onClick={p.onOpenExerciseModal} className="w-full py-2 rounded-xl t-card-muted text-xs font-bold">
-              记运动
-            </button>
-            {p.dayExercises.map((e) => (
-              <div key={e.id} className="flex items-center justify-between text-xs py-1 tabular-nums">
-                <span>{e.name} · {e.durationMin}分</span>
-                <b>-{e.caloriesBurned}</b>
+      {/* 纵向四餐时序脉络 */}
+      <section className="relative pl-5 space-y-2.5">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-[7px] top-3 bottom-3 w-px"
+          style={{ backgroundColor: 'var(--t-border)' }}
+        />
+        {timelineSlots.map(({ mt, label, tag }) => {
+          const items = p.dayFoods.filter((f) => f.mealType === mt);
+          const kcal = items.reduce((s, x) => s + x.calories, 0);
+          const logged = items.length > 0;
+          return (
+            <div key={mt} className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -left-[17px] top-3.5 w-2.5 h-2.5 rounded-full transition"
+                style={
+                  logged
+                    ? { backgroundColor: 'var(--t-accent)' }
+                    : {
+                        backgroundColor: 'var(--t-page-bg)',
+                        border: '1.5px solid var(--t-text-muted)',
+                      }
+                }
+              />
+              <div className="t-card px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => p.onOpenDietModal('search', mt)}
+                    className="flex items-center gap-2 min-w-0 text-left"
+                  >
+                    <span className="text-xs font-extrabold">{label}</span>
+                    <span className="text-[10px] opacity-45">{tag}</span>
+                  </button>
+                  <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                    {logged && <span className="text-xs font-bold">{kcal} kcal</span>}
+                    <button
+                      type="button"
+                      onClick={() => p.onOpenDietModal('search', mt)}
+                      className="w-6 h-6 rounded-full t-card-muted flex items-center justify-center active:scale-90 transition"
+                      aria-label={`记录${label}`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {logged && (
+                  <div className="space-y-1 pt-1" style={{ borderTop: '1px solid var(--t-border)' }}>
+                    {items.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => p.onEditFood(f)}
+                        className="w-full flex items-center justify-between text-[11px] py-0.5 text-left active:opacity-65 transition"
+                      >
+                        <span className="truncate pr-2 opacity-80">{f.name}</span>
+                        <span className="tabular-nums font-semibold opacity-65 shrink-0">
+                          {f.calories} kcal
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            </div>
+          );
+        })}
+      </section>
     </div>
   );
 };
@@ -1173,7 +1655,7 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
       <div className="grid grid-cols-5 gap-1.5">
         {[
           { label: '拍照', Icon: Camera, onClick: () => p.onOpenDietModal('scan'), primary: true },
-          { label: '饮水', Icon: Droplets, onClick: p.onOpenWaterModal },
+          { label: '运动', Icon: Dumbbell, onClick: p.onOpenExerciseModal },
           { label: '睡眠', Icon: Moon, onClick: p.onOpenSleepModal },
           { label: '步数', Icon: Footprints, onClick: p.onOpenStepsModal },
           { label: '如厕', Icon: Leaf, onClick: p.onOpenToiletModal },
@@ -1192,8 +1674,12 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
       </div>
 
       <div className="t-card px-4 py-2.5 flex items-center justify-between text-xs tabular-nums">
-        <button onClick={p.onOpenWaterModal} className="opacity-75">
-          饮水 {p.dayMetric.waterMl} / {p.targets.waterMl} ml
+        <button
+          onClick={p.onOpenWaterModal}
+          className="inline-flex items-center gap-1.5 font-semibold opacity-85 active:opacity-60 transition"
+        >
+          <Droplets className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-water)' }} />
+          <span>饮水 {p.dayMetric.waterMl} / {p.targets.waterMl} ml</span>
         </button>
         <div className="flex gap-1.5">
           <button
@@ -1288,7 +1774,7 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
               height: `${Math.max(8, fillPct)}%`,
               background:
                 rem < 0
-                  ? 'linear-gradient(180deg, rgba(201,68,58,0.28) 0%, rgba(201,68,58,0.12) 100%)'
+                  ? 'linear-gradient(180deg, var(--t-danger-soft) 0%, transparent 100%)'
                   : 'linear-gradient(180deg, var(--t-accent-soft) 0%, transparent 100%)',
               borderTop: '1px solid var(--t-border)',
             }}

@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Check, Delete, Percent, SlidersHorizontal, X } from 'lucide-react';
+import { Delete, Percent, SlidersHorizontal } from 'lucide-react';
 import { round1 } from '../utils/nutrition';
-import { useKeyboardPrefs } from '../services/keyboardPrefs';
+import {
+  getEffectiveKeyboardScaleFactor,
+  getEffectiveKeyScaleFactor,
+  useKeyboardPrefs,
+} from '../services/keyboardPrefs';
+import { GestureSheet } from './GestureSheet';
 
 export interface MetricFieldConfig {
   key: string;
@@ -204,51 +208,44 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
 
   const sliderPct = ((sliderVal - config.min) / Math.max(1, config.max - config.min)) * 100;
 
-  const portalTarget =
-    typeof document !== 'undefined'
-      ? document.getElementById('app-modal-root') ?? document.body
-      : null;
-
-  const modalNode = (
-    <div className="fixed inset-0 z-[60] t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass">
-        {/* 顶栏（与出生日期弹窗保持统一液态玻璃语言） */}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-bold flex items-center gap-1.5">
-            {isSlider ? (
-              <Percent className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
-            ) : (
-              <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
-            )}
-            <span>{config.label}</span>
-            <span className="text-[10px] font-medium opacity-55 tabular-nums">
-              {config.min}–{config.max} {config.unit}
-            </span>
+  return (
+    <GestureSheet
+      isOpen={true}
+      onClose={onClose}
+      usePortal
+      zIndexClass="z-[60]"
+      pullToDismiss="none"
+      closeOnBackdrop
+      backLayerKey={`metric-input-${config.key}`}
+      sheetClassName="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-4 space-y-3.5 t-modal-glass"
+    >
+      {/* 顶栏（与出生日期弹窗保持统一液态玻璃语言） */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold flex items-center gap-1.5">
+          {isSlider ? (
+            <Percent className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
+          ) : (
+            <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
+          )}
+          <span>{config.label}</span>
+          <span className="text-[10px] font-medium opacity-55 tabular-nums">
+            {config.min}–{config.max} {config.unit}
           </span>
-          <div className="flex items-center gap-1.5">
-            {config.optional && config.value !== undefined && (
-              <button
-                type="button"
-                onClick={() => {
-                  onConfirm(undefined);
-                  onClose();
-                }}
-                className="text-xs font-semibold px-2.5 py-1 rounded-full t-card-muted"
-                style={{ color: 'var(--t-danger)' }}
-              >
-                清除
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-full t-card-muted"
-              aria-label="关闭"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
+        </span>
+        {config.optional && config.value !== undefined && (
+          <button
+            type="button"
+            onClick={() => {
+              onConfirm(undefined);
+              onClose();
+            }}
+            className="text-xs font-semibold px-2.5 py-1 rounded-full t-card-muted"
+            style={{ color: 'var(--t-danger)' }}
+          >
+            清除
+          </button>
+        )}
+      </div>
 
         {isSlider ? (
           /* ================= 0% - 100% 液态玻璃滑动选择模式（体脂 / 目标体脂） ================= */
@@ -268,7 +265,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
                     style={{
                       backgroundColor: sliderZoneMeta.isGood
                         ? 'var(--t-accent-soft)'
-                        : 'rgba(201, 68, 58, 0.13)',
+                        : 'var(--t-danger-soft)',
                       color: sliderZoneMeta.isGood
                         ? 'var(--t-accent-soft-text)'
                         : 'var(--t-danger)',
@@ -281,7 +278,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
             </div>
 
             {/* 丝滑液态玻璃自定义滑动条（0% - 100%） */}
-            <div className="px-1 space-y-2 select-none">
+            <div data-no-sheet-drag="true" className="px-1 space-y-2 select-none">
               <div
                 ref={trackRef}
                 role="slider"
@@ -456,12 +453,17 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
 
             {/* 3×4 液态玻璃定制按键区（同步用户自定义键盘大小与键位大小，pointerDown 零延迟） */}
             {(() => {
-              const kb = keyboardScale / 100;
-              const ky = keyScale / 100;
-              const btnH = Math.round(Math.max(38, Math.min(68, 48 * kb * (0.45 + 0.55 * ky))));
-              const btnFont = Number(Math.max(15, Math.min(26, 18 * (0.35 + 0.65 * ky))).toFixed(1));
+              const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
+              const ky = getEffectiveKeyScaleFactor(keyScale);
+              const vh =
+                typeof window !== 'undefined'
+                  ? window.visualViewport?.height || window.innerHeight || 760
+                  : 760;
+              const maxBtnH = Math.max(46, Math.floor(vh * 0.1));
+              const btnH = Math.round(Math.max(38, Math.min(maxBtnH, 48 * kb * (0.45 + 0.55 * ky))));
+              const btnFont = Number(Math.max(15, Math.min(28, 18 * (0.35 + 0.65 * ky))).toFixed(1));
               const gapPx = Math.max(4, Math.min(12, Math.round(8 - (ky - 1) * 10)));
-              const radiusPx = Math.max(10, Math.min(18, Math.round(14 * (0.5 + 0.5 * ky))));
+              const radiusPx = Math.max(10, Math.min(20, Math.round(14 * (0.5 + 0.5 * ky))));
               const keyBtnStyle: React.CSSProperties = {
                 height: `${btnH}px`,
                 fontSize: `${btnFont}px`,
@@ -478,6 +480,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
               };
               return (
                 <div
+                  data-no-sheet-drag="true"
                   className="grid grid-cols-3 tabular-nums select-none"
                   style={{ gap: `${gapPx}px` }}
                 >
@@ -547,14 +550,11 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
           <button
             type="button"
             onClick={handleConfirm}
-            className="px-5 py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center gap-1 active:scale-95 transition"
+            className="px-5 py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center active:scale-95 transition"
           >
-            <Check className="w-3.5 h-3.5" /> 确定
+            确定
           </button>
         </div>
-      </div>
-    </div>
+    </GestureSheet>
   );
-
-  return portalTarget ? createPortal(modalNode, portalTarget) : modalNode;
 };

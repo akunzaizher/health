@@ -44,6 +44,13 @@ const SURFACE_CLASS: Record<NonNullable<SegmentedControlProps<string>['surface']
   nav: 't-nav',
 };
 
+const RADIUS_CSS_MAP: Record<string, string> = {
+  'rounded-full': '9999px',
+  'rounded-2xl': '1rem',
+  'rounded-xl': '0.75rem',
+  'rounded-lg': '0.5rem',
+};
+
 /**
  * 统一液态玻璃分段切换控件：点击切换时高亮指示块沿轨道左右流畅滑动（GPU translate3d 合成）。
  */
@@ -83,23 +90,44 @@ export function SegmentedControl<T extends string | number>({
         setThumb((prev) => (prev.ready ? { ...prev, ready: false } : prev));
         return;
       }
+      const container = containerRef.current;
       const btn = itemRefs.current[activeIndex];
-      if (!btn) return;
-      const nextLeft = btn.offsetLeft;
-      const nextTop = btn.offsetTop;
-      const nextWidth = btn.offsetWidth;
-      const nextHeight = btn.offsetHeight;
+      if (!container || !btn) return;
+      const cRect = container.getBoundingClientRect();
+      const bRect = btn.getBoundingClientRect();
+      let nextLeft = bRect.left - cRect.left - container.clientLeft;
+      let nextTop = bRect.top - cRect.top - container.clientTop;
+      let nextWidth = bRect.width;
+      let nextHeight = bRect.height;
       if (nextWidth <= 0 || nextHeight <= 0) return;
+
+      // 消除高分屏等分网格的亚像素缝隙，首尾选项紧贴轨道左右边界
+      if (activeIndex === 0 && Math.abs(nextLeft) <= 1) {
+        nextWidth += nextLeft;
+        nextLeft = 0;
+      }
+      if (
+        activeIndex === options.length - 1 &&
+        Math.abs(nextLeft + nextWidth - container.clientWidth) <= 1.2
+      ) {
+        nextWidth = container.clientWidth - nextLeft;
+      }
+      if (Math.abs(nextTop) <= 1) {
+        nextTop = 0;
+      }
+      if (Math.abs(nextTop + nextHeight - container.clientHeight) <= 1.2) {
+        nextHeight = container.clientHeight - nextTop;
+      }
 
       const shouldAnimate = allowAnimate && hasMeasuredRef.current;
       hasMeasuredRef.current = true;
       setThumb((prev) => {
         if (
           prev.ready &&
-          prev.left === nextLeft &&
-          prev.top === nextTop &&
-          prev.width === nextWidth &&
-          prev.height === nextHeight
+          Math.abs(prev.left - nextLeft) < 0.1 &&
+          Math.abs(prev.top - nextTop) < 0.1 &&
+          Math.abs(prev.width - nextWidth) < 0.1 &&
+          Math.abs(prev.height - nextHeight) < 0.1
         ) {
           return prev;
         }
@@ -113,7 +141,7 @@ export function SegmentedControl<T extends string | number>({
         };
       });
     },
-    [activeIndex]
+    [activeIndex, options.length]
   );
 
   useLayoutEffect(() => {
@@ -149,8 +177,11 @@ export function SegmentedControl<T extends string | number>({
     };
   }, [measure]);
 
+  const resolvedContainerRadius = RADIUS_CSS_MAP[radiusClass];
+  const resolvedThumbRadius = RADIUS_CSS_MAP[thumbRadiusClass];
+
   const containerStyle: React.CSSProperties = {
-    ...(radiusClass === 'rounded-full' ? { borderRadius: '9999px' } : {}),
+    ...(resolvedContainerRadius ? { borderRadius: resolvedContainerRadius } : {}),
     ...(fullWidth
       ? { gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` }
       : {}),
@@ -169,6 +200,7 @@ export function SegmentedControl<T extends string | number>({
         aria-hidden="true"
         className={`pointer-events-none absolute top-0 left-0 z-0 t-seg-thumb ${thumbRadiusClass}`}
         style={{
+          ...(resolvedThumbRadius ? { borderRadius: resolvedThumbRadius } : {}),
           transform: `translate3d(${thumb.left}px, ${thumb.top}px, 0)`,
           width: `${thumb.width}px`,
           height: `${thumb.height}px`,

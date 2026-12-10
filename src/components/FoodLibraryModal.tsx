@@ -1,29 +1,35 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp,
-  Check,
+  AlertTriangle,
   ChevronDown,
+  ChevronRight,
   Loader2,
   PenLine,
   Plus,
   Search,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  BrandEntityKind,
   FoodItem,
-  FoodLibraryCategory,
+  FoodLibrarySection,
   VisionApiSettings,
 } from '../types/health';
 import {
   BUILTIN_FOOD_DB,
-  FOOD_LIBRARY_CATEGORIES,
+  FOOD_LIBRARY_SECTIONS,
   GI_BADGE_META,
+  compareFoodNamesByPinyin,
   fuzzySearchFoods,
   getFoodLibraryCategory,
+  getFoodLibrarySection,
+  getFoodSubCategory,
   groupFoodsByBrand,
   resolveFoodBrand,
+  resolveFoodEntityKind,
   resolveFoodGi,
   sortFoodsByPinyinInitial,
   stripBrandPrefixFromName,
@@ -32,26 +38,55 @@ import {
   getActiveVisionModel,
   searchFoodNutritionWithAI,
 } from '../services/visionService';
+import { formatFoodSingleServing } from '../utils/servingCopy';
 import { AppImeKeyboard } from './AppImeKeyboard';
 import { AiConfigPromptModal } from './AiConfigPromptModal';
 import { AiFoodEditPanel } from './AiFoodEditPanel';
 import { BrandEntityBadgeIcon } from './FoodBrandIcons';
 import { ElasticScrollView } from './ElasticScrollView';
+import { GestureSheet } from './GestureSheet';
+import { SegmentedControl } from './SegmentedControl';
 import { smartScrollExpandedIntoView } from '../utils/smartExpandScroll';
+import { useModalBackLayer } from '../utils/modalBackStack';
+import { useSwipeRightBack } from '../utils/useSwipeRightBack';
+import {
+  FAVORITE_INDEX_KEY,
+  FOOD_INDEX_KEYS,
+  buildFavoriteIndexedList,
+  getIndexKeyFromClientY,
+  resolveJumpIndexKey,
+} from '../utils/foodLibraryIndex';
 
 interface FoodLibraryModalProps {
   isOpen: boolean;
   customFoods: FoodItem[];
+  favoriteFoodIds: string[];
+  favoriteBrands: string[];
   visionSettings: VisionApiSettings;
   onClose: () => void;
   onSaveCustomFood: (item: FoodItem) => void;
   onDeleteCustomFood: (id: string) => void;
+  onToggleFavoriteFood: (foodId: string) => void;
+  onToggleFavoriteBrand: (brand: string) => void;
   onOpenSettings: () => void;
 }
 
-type LibraryFilter = '全部' | FoodLibraryCategory;
-type SourceFilter = 'all' | 'store' | 'brand' | 'generic';
-type ImeTarget = { kind: 'search' } | { kind: 'ai_name'; itemId: string } | null;
+type ActiveBrandView = {
+  brand: string;
+  brandKind: BrandEntityKind;
+  /** 从搜索结果进入时仅保存命中的相关商品，避免展开整家店全部无关商品 */
+  matchedItems?: FoodItem[];
+  searchQuery?: string;
+} | null;
+
+type ImeTarget =
+  | { kind: 'search' }
+  | { kind: 'brand_search' }
+  | { kind: 'ai_name'; itemId: string }
+  | { kind: 'ai_brand'; itemId: string }
+  | { kind: 'custom_name'; itemId: string }
+  | { kind: 'custom_brand'; itemId: string }
+  | null;
 
 const INITIAL_VISIBLE_COUNT = 30;
 const LOAD_MORE_STEP = 30;
@@ -59,21 +94,34 @@ const LOAD_MORE_STEP = 30;
 export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   isOpen,
   customFoods,
+  favoriteFoodIds,
+  favoriteBrands,
   visionSettings,
   onClose,
   onSaveCustomFood,
   onDeleteCustomFood,
+  onToggleFavoriteFood,
+  onToggleFavoriteBrand,
   onOpenSettings,
 }) => {
-  const [activeCategory, setActiveCategory] = useState<LibraryFilter>('全部');
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [activeSection, setActiveSection] = useState<FoodLibrarySection>('门店精选');
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
-  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
-  const [showBackToTop, setShowBackToTop] = useState(false);
+
+  // 方案 A：门店/品牌二级专属页状态
+  const [activeBrandView, setActiveBrandView] = useState<ActiveBrandView>(null);
+  const [brandQuery, setBrandQuery] = useState('');
+  const deferredBrandQuery = useDeferredValue(brandQuery);
+
+  const [mainVisibleCount, setMainVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const [brandVisibleCount, setBrandVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [expandedBrand, setExpandedBrand] = useState<string | null>(null);
-  const [brandUserToggled, setBrandUserToggled] = useState(false);
+  const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
+  const [activeIndexKey, setActiveIndexKey] = useState<string>('A');
+  const [scrubberBubbleKey, setScrubberBubbleKey] = useState<string | null>(null);
+  const [railSpaceSufficient, setRailSpaceSufficient] = useState(true);
+
+  // AI 查询候选状态（预览确认后入库，绝不静默写入）
   const [aiResults, setAiResults] = useState<FoodItem[]>([]);
   const [editingAiId, setEditingAiId] = useState<string | null>(null);
   const [isQueryingAi, setIsQueryingAi] = useState(false);
@@ -82,16 +130,34 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
   const [createdTip, setCreatedTip] = useState<string | null>(null);
   const [imeTarget, setImeTarget] = useState<ImeTarget>(null);
+
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const swipeContainerRef = useRef<HTMLDivElement | null>(null);
+  const sheetDismissRef = useRef<(() => void) | null>(null);
+  const indexRailRef = useRef<HTMLDivElement | null>(null);
+  const savedMainScrollTopRef = useRef<number>(0);
+  const savedMainIndexKeyRef = useRef<string>('A');
+  const pendingRestoreMainScrollRef = useRef<boolean>(false);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const cardNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sectionNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const pendingScrollTargetRef = useRef<{ key: string; prevOffsetTop: number | null } | null>(null);
+  const pendingJumpKeyRef = useRef<string | null>(null);
+  const bubbleTimerRef = useRef<number | null>(null);
 
   const bindCardRef = (key: string) => (node: HTMLDivElement | null) => {
     if (node) {
       cardNodeMapRef.current.set(key, node);
     } else {
       cardNodeMapRef.current.delete(key);
+    }
+  };
+
+  const bindSectionRef = (key: string) => (node: HTMLDivElement | null) => {
+    if (node) {
+      sectionNodeMapRef.current.set(key, node);
+    } else {
+      sectionNodeMapRef.current.delete(key);
     }
   };
 
@@ -116,7 +182,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       pending.prevOffsetTop,
       10
     );
-  }, [expandedBrand, expandedId, brandUserToggled]);
+  }, [expandedId]);
 
   const hasAiApi = Boolean(getActiveVisionModel(visionSettings)?.apiKey.trim());
 
@@ -128,104 +194,363 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   }, [isOpen]);
 
   const customIdSet = useMemo(() => new Set(customFoods.map((f) => f.id)), [customFoods]);
+  const favoriteFoodIdSet = useMemo(() => new Set(favoriteFoodIds), [favoriteFoodIds]);
+  const favoriteBrandSet = useMemo(() => new Set(favoriteBrands), [favoriteBrands]);
   const allFoods = useMemo(
     () => sortFoodsByPinyinInitial([...customFoods, ...BUILTIN_FOOD_DB]),
     [customFoods]
   );
 
-  const basePool = useMemo(() => {
-    if (activeCategory === '全部') return allFoods;
-    return allFoods.filter((f) => getFoodLibraryCategory(f) === activeCategory);
-  }, [allFoods, activeCategory]);
-
-  const matchedList = useMemo(() => {
-    const q = deferredQuery.trim();
-    if (!q) return basePool;
-    const local = fuzzySearchFoods(q, basePool);
-    const seen = new Set(local.map((x) => x.name.toLowerCase()));
-    const aiExtra = aiResults.filter((x) => {
-      const key = x.name.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    return [...local, ...aiExtra];
-  }, [basePool, deferredQuery, aiResults]);
-
-  const allGroupedEntries = useMemo(() => {
-    return groupFoodsByBrand(matchedList, {
-      minGroupSize: 1,
-      preserveOrder: Boolean(deferredQuery.trim()),
-    });
-  }, [matchedList, deferredQuery]);
-
-  const sourceCounts = useMemo(() => {
-    let store = 0;
-    let brand = 0;
-    let generic = 0;
-    for (const entry of allGroupedEntries) {
-      if (entry.kind === 'single') {
-        generic++;
-      } else if (entry.brandKind === 'store') {
-        store++;
-      } else {
-        brand++;
+  // 库内已有门店/品牌集合（用于 AI 候选标记「新增门店 / 新增品牌」）
+  const existingBrandMap = useMemo(() => {
+    const map = new Map<string, BrandEntityKind>();
+    for (const f of allFoods) {
+      const b = resolveFoodBrand(f);
+      const ek = resolveFoodEntityKind(f);
+      if (b && ek && !map.has(b)) {
+        map.set(b, ek);
       }
     }
-    return { all: allGroupedEntries.length, store, brand, generic };
-  }, [allGroupedEntries]);
+    return map;
+  }, [allFoods]);
 
-  const displayEntries = useMemo(() => {
-    if (sourceFilter === 'all') return allGroupedEntries;
-    if (sourceFilter === 'store') {
-      return allGroupedEntries.filter((e) => e.kind === 'brand_group' && e.brandKind === 'store');
-    }
-    if (sourceFilter === 'brand') {
-      return allGroupedEntries.filter((e) => e.kind === 'brand_group' && e.brandKind === 'brand');
-    }
-    return allGroupedEntries.filter((e) => e.kind === 'single');
-  }, [allGroupedEntries, sourceFilter]);
+  const standaloneAllItems = useMemo(
+    () => allFoods.filter((f) => getFoodLibrarySection(f) === '常规食饮'),
+    [allFoods]
+  );
 
-  const filteredFoodCount = useMemo(() => {
-    let total = 0;
-    for (const entry of displayEntries) {
-      total += entry.kind === 'brand_group' ? entry.items.length : 1;
-    }
-    return total;
-  }, [displayEntries]);
+  const isGlobalSearching = Boolean(deferredQuery.trim());
 
-  const singleMatchingBrand = useMemo(() => {
-    if (!deferredQuery.trim()) return null;
-    const groups = displayEntries.filter((e) => e.kind === 'brand_group');
-    return groups.length === 1 && groups[0].kind === 'brand_group' ? groups[0].brand : null;
-  }, [displayEntries, deferredQuery]);
+  // 主列表条目：搜索时跨全库检索；未搜索时按 3 项一级分组展示
+  const mainDisplayEntries = useMemo(() => {
+    if (isGlobalSearching) {
+      const local = fuzzySearchFoods(deferredQuery.trim(), allFoods);
+      return groupFoodsByBrand(local, {
+        minGroupSize: 1,
+        preserveOrder: true,
+      });
+    }
+
+    if (activeSection === '门店精选') {
+      const stores = allFoods.filter((f) => getFoodLibrarySection(f) === '门店精选');
+      return groupFoodsByBrand(stores, {
+        minGroupSize: 1,
+        preserveOrder: false,
+        brandOnly: true,
+      });
+    }
+
+    if (activeSection === '品牌好物') {
+      const brands = allFoods.filter((f) => getFoodLibrarySection(f) === '品牌好物');
+      return groupFoodsByBrand(brands, {
+        minGroupSize: 1,
+        preserveOrder: false,
+        brandOnly: true,
+      });
+    }
+
+    return standaloneAllItems.map((item) => ({ kind: 'single' as const, item }));
+  }, [
+    allFoods,
+    activeSection,
+    standaloneAllItems,
+    deferredQuery,
+    isGlobalSearching,
+  ]);
+
+  // 二级门店/品牌页数据：若从搜索进入则严格展示搜索命中的相关商品
+  const activeBrandAllItems = useMemo(() => {
+    if (!activeBrandView) return [];
+    const target = activeBrandView.brand;
+    if (activeBrandView.matchedItems) {
+      return activeBrandView.matchedItems;
+    }
+    const list = allFoods.filter((f) => resolveFoodBrand(f) === target);
+    return [...list].sort((a, b) =>
+      compareFoodNamesByPinyin(
+        stripBrandPrefixFromName(a.name, target),
+        stripBrandPrefixFromName(b.name, target)
+      )
+    );
+  }, [allFoods, activeBrandView]);
+
+  const activeBrandFilteredItems = useMemo(() => {
+    if (!activeBrandView) return [];
+    const q = deferredBrandQuery.trim();
+    if (!q) return activeBrandAllItems;
+    return fuzzySearchFoods(q, activeBrandAllItems);
+  }, [activeBrandView, activeBrandAllItems, deferredBrandQuery]);
+
+  // 主列表按「★ 收藏优先（A 之前） + A~# 首字母」构建索引模型（全局搜索时保持相关性顺序）
+  const mainIndexedModel = useMemo(() => {
+    if (isGlobalSearching) return null;
+    return buildFavoriteIndexedList(mainDisplayEntries, {
+      getSortName: (entry) => (entry.kind === 'brand_group' ? entry.brand : entry.item.name),
+      isFavorite: (entry) =>
+        entry.kind === 'brand_group'
+          ? favoriteBrandSet.has(entry.brand)
+          : favoriteFoodIdSet.has(entry.item.id),
+    });
+  }, [isGlobalSearching, mainDisplayEntries, favoriteBrandSet, favoriteFoodIdSet]);
+
+  // 门店/品牌二级页：收藏商品置顶，不展示字母排序标识与右侧字母索引列
+  const activeBrandOrderedItems = useMemo(() => {
+    if (!activeBrandView) return [];
+    const list = activeBrandFilteredItems;
+    if (deferredBrandQuery.trim()) return list;
+    const favs: FoodItem[] = [];
+    const rest: FoodItem[] = [];
+    for (const item of list) {
+      if (favoriteFoodIdSet.has(item.id)) favs.push(item);
+      else rest.push(item);
+    }
+    return [...favs, ...rest];
+  }, [activeBrandView, activeBrandFilteredItems, deferredBrandQuery, favoriteFoodIdSet]);
+
+  const activeIndexedModel = activeBrandView ? null : mainIndexedModel;
+  // 仅主列表展示右侧字母索引列；键盘弹出或可视区高度被压缩时自动隐藏，彻底杜绝字母重叠
+  const showIndexRail = Boolean(
+    !activeBrandView &&
+      imeTarget === null &&
+      railSpaceSufficient &&
+      activeIndexedModel &&
+      activeIndexedModel.rows.length > 0
+  );
 
   useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_COUNT);
-    setShowBackToTop(false);
+    if (imeTarget !== null) {
+      setScrubberBubbleKey(null);
+    }
+    if (!isOpen) return;
+    const node = swipeContainerRef.current;
+    if (!node) return;
+    const updateHeight = () => {
+      setRailSpaceSufficient(node.clientHeight >= 220);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isOpen, imeTarget]);
+
+  // 统计头文案
+  const headerCountText = useMemo(() => {
+    if (activeBrandView) {
+      return `${activeBrandFilteredItems.length} 款`;
+    }
+    if (isGlobalSearching) {
+      let total = 0;
+      for (const e of mainDisplayEntries) {
+        total += e.kind === 'brand_group' ? e.items.length : 1;
+      }
+      return `${total} 项`;
+    }
+    if (activeSection === '门店精选') {
+      const totalItems = mainDisplayEntries.reduce(
+        (s, e) => s + (e.kind === 'brand_group' ? e.items.length : 1),
+        0
+      );
+      return `${mainDisplayEntries.length} 家 · ${totalItems} 款`;
+    }
+    if (activeSection === '品牌好物') {
+      const totalItems = mainDisplayEntries.reduce(
+        (s, e) => s + (e.kind === 'brand_group' ? e.items.length : 1),
+        0
+      );
+      return `${mainDisplayEntries.length} 个 · ${totalItems} 款`;
+    }
+    return `${mainDisplayEntries.length} 项`;
+  }, [
+    activeBrandView,
+    activeBrandFilteredItems.length,
+    isGlobalSearching,
+    activeSection,
+    mainDisplayEntries,
+  ]);
+
+  const mainTotalListLength = mainIndexedModel
+    ? mainIndexedModel.rows.length
+    : mainDisplayEntries.length;
+
+  const currentTotalListLength = activeBrandView
+    ? activeBrandOrderedItems.length
+    : mainTotalListLength;
+
+  // 仅在切换一级分组或主搜索词变更时重置主列表分页与保存的滚动位置；进出二级门店/品牌页时完整保留主列表分页与滚动状态
+  useEffect(() => {
+    setMainVisibleCount(INITIAL_VISIBLE_COUNT);
     setExpandedId(null);
-    setExpandedBrand(null);
-    setBrandUserToggled(false);
-  }, [activeCategory, sourceFilter, deferredQuery]);
+    setEditingCustomId(null);
+    pendingJumpKeyRef.current = null;
+    savedMainScrollTopRef.current = 0;
+    pendingRestoreMainScrollRef.current = false;
+    const firstKey = mainIndexedModel?.rows[0]?.sectionKey ?? 'A';
+    savedMainIndexKeyRef.current = firstKey;
+    setActiveIndexKey(firstKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, deferredQuery]);
 
-  const visibleEntries = useMemo(
-    () => displayEntries.slice(0, visibleCount),
-    [displayEntries, visibleCount]
+  // 仅在切换二级门店/品牌页或店内筛选词时重置二级页分页与展开项
+  useEffect(() => {
+    if (!activeBrandView) return;
+    setBrandVisibleCount(INITIAL_VISIBLE_COUNT);
+    setExpandedId(null);
+    setEditingCustomId(null);
+  }, [activeBrandView?.brand, activeBrandView?.searchQuery, deferredBrandQuery]);
+
+  useEffect(() => {
+    return () => {
+      if (bubbleTimerRef.current !== null) {
+        window.clearTimeout(bubbleTimerRef.current);
+      }
+    };
+  }, []);
+
+  const visibleMainRows = useMemo(
+    () => (mainIndexedModel ? mainIndexedModel.rows.slice(0, mainVisibleCount) : []),
+    [mainIndexedModel, mainVisibleCount]
   );
-  const hasMoreEntries = visibleCount < displayEntries.length;
 
-  // 无缝触底加载（IntersectionObserver + 滚动位置监听回顶按钮）
+  const visibleMainSearchEntries = useMemo(
+    () => (isGlobalSearching ? mainDisplayEntries.slice(0, mainVisibleCount) : []),
+    [isGlobalSearching, mainDisplayEntries, mainVisibleCount]
+  );
+
+  const visibleBrandItems = useMemo(
+    () => (activeBrandView ? activeBrandOrderedItems.slice(0, brandVisibleCount) : []),
+    [activeBrandView, activeBrandOrderedItems, brandVisibleCount]
+  );
+
+  const hasMoreEntries = activeBrandView
+    ? brandVisibleCount < activeBrandOrderedItems.length
+    : mainVisibleCount < mainTotalListLength;
+
+  const scrollToSectionKey = (key: string): boolean => {
+    const scroller = listScrollRef.current;
+    const node = sectionNodeMapRef.current.get(key);
+    if (!scroller || !node) return false;
+    const targetTop =
+      node.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 8;
+    scroller.scrollTop = Math.max(0, targetTop);
+    return true;
+  };
+
+  useLayoutEffect(() => {
+    const targetKey = pendingJumpKeyRef.current;
+    if (!targetKey) return;
+    if (scrollToSectionKey(targetKey)) {
+      pendingJumpKeyRef.current = null;
+    }
+  }, [mainVisibleCount, activeSection, activeBrandView?.brand, activeIndexedModel]);
+
+  // 从二级门店/品牌页返回主列表时，在绘制前同步恢复滚动位置与右侧字母高亮（零闪动、零截断上移）
+  useLayoutEffect(() => {
+    if (!isOpen || activeBrandView || !pendingRestoreMainScrollRef.current) return;
+    pendingRestoreMainScrollRef.current = false;
+    const scroller = listScrollRef.current;
+    if (!scroller) return;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = Math.min(savedMainScrollTopRef.current, maxScroll);
+
+    if (showIndexRail && sectionNodeMapRef.current.size > 0) {
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      let currentKey: string | null = null;
+      for (const key of FOOD_INDEX_KEYS) {
+        const node = sectionNodeMapRef.current.get(key);
+        if (!node) continue;
+        const relTop = node.getBoundingClientRect().top - scrollerTop;
+        if (relTop <= 28) {
+          currentKey = key;
+        } else {
+          break;
+        }
+      }
+      setActiveIndexKey(currentKey ?? savedMainIndexKeyRef.current);
+    } else {
+      setActiveIndexKey(savedMainIndexKeyRef.current);
+    }
+  }, [isOpen, activeBrandView, showIndexRail]);
+
+  const jumpToIndexKey = (rawKey: string) => {
+    if (!activeIndexedModel) return;
+    setScrubberBubbleKey(rawKey);
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+
+    const resolved = resolveJumpIndexKey(rawKey, activeIndexedModel.availableKeys);
+    if (!resolved) return;
+    setActiveIndexKey(resolved);
+
+    const startIdx = activeIndexedModel.keyToStartIndex.get(resolved) ?? 0;
+    if (startIdx >= mainVisibleCount) {
+      pendingJumpKeyRef.current = resolved;
+      setMainVisibleCount((prev) =>
+        Math.max(prev, Math.min(mainTotalListLength, startIdx + LOAD_MORE_STEP))
+      );
+      return;
+    }
+    if (!scrollToSectionKey(resolved)) {
+      pendingJumpKeyRef.current = resolved;
+    }
+  };
+
+  const scheduleHideBubble = () => {
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+    }
+    bubbleTimerRef.current = window.setTimeout(() => {
+      bubbleTimerRef.current = null;
+      setScrubberBubbleKey(null);
+    }, 180);
+  };
+
+  // 无缝触底加载 + 当前可见字母索引同步
   useEffect(() => {
     if (!isOpen) return;
     const scroller = listScrollRef.current;
     if (!scroller) return;
 
-    const handleScroll = () => {
-      setShowBackToTop(scroller.scrollTop > 360);
-      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 260) {
-        setVisibleCount((prev) =>
-          prev < displayEntries.length ? Math.min(displayEntries.length, prev + LOAD_MORE_STEP) : prev
+    const isBrandMode = Boolean(activeBrandView);
+    const loadNextPage = () => {
+      if (isBrandMode) {
+        setBrandVisibleCount((prev) =>
+          prev < currentTotalListLength
+            ? Math.min(currentTotalListLength, prev + LOAD_MORE_STEP)
+            : prev
         );
+      } else {
+        setMainVisibleCount((prev) =>
+          prev < currentTotalListLength
+            ? Math.min(currentTotalListLength, prev + LOAD_MORE_STEP)
+            : prev
+        );
+      }
+    };
+
+    const handleScroll = () => {
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 260) {
+        loadNextPage();
+      }
+
+      if (showIndexRail && sectionNodeMapRef.current.size > 0) {
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        let currentKey: string | null = null;
+        for (const key of FOOD_INDEX_KEYS) {
+          const node = sectionNodeMapRef.current.get(key);
+          if (!node) continue;
+          const relTop = node.getBoundingClientRect().top - scrollerTop;
+          if (relTop <= 28) {
+            currentKey = key;
+          } else {
+            break;
+          }
+        }
+        if (currentKey) {
+          setActiveIndexKey(currentKey);
+        }
       }
     };
     scroller.addEventListener('scroll', handleScroll, { passive: true });
@@ -236,11 +561,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       observer = new IntersectionObserver(
         (entries) => {
           if (entries.some((e) => e.isIntersecting)) {
-            setVisibleCount((prev) =>
-              prev < displayEntries.length
-                ? Math.min(displayEntries.length, prev + LOAD_MORE_STEP)
-                : prev
-            );
+            loadNextPage();
           }
         },
         { root: scroller, rootMargin: '260px 0px' }
@@ -252,9 +573,61 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       scroller.removeEventListener('scroll', handleScroll);
       observer?.disconnect();
     };
-  }, [isOpen, displayEntries.length, activeCategory, sourceFilter, deferredQuery]);
+  }, [
+    isOpen,
+    currentTotalListLength,
+    showIndexRail,
+    activeSection,
+    deferredQuery,
+    activeBrandView?.brand,
+    activeBrandView?.searchQuery,
+    deferredBrandQuery,
+  ]);
+
+  const exitBrandView = () => {
+    pendingRestoreMainScrollRef.current = true;
+    setImeTarget(null);
+    setActiveBrandView(null);
+    setBrandQuery('');
+    setExpandedId(null);
+    setEditingCustomId(null);
+  };
+
+  // 方案 1：系统返回栈逐级接管（键盘 -> 门店/品牌页 -> 展开卡片 -> 统一动画关闭弹窗） + 内容区右滑跟手返回
+  useModalBackLayer(
+    isOpen,
+    () => (sheetDismissRef.current ? sheetDismissRef.current() : onClose()),
+    'food-lib-modal'
+  );
+  useModalBackLayer(isOpen && Boolean(activeBrandView), exitBrandView, 'food-lib-brand');
+  useModalBackLayer(
+    isOpen && !activeBrandView && expandedId !== null,
+    () => {
+      setExpandedId(null);
+      setEditingCustomId(null);
+    },
+    'food-lib-expanded'
+  );
+  useModalBackLayer(isOpen && imeTarget !== null, () => setImeTarget(null), 'food-lib-ime');
+  useSwipeRightBack(swipeContainerRef, isOpen && Boolean(activeBrandView), exitBrandView);
 
   if (!isOpen) return null;
+
+  const enterBrandView = (
+    brand: string,
+    brandKind: BrandEntityKind,
+    matchedItems?: FoodItem[],
+    searchQuery?: string
+  ) => {
+    savedMainScrollTopRef.current = listScrollRef.current?.scrollTop ?? 0;
+    savedMainIndexKeyRef.current = activeIndexKey;
+    pendingRestoreMainScrollRef.current = false;
+    setImeTarget(null);
+    setBrandQuery('');
+    setExpandedId(null);
+    setEditingCustomId(null);
+    setActiveBrandView({ brand, brandKind, matchedItems, searchQuery });
+  };
 
   const updateQuery = (next: string) => {
     setQuery(next);
@@ -275,34 +648,9 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     setAiQueryError(null);
     setEditingAiId(null);
     try {
-      const scope =
-        activeCategory === '零食冰品' || activeCategory === '乳品饮品'
-          ? 'snack'
-          : 'all';
-      const res = await searchFoodNutritionWithAI(q, scope, visionSettings);
+      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings);
       if (res.length === 0) {
         setAiQueryError('未查到该食品数据');
-      } else {
-        const nextSaved: Record<string, boolean> = {};
-        for (const item of res) {
-          const exists = customFoods.some(
-            (cf) => cf.name.trim().toLowerCase() === item.name.trim().toLowerCase()
-          );
-          if (!exists) {
-            const libCat = getFoodLibraryCategory(item);
-            const originLabel =
-              item.origin === '全球库' || item.origin === 'USDA库' ? item.origin : 'AI导入';
-            onSaveCustomFood({
-              ...item,
-              id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              origin: originLabel,
-              libraryCategory: libCat,
-              giLevel: resolveFoodGi(item),
-            });
-          }
-          nextSaved[item.id] = true;
-        }
-        setSavedIds((prev) => ({ ...prev, ...nextSaved }));
       }
       setAiResults(res);
     } catch (err) {
@@ -323,36 +671,68 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   };
 
   const handleImportAiItem = (item: FoodItem) => {
-    const libCat = getFoodLibraryCategory(item);
-    onSaveCustomFood({
+    const trimmedBrand = (item.brand ?? '').trim();
+    if ((item.brandKind === 'store' || item.brandKind === 'brand') && !trimmedBrand) {
+      setAiQueryError(
+        item.brandKind === 'store' ? '请先在编辑信息中填写门店名称' : '请先在编辑信息中填写品牌名称'
+      );
+      setEditingAiId(item.id);
+      return;
+    }
+    setAiQueryError(null);
+
+    const normalizedItem: FoodItem = {
       ...item,
       id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      origin: 'AI导入',
-      libraryCategory: libCat,
+      name: item.name.trim(),
+      brand: trimmedBrand || undefined,
+      brandKind: trimmedBrand ? item.brandKind ?? resolveFoodEntityKind(item) ?? 'brand' : undefined,
+      origin: item.origin === '全球库' || item.origin === 'USDA库' ? item.origin : 'AI导入',
+      subCategory: getFoodSubCategory(item),
+      libraryCategory: getFoodLibraryCategory(item),
       giLevel: resolveFoodGi(item),
-    });
+      energyWarning: false,
+    };
+    onSaveCustomFood(normalizedItem);
     setSavedIds((prev) => ({ ...prev, [item.id]: true }));
     setEditingAiId(null);
-    setCreatedTip(`已导入至「${libCat}」：${item.name}`);
-    window.setTimeout(() => setCreatedTip(null), 2400);
+    const sec = getFoodLibrarySection(normalizedItem);
+    const destLabel = normalizedItem.brand ? `${sec} · ${normalizedItem.brand}` : sec;
+    setCreatedTip(`已加入「${destLabel}」：${normalizedItem.name}`);
+    window.setTimeout(() => setCreatedTip(null), 2600);
   };
 
-  const toggleBrandExpand = (brand: string) => {
-    const currentlyOpen = brandUserToggled
-      ? expandedBrand === brand
-      : brand === singleMatchingBrand;
-    if (!currentlyOpen) {
-      captureExpandScrollTarget(`brand:${brand}`);
-    }
-    setBrandUserToggled(true);
-    setExpandedBrand(currentlyOpen ? null : brand);
-    setExpandedId(null);
+  const handleUpdateCustomItem = (updated: FoodItem) => {
+    const trimmedBrand = (updated.brand ?? '').trim();
+    const cleaned: FoodItem = {
+      ...updated,
+      brand: trimmedBrand || undefined,
+      brandKind:
+        updated.brandKind === 'store' || updated.brandKind === 'brand'
+          ? updated.brandKind
+          : trimmedBrand
+            ? resolveFoodEntityKind(updated) ?? 'brand'
+            : undefined,
+      subCategory: getFoodSubCategory(updated),
+      libraryCategory: getFoodLibraryCategory(updated),
+    };
+    onSaveCustomFood(cleaned);
   };
 
   const imeValue = (() => {
     if (!imeTarget) return '';
     if (imeTarget.kind === 'search') return query;
-    return aiResults.find((it) => it.id === imeTarget.itemId)?.name ?? '';
+    if (imeTarget.kind === 'brand_search') return brandQuery;
+    if (imeTarget.kind === 'ai_name') {
+      return aiResults.find((it) => it.id === imeTarget.itemId)?.name ?? '';
+    }
+    if (imeTarget.kind === 'ai_brand') {
+      return aiResults.find((it) => it.id === imeTarget.itemId)?.brand ?? '';
+    }
+    if (imeTarget.kind === 'custom_name') {
+      return customFoods.find((it) => it.id === imeTarget.itemId)?.name ?? '';
+    }
+    return customFoods.find((it) => it.id === imeTarget.itemId)?.brand ?? '';
   })();
 
   const handleImeChange = (next: string) => {
@@ -361,184 +741,179 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       updateQuery(next);
       return;
     }
-    const target = aiResults.find((it) => it.id === imeTarget.itemId);
-    if (target) handleUpdateAiItem({ ...target, name: next });
+    if (imeTarget.kind === 'brand_search') {
+      setBrandQuery(next);
+      return;
+    }
+    if (imeTarget.kind === 'ai_name' || imeTarget.kind === 'ai_brand') {
+      const target = aiResults.find((it) => it.id === imeTarget.itemId);
+      if (!target) return;
+      handleUpdateAiItem(
+        imeTarget.kind === 'ai_name' ? { ...target, name: next } : { ...target, brand: next }
+      );
+      return;
+    }
+    const target = customFoods.find((it) => it.id === imeTarget.itemId);
+    if (!target) return;
+    handleUpdateCustomItem(
+      imeTarget.kind === 'custom_name' ? { ...target, name: next } : { ...target, brand: next }
+    );
   };
 
-  const filterList: LibraryFilter[] = ['全部', ...FOOD_LIBRARY_CATEGORIES];
+  const renderSectionDivider = (sectionKey: string) => (
+    <div
+      ref={bindSectionRef(sectionKey)}
+      data-index-section={sectionKey}
+      className="flex items-center gap-1 px-1 pt-1.5 pb-0.5 text-[11px] font-extrabold tracking-wide select-none"
+      style={{
+        color: sectionKey === FAVORITE_INDEX_KEY ? 'var(--t-fat)' : 'var(--t-text-secondary)',
+      }}
+    >
+      {sectionKey === FAVORITE_INDEX_KEY ? (
+        <>
+          <Star className="w-3 h-3 shrink-0" fill="currentColor" />
+          <span>收藏</span>
+        </>
+      ) : (
+        <span>{sectionKey}</span>
+      )}
+    </div>
+  );
 
   const renderFoodCard = (item: FoodItem, groupedBrand?: string) => {
     const gi = GI_BADGE_META[resolveFoodGi(item)];
-    const libCat = getFoodLibraryCategory(item);
+    const subCat = getFoodSubCategory(item);
     const brand = resolveFoodBrand(item);
     const displayName = groupedBrand ? stripBrandPrefixFromName(item.name, groupedBrand) : item.name;
     const isExpanded = expandedId === item.id;
     const isCustom = customIdSet.has(item.id);
-    const isAiItem = item.origin === 'AI查询';
-    const isEditingAi = editingAiId === item.id;
+    const isEditingCustom = isCustom && editingCustomId === item.id;
+    const isFavorite = favoriteFoodIdSet.has(item.id);
+    const singleServing = formatFoodSingleServing(item);
 
     const itemCardKey = `item:${item.id}`;
     return (
       <div
         key={item.id}
         ref={bindCardRef(itemCardKey)}
-        className={groupedBrand ? 't-card rounded-xl overflow-hidden' : 't-card-muted overflow-hidden'}
+        className="t-card-muted overflow-hidden"
       >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            const nextExpanded = isExpanded ? null : item.id;
-            if (nextExpanded) {
-              captureExpandScrollTarget(itemCardKey);
-            }
-            setExpandedId(nextExpanded);
-            if (!groupedBrand && nextExpanded) {
-              setBrandUserToggled(true);
-              setExpandedBrand(null);
-            }
-          }}
-          className="w-full px-3 py-2.5 flex items-center justify-between text-left gap-2"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span
-                className="text-[13px] font-semibold leading-snug"
-                style={{ color: 'var(--t-text-primary)' }}
-              >
-                {displayName}
-              </span>
-              <span
-                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
-                style={{ backgroundColor: gi.bg, color: gi.color }}
-              >
-                {gi.label}
-              </span>
-              {(activeCategory === '全部' || isAiItem) && (
+        <div className="w-full flex items-center gap-1 pr-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const nextExpanded = isExpanded ? null : item.id;
+              if (nextExpanded) {
+                captureExpandScrollTarget(itemCardKey);
+              } else if (editingCustomId === item.id) {
+                setEditingCustomId(null);
+              }
+              setExpandedId(nextExpanded);
+            }}
+            className="min-w-0 flex-1 pl-3 pr-1 py-2.5 flex items-center justify-between text-left gap-2"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span
-                  className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 ${
-                    isAiItem ? 't-pill-soft font-semibold' : groupedBrand ? 't-card-muted' : 't-card'
-                  }`}
-                  style={isAiItem ? undefined : { color: 'var(--t-text-secondary)' }}
+                  className="text-[13px] font-semibold leading-snug"
+                  style={{ color: 'var(--t-text-primary)' }}
                 >
-                  {isAiItem ? `AI分类·${libCat}` : libCat}
+                  {displayName}
                 </span>
-              )}
-              {!groupedBrand && brand && !item.name.includes(brand) && (
+                <span
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{ backgroundColor: gi.bg, color: gi.color }}
+                >
+                  {gi.label}
+                </span>
                 <span
                   className="text-[10px] font-medium px-1.5 py-0.5 rounded-full t-card shrink-0"
                   style={{ color: 'var(--t-text-secondary)' }}
                 >
-                  {brand}
+                  {subCat}
                 </span>
-              )}
-              {item.flavors && item.flavors.length > 0 && (
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0">
-                  {item.flavors.length}种口味
-                </span>
-              )}
-            </div>
-            <div
-              className="text-[11px] font-medium tabular-nums mt-1 leading-normal"
-              style={{ color: 'var(--t-text-secondary)' }}
-            >
-              蛋白 {item.per100g.protein}g · 碳水 {item.per100g.carbs}g · 脂肪 {item.per100g.fat}g
-              {item.per100g.sodiumMg ? ` · 钠 ${item.per100g.sodiumMg}mg` : ''}
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
-            <div className="text-right leading-tight">
-              <div className="text-[13px] font-bold" style={{ color: 'var(--t-text-primary)' }}>
-                {item.per100g.kcal} <span className="text-[10px] font-semibold">kcal</span>
-              </div>
-              <div className="text-[10px]" style={{ color: 'var(--t-text-secondary)' }}>
-                每 100g
-              </div>
-            </div>
-            <ChevronDown
-              className={`w-4 h-4 transition ${isExpanded ? 'rotate-180' : ''}`}
-              style={{ color: 'var(--t-text-secondary)' }}
-            />
-          </div>
-        </button>
-
-        {isAiItem && (
-          <div
-            className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
-            style={{ borderTop: '1px solid var(--t-border)' }}
-          >
-            <span className="opacity-65 truncate">AI 查询</span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setEditingAiId(isEditingAi ? null : item.id);
-                  if (isEditingAi && imeTarget?.kind === 'ai_name') {
-                    setImeTarget(null);
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 ${
-                  isEditingAi ? 't-pill-soft' : 't-card-muted'
-                }`}
-              >
-                <PenLine className="w-3 h-3" />
-                {isEditingAi ? '收起调整' : '调整数据'}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleImportAiItem(item);
-                }}
-                disabled={savedIds[item.id]}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 ${
-                  savedIds[item.id] ? 't-pill-soft' : 't-btn-accent'
-                }`}
-              >
-                {savedIds[item.id] ? (
-                  <>
-                    <Check className="w-3 h-3" /> 已导入
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3 h-3" /> 导入至「{libCat}」
-                  </>
+                {!groupedBrand && brand && !item.name.includes(brand) && (
+                  <span
+                    className="text-[10px] font-medium px-1.5 py-0.5 rounded-full t-card shrink-0"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {brand}
+                  </span>
                 )}
-              </button>
+                {item.flavors && item.flavors.length > 0 && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0">
+                    {item.flavors.length}种口味
+                  </span>
+                )}
+              </div>
+              <div
+                className="text-[11px] font-medium tabular-nums mt-1 leading-normal"
+                style={{ color: 'var(--t-text-secondary)' }}
+              >
+                蛋白 {item.per100g.protein}g · 碳水 {item.per100g.carbs}g · 脂肪 {item.per100g.fat}g
+                {item.per100g.sodiumMg ? ` · 钠 ${item.per100g.sodiumMg}mg` : ''}
+              </div>
             </div>
-          </div>
-        )}
-
-        {isAiItem && isEditingAi && (
-          <AiFoodEditPanel
-            item={item}
-            isEditingName={imeTarget?.kind === 'ai_name' && imeTarget.itemId === item.id}
-            onStartEditName={() => setImeTarget({ kind: 'ai_name', itemId: item.id })}
-            onUpdate={handleUpdateAiItem}
-            onDone={() => {
-              setEditingAiId(null);
-              if (imeTarget?.kind === 'ai_name') setImeTarget(null);
+            <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+              <div className="text-right leading-tight">
+                <div className="text-[13px] font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                  {item.per100g.kcal} <span className="text-[10px] font-semibold">kcal</span>
+                </div>
+                <div className="text-[10px]" style={{ color: 'var(--t-text-secondary)' }}>
+                  每 100{singleServing.unit}
+                </div>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 transition ${isExpanded ? 'rotate-180' : ''}`}
+                style={{ color: 'var(--t-text-secondary)' }}
+              />
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label={isFavorite ? '取消收藏' : '收藏'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavoriteFood(item.id);
             }}
-          />
-        )}
+            className="p-1.5 rounded-full shrink-0 active:scale-90 transition"
+          >
+            <Star
+              className="w-3.5 h-3.5"
+              fill={isFavorite ? 'currentColor' : 'none'}
+              style={{
+                color: isFavorite ? 'var(--t-fat)' : 'var(--t-text-secondary)',
+                opacity: isFavorite ? 1 : 0.42,
+              }}
+            />
+          </button>
+        </div>
 
-        {isExpanded && !isEditingAi && (
+        {isExpanded && !isEditingCustom && (
           <div
             className="px-3 pb-3 pt-2.5 space-y-2 text-xs"
             style={{ borderTop: '1px solid var(--t-border)' }}
           >
-            <div
-              className="flex items-center justify-between tabular-nums gap-2"
-              style={{ color: 'var(--t-text-secondary)' }}
-            >
-              <span className="truncate">
-                分类：{libCat}
-                {brand ? ` · ${brand}` : ''}
-              </span>
-              <span className="shrink-0">
-                常见一份：{item.defaultServingG}g
-              </span>
+            <div className="space-y-1 tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--t-text-primary)' }}>
+                  {singleServing.primaryText}
+                </span>
+                {item.dataSource && (
+                  <span
+                    className="text-[10px] px-1.5 py-0.5 rounded-full t-card shrink-0"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {item.dataSource}
+                  </span>
+                )}
+              </div>
+              {singleServing.healthyRefText && (
+                <div className="text-[11px]" style={{ color: 'var(--t-text-secondary)' }}>
+                  {singleServing.healthyRefText}
+                </div>
+              )}
             </div>
 
             {item.flavors && item.flavors.length > 0 && (
@@ -548,7 +923,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                   return (
                     <div
                       key={flv.id}
-                      className="flex items-center justify-between px-2.5 py-2 rounded-xl t-card-muted tabular-nums text-[11px] gap-2"
+                      className="flex items-center justify-between px-2.5 py-2 rounded-xl t-card tabular-nums text-[11px] gap-2"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
@@ -577,345 +952,819 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
             )}
 
             {isCustom && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteCustomFood(item.id);
-                }}
-                className="w-full py-2 rounded-xl t-card-muted text-xs font-semibold flex items-center justify-center gap-1"
-                style={{ color: 'var(--t-danger)' }}
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 从食品库删除
-              </button>
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingCustomId(item.id);
+                  }}
+                  className="py-2 rounded-xl t-card text-xs font-semibold flex items-center justify-center gap-1"
+                >
+                  <PenLine className="w-3.5 h-3.5" /> 编辑信息
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteCustomFood(item.id);
+                  }}
+                  className="py-2 rounded-xl t-card text-xs font-semibold flex items-center justify-center gap-1"
+                  style={{ color: 'var(--t-danger)' }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 删除
+                </button>
+              </div>
             )}
           </div>
+        )}
+
+        {isEditingCustom && (
+          <AiFoodEditPanel
+            item={item}
+            title="编辑自定义食品（每 100g）"
+            activeTextTarget={
+              imeTarget?.kind === 'custom_name' && imeTarget.itemId === item.id
+                ? 'name'
+                : imeTarget?.kind === 'custom_brand' && imeTarget.itemId === item.id
+                  ? 'brand'
+                  : null
+            }
+            onStartEditName={() => setImeTarget({ kind: 'custom_name', itemId: item.id })}
+            onStartEditBrand={() => setImeTarget({ kind: 'custom_brand', itemId: item.id })}
+            onUpdate={handleUpdateCustomItem}
+            onDone={() => {
+              setEditingCustomId(null);
+              if (imeTarget?.kind === 'custom_name' || imeTarget?.kind === 'custom_brand') {
+                setImeTarget(null);
+              }
+            }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  const renderAiCandidateCard = (item: FoodItem) => {
+    const gi = GI_BADGE_META[resolveFoodGi(item)];
+    const subCat = getFoodSubCategory(item);
+    const section = getFoodLibrarySection(item);
+    const brand = resolveFoodBrand(item);
+    const entityKind = resolveFoodEntityKind(item);
+    const isNewEntity = Boolean(brand && !existingBrandMap.has(brand));
+    const isEditing = editingAiId === item.id;
+    const isSaved = Boolean(savedIds[item.id]);
+    const singleServing = formatFoodSingleServing(item);
+
+    return (
+      <div
+        key={item.id}
+        className="t-card rounded-2xl overflow-hidden"
+        style={{ border: '1px solid color-mix(in srgb, var(--t-accent) 28%, var(--t-border))' }}
+      >
+        <div className="px-3 py-2.5 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className="text-[13px] font-bold leading-snug"
+                  style={{ color: 'var(--t-text-primary)' }}
+                >
+                  {item.name}
+                </span>
+                <span
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{ backgroundColor: gi.bg, color: gi.color }}
+                >
+                  {gi.label}
+                </span>
+                <span
+                  className="text-[10px] font-medium px-1.5 py-0.5 rounded-full t-card-muted shrink-0"
+                  style={{ color: 'var(--t-text-secondary)' }}
+                >
+                  {subCat}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                {brand && entityKind ? (
+                  <span className="inline-flex items-center gap-1 font-semibold">
+                    <BrandEntityBadgeIcon kind={entityKind} className="w-[16px] h-[16px] rounded-[5px]" />
+                    <span style={{ color: 'var(--t-text-primary)' }}>
+                      {entityKind === 'store' ? '门店' : '品牌'}·{brand}
+                    </span>
+                    {isNewEntity && (
+                      <span className="px-1.5 py-0.2 rounded-full t-pill-soft font-bold">新增</span>
+                    )}
+                  </span>
+                ) : (
+                  <span
+                    className="px-1.5 py-0.5 rounded-full t-card-muted font-medium"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {section}
+                  </span>
+                )}
+                {item.dataSource && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-full t-card-muted font-medium"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {item.dataSource}
+                  </span>
+                )}
+                {item.energyWarning && (
+                  <span
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-semibold"
+                    style={{ backgroundColor: 'var(--t-fat-soft)', color: 'var(--t-fat)' }}
+                  >
+                    <AlertTriangle className="w-2.5 h-2.5" /> 热值待复核
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="text-right leading-tight shrink-0 tabular-nums">
+              <div className="text-[13px] font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                {item.per100g.kcal} <span className="text-[10px] font-semibold">kcal</span>
+              </div>
+              <div className="text-[10px]" style={{ color: 'var(--t-text-secondary)' }}>
+                每 100{singleServing.unit}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="text-[11px] font-medium tabular-nums leading-normal"
+            style={{ color: 'var(--t-text-secondary)' }}
+          >
+            蛋白 {item.per100g.protein}g · 碳水 {item.per100g.carbs}g · 脂肪 {item.per100g.fat}g
+            {item.per100g.sodiumMg ? ` · 钠 ${item.per100g.sodiumMg}mg` : ''}
+          </div>
+          <div className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--t-text-secondary)' }}>
+            {singleServing.primaryText}
+            {singleServing.healthyRefText ? ` · ${singleServing.healthyRefText}` : ''}
+          </div>
+        </div>
+
+        <div
+          className="px-3 py-2 flex items-center justify-end gap-1.5 text-[11px]"
+          style={{ borderTop: '1px solid var(--t-border)' }}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingAiId(isEditing ? null : item.id);
+              if (isEditing && (imeTarget?.kind === 'ai_name' || imeTarget?.kind === 'ai_brand')) {
+                setImeTarget(null);
+              }
+            }}
+            className={`px-2.5 py-1 rounded-xl font-semibold inline-flex items-center gap-1 ${
+              isEditing ? 't-pill-soft' : 't-card-muted'
+            }`}
+          >
+            <PenLine className="w-3 h-3" />
+            {isEditing ? '收起' : '编辑信息'}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleImportAiItem(item);
+            }}
+            disabled={isSaved}
+            className={`px-3 py-1 rounded-xl font-semibold inline-flex items-center gap-1 ${
+              isSaved ? 't-pill-soft' : 't-btn-accent'
+            }`}
+          >
+            {isSaved ? (
+              '已加入'
+            ) : (
+              <>
+                <Plus className="w-3 h-3" /> 加入食品库
+              </>
+            )}
+          </button>
+        </div>
+
+        {isEditing && (
+          <AiFoodEditPanel
+            item={item}
+            title="编辑信息（每 100g）"
+            activeTextTarget={
+              imeTarget?.kind === 'ai_name' && imeTarget.itemId === item.id
+                ? 'name'
+                : imeTarget?.kind === 'ai_brand' && imeTarget.itemId === item.id
+                  ? 'brand'
+                  : null
+            }
+            onStartEditName={() => setImeTarget({ kind: 'ai_name', itemId: item.id })}
+            onStartEditBrand={() => setImeTarget({ kind: 'ai_brand', itemId: item.id })}
+            onUpdate={handleUpdateAiItem}
+            onDone={() => {
+              setEditingAiId(null);
+              if (imeTarget?.kind === 'ai_name' || imeTarget?.kind === 'ai_brand') {
+                setImeTarget(null);
+              }
+            }}
+          />
         )}
       </div>
     );
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center"
-      onClick={() => setImeTarget(null)}
-    >
-      <div
-        className="w-full max-w-lg h-[90dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
-        onClick={(e) => e.stopPropagation()}
+    <>
+      <GestureSheet
+        isOpen={isOpen}
+        onClose={onClose}
+        dismissRef={sheetDismissRef}
+        registerBackLayer={false}
+        pullToDismiss="drawer"
+        closeOnBackdrop
+        hasUnsavedChanges={editingCustomId !== null || editingAiId !== null}
+        sheetClassName={`w-full max-w-lg ${
+          imeTarget !== null ? 'h-[90dvh] sm:h-[88dvh]' : 'h-[66dvh] sm:h-[70dvh]'
+        } transition-[height] duration-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass`}
       >
-        {/* 顶区：标题 + 5 大综合分类 + 来源轻筛选 + 搜索框 */}
+        {/* 顶区：主视图（3 项一级分组 + 搜索框）或 方案 A 二级门店/品牌专属顶栏 */}
         <div
-          className="px-4 pt-3.5 pb-3 space-y-2.5 shrink-0"
+          data-sheet-drag-zone="true"
+          className="px-4 pt-1 pb-3 space-y-2.5 shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-sm font-extrabold shrink-0">食品库</span>
-              <span
-                className="text-[11px] font-semibold tabular-nums shrink-0"
-                style={{ color: 'var(--t-text-secondary)' }}
-              >
-                {filteredFoodCount} 项
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭"
-              className="p-1.5 rounded-full t-card-muted active:scale-95 transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* 5 大综合分类 + 全部 */}
-          <div className="flex flex-wrap gap-1.5">
-            {filterList.map((cat) => {
-              const active = activeCategory === cat;
-              return (
+          {activeBrandView ? (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0">
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => {
-                    setActiveCategory(cat);
-                    setAiResults([]);
-                    setEditingAiId(null);
-                    setAiQueryError(null);
-                  }}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition ${
-                    active ? 't-btn-accent' : 't-card-muted'
-                  }`}
-                  style={active ? undefined : { color: 'var(--t-text-primary)' }}
+                  onClick={exitBrandView}
+                  className="text-xs font-semibold shrink-0 py-0.5 active:opacity-60 transition"
+                  style={{ color: 'var(--t-text-secondary)' }}
                 >
-                  {cat}
+                  食品库
                 </button>
-              );
-            })}
-          </div>
+                <span className="text-xs opacity-35 shrink-0">/</span>
+                <BrandEntityBadgeIcon kind={activeBrandView.brandKind} />
+                <span className="text-sm font-extrabold truncate">{activeBrandView.brand}</span>
+                <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                  <span
+                    className="text-[11px] font-semibold tabular-nums"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  >
+                    {headerCountText}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={favoriteBrandSet.has(activeBrandView.brand) ? '取消收藏' : '收藏'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFavoriteBrand(activeBrandView.brand);
+                    }}
+                    className="p-1 rounded-full active:scale-90 transition"
+                  >
+                    <Star
+                      className="w-3.5 h-3.5"
+                      fill={favoriteBrandSet.has(activeBrandView.brand) ? 'currentColor' : 'none'}
+                      style={{
+                        color: favoriteBrandSet.has(activeBrandView.brand)
+                          ? 'var(--t-fat)'
+                          : 'var(--t-text-secondary)',
+                        opacity: favoriteBrandSet.has(activeBrandView.brand) ? 1 : 0.45,
+                      }}
+                    />
+                  </button>
+                </div>
+              </div>
 
-          {/* 来源轻筛选（全部 / 实体门店 / 食品品牌 / 基础食材） */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {(
-              [
-                ['all', '全部来源', sourceCounts.all],
-                ['store', '实体门店', sourceCounts.store],
-                ['brand', '食品品牌', sourceCounts.brand],
-                ['generic', '基础食材', sourceCounts.generic],
-              ] as Array<[SourceFilter, string, number]>
-            ).map(([key, label, count]) => {
-              const active = sourceFilter === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSourceFilter(key)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums transition active:scale-95 ${
-                    active ? 't-pill-soft' : 't-card-muted opacity-75 hover:opacity-100'
-                  }`}
+              {/* 店内/品牌内快速筛选（仅多于 6 款商品时展示） */}
+              {activeBrandAllItems.length > 6 && (
+                <div
+                  role="textbox"
+                  tabIndex={0}
+                  onClick={() => setImeTarget({ kind: 'brand_search' })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setImeTarget({ kind: 'brand_search' });
+                  }}
+                  className="relative t-input rounded-2xl pl-8 pr-8 py-2 text-xs min-h-[36px] flex items-center cursor-text select-none transition"
                   style={
-                    active
+                    imeTarget?.kind === 'brand_search'
                       ? {
-                          border: '1px solid color-mix(in srgb, var(--t-accent) 32%, transparent)',
+                          borderColor: 'var(--t-accent)',
+                          boxShadow:
+                            '0 0 0 2px color-mix(in srgb, var(--t-accent) 20%, transparent)',
                         }
                       : undefined
                   }
                 >
-                  {label}
-                  {key !== 'all' ? ` ${count}` : ''}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 搜索框 + AI 检索按钮 */}
-          <div className="flex items-center gap-1.5">
-            <div
-              role="textbox"
-              tabIndex={0}
-              onClick={() => setImeTarget({ kind: 'search' })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') setImeTarget({ kind: 'search' });
-              }}
-              className="relative flex-1 t-input rounded-2xl pl-8 pr-8 py-2 text-xs min-h-[36px] flex items-center cursor-text select-none transition"
-              style={
-                imeTarget?.kind === 'search'
-                  ? {
-                      borderColor: 'var(--t-accent)',
-                      boxShadow: '0 0 0 2px color-mix(in srgb, var(--t-accent) 20%, transparent)',
-                    }
-                  : undefined
-              }
-            >
-              <Search
-                className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                style={{ color: 'var(--t-text-secondary)' }}
-              />
-              {query ? (
-                <span className="truncate font-medium flex items-center">
-                  <span>{query}</span>
-                  {imeTarget?.kind === 'search' && (
+                  <Search
+                    className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  />
+                  {brandQuery ? (
+                    <span className="truncate font-medium flex items-center">
+                      <span>{brandQuery}</span>
+                      {imeTarget?.kind === 'brand_search' && (
+                        <span
+                          className="inline-block w-[1.5px] h-3.5 ml-0.5 animate-pulse"
+                          style={{ background: 'var(--t-accent)' }}
+                        />
+                      )}
+                    </span>
+                  ) : (
                     <span
-                      className="inline-block w-[1.5px] h-3.5 ml-0.5 animate-pulse"
-                      style={{ background: 'var(--t-accent)' }}
-                    />
+                      className="flex items-center"
+                      style={{ color: 'var(--t-text-secondary)', opacity: 0.72 }}
+                    >
+                      {imeTarget?.kind === 'brand_search' && (
+                        <span
+                          className="inline-block w-[1.5px] h-3.5 mr-0.5 animate-pulse"
+                          style={{ background: 'var(--t-accent)' }}
+                        />
+                      )}
+                      <span>在「{activeBrandView.brand}」内筛选</span>
+                    </span>
                   )}
-                </span>
-              ) : (
+                  {brandQuery && (
+                    <button
+                      type="button"
+                      aria-label="清空店内筛选"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setBrandQuery('');
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-60 hover:opacity-100"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold shrink-0">食品库</span>
                 <span
-                  className="flex items-center"
-                  style={{ color: 'var(--t-text-secondary)', opacity: 0.72 }}
+                  className="text-[11px] font-semibold tabular-nums shrink-0"
+                  style={{ color: 'var(--t-text-secondary)' }}
                 >
-                  {imeTarget?.kind === 'search' && (
-                    <span
-                      className="inline-block w-[1.5px] h-3.5 mr-0.5 animate-pulse"
-                      style={{ background: 'var(--t-accent)' }}
-                    />
-                  )}
-                  <span>
-                    {activeCategory === '全部' ? '搜食品库或品牌' : `搜${activeCategory}`}
-                  </span>
+                  {headerCountText}
                 </span>
-              )}
-              {query && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={(e) => {
-                    e.stopPropagation();
+              </div>
+
+              {/* 单行 3 项一级分组（精致展馆风：门店精选 / 品牌好物 / 常规食饮） */}
+              <SegmentedControl<FoodLibrarySection>
+                options={FOOD_LIBRARY_SECTIONS.map((s) => ({ value: s, label: s }))}
+                value={activeSection}
+                onChange={(nextSec) => {
+                  setActiveSection(nextSec);
+                  if (query.trim()) {
                     updateQuery('');
+                  }
+                }}
+                surface="muted"
+                fullWidth
+                radiusClass="rounded-2xl"
+                thumbRadiusClass="rounded-xl"
+                className="p-1 gap-1"
+                itemClassName="py-1.5 text-xs font-bold"
+                inactiveClassName="opacity-70 hover:opacity-100"
+                ariaLabel="食品库分组"
+              />
+
+              {/* 全库搜索框 + AI 检索按钮 */}
+              <div className="flex items-center gap-1.5">
+                <div
+                  role="textbox"
+                  tabIndex={0}
+                  onClick={() => setImeTarget({ kind: 'search' })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setImeTarget({ kind: 'search' });
                   }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-60 hover:opacity-100"
+                  className="relative flex-1 t-input rounded-2xl pl-8 pr-8 py-2 text-xs min-h-[36px] flex items-center cursor-text select-none transition"
+                  style={
+                    imeTarget?.kind === 'search'
+                      ? {
+                          borderColor: 'var(--t-accent)',
+                          boxShadow:
+                            '0 0 0 2px color-mix(in srgb, var(--t-accent) 20%, transparent)',
+                        }
+                      : undefined
+                  }
                 >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  <Search
+                    className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{ color: 'var(--t-text-secondary)' }}
+                  />
+                  {query ? (
+                    <span className="truncate font-medium flex items-center">
+                      <span>{query}</span>
+                      {imeTarget?.kind === 'search' && (
+                        <span
+                          className="inline-block w-[1.5px] h-3.5 ml-0.5 animate-pulse"
+                          style={{ background: 'var(--t-accent)' }}
+                        />
+                      )}
+                    </span>
+                  ) : (
+                    <span
+                      className="flex items-center"
+                      style={{ color: 'var(--t-text-secondary)', opacity: 0.72 }}
+                    >
+                      {imeTarget?.kind === 'search' && (
+                        <span
+                          className="inline-block w-[1.5px] h-3.5 mr-0.5 animate-pulse"
+                          style={{ background: 'var(--t-accent)' }}
+                        />
+                      )}
+                      <span>搜全库门店、品牌或食饮</span>
+                    </span>
+                  )}
+                  {query && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateQuery('');
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-60 hover:opacity-100"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-            {query.trim() && (
-              <button
-                type="button"
-                onClick={() => void handleAiTrigger()}
-                disabled={isQueryingAi}
-                className="px-3.5 py-2 rounded-2xl t-btn-accent text-xs font-semibold shrink-0 flex items-center gap-1 active:scale-95 transition disabled:opacity-60"
-              >
-                {isQueryingAi ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
+                {query.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAiTrigger()}
+                    disabled={isQueryingAi}
+                    className="px-3.5 py-2 rounded-2xl t-btn-accent text-xs font-semibold shrink-0 flex items-center gap-1 active:scale-95 transition disabled:opacity-60"
+                  >
+                    {isQueryingAi ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>AI</span>
+                  </button>
                 )}
-                <span>AI</span>
-              </button>
-            )}
-          </div>
+              </div>
 
-          {aiQueryError && (
-            <div
-              className="text-[11px] px-2.5 py-1.5 rounded-xl t-card-muted"
-              style={{ color: 'var(--t-danger)' }}
-            >
-              {aiQueryError}
-            </div>
-          )}
+              {aiQueryError && (
+                <div
+                  className="text-[11px] px-2.5 py-1.5 rounded-xl t-card-muted"
+                  style={{ color: 'var(--t-danger)' }}
+                >
+                  {aiQueryError}
+                </div>
+              )}
 
-          {createdTip && (
-            <div className="t-pill-soft rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1">
-              <Check className="w-3.5 h-3.5" /> {createdTip}
-            </div>
+              {createdTip && (
+                <div className="t-pill-soft rounded-xl px-3 py-1.5 text-xs font-semibold truncate">
+                  {createdTip}
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {/* 主体列表区（无缝触底加载 + 紧凑单行门店/品牌卡片 + 单展开置顶手风琴） */}
-        <div className="relative flex-1 min-h-0 flex flex-col">
+        {/* 主体滚动区（支持右滑跟手返回 + 右侧 ★/A~# 跳选条） */}
+        <div ref={swipeContainerRef} className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
           <ElasticScrollView
             as="div"
             scrollerRef={listScrollRef}
-            resetKey={`${activeCategory}-${sourceFilter}-${deferredQuery.trim()}`}
+            resetKey={
+              activeBrandView
+                ? `brand-${activeBrandView.brand}-${activeBrandView.searchQuery ?? 'all'}-${deferredBrandQuery.trim()}`
+                : `${activeSection}-${deferredQuery.trim()}`
+            }
             className="flex-1 min-h-0"
-            innerClassName="p-4 space-y-2.5"
+            innerClassName={showIndexRail ? 'py-3.5 pl-4 pr-8 space-y-2.5' : 'p-4 space-y-2.5'}
             onClick={() => {
-              if (imeTarget?.kind === 'search') setImeTarget(null);
+              if (imeTarget?.kind === 'search' || imeTarget?.kind === 'brand_search') {
+                setImeTarget(null);
+              }
             }}
           >
-            {displayEntries.length === 0 ? (
-              <div className="py-8 text-center">
-                <div className="text-xs" style={{ color: 'var(--t-text-secondary)' }}>
-                  {query.trim() ? `未找到“${query.trim()}”` : '当前筛选下暂无条目'}
-                </div>
+            {activeBrandView ? (
+              <div key={`sub-${activeBrandView.brand}`} className="vl-subpage-enter space-y-2">
+                {activeBrandFilteredItems.length === 0 ? (
+                  <div className="py-10 text-center text-xs" style={{ color: 'var(--t-text-secondary)' }}>
+                    {brandQuery.trim() ? `未在「${activeBrandView.brand}」找到“${brandQuery.trim()}”` : '暂无商品'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      {visibleBrandItems.map((subItem) =>
+                        renderFoodCard(subItem, activeBrandView.brand)
+                      )}
+                    </div>
+                    {hasMoreEntries && <div ref={loadMoreSentinelRef} className="h-4" />}
+                  </>
+                )}
               </div>
             ) : (
               <>
-                <div className="space-y-2">
-                  {visibleEntries.map((entry) => {
-                    if (entry.kind === 'single') {
-                      return renderFoodCard(entry.item);
-                    }
-                    const isOpenBrand = brandUserToggled
-                      ? expandedBrand === entry.brand
-                      : entry.brand === singleMatchingBrand;
-                    const kcalText =
-                      entry.minKcal === entry.maxKcal
-                        ? `${entry.minKcal} kcal`
-                        : `${entry.minKcal}–${entry.maxKcal} kcal`;
-                    return (
-                      <div
-                        key={`brand-${entry.brand}`}
-                        ref={bindCardRef(`brand:${entry.brand}`)}
-                        className="t-card-muted overflow-hidden"
+                {/* AI 候选结果预览区（待确认后加入食品库） */}
+                {aiResults.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span
+                        className="text-[11px] font-bold inline-flex items-center gap-1"
+                        style={{ color: 'var(--t-accent)' }}
                       >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleBrandExpand(entry.brand);
-                          }}
-                          className="w-full px-3.5 py-2.5 flex items-center justify-between text-left gap-2 active:scale-[0.99] transition"
-                        >
-                          <div className="min-w-0 flex-1 flex items-center gap-1.5">
-                            <BrandEntityBadgeIcon kind={entry.brandKind} />
-                            <span
-                              className="text-[13px] font-bold leading-snug truncate"
-                              style={{ color: 'var(--t-text-primary)' }}
-                            >
-                              {entry.brand}
-                            </span>
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
-                              {entry.items.length} 款
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
-                            <div className="text-right leading-tight">
-                              <div
-                                className="text-[12px] font-bold"
-                                style={{ color: 'var(--t-text-primary)' }}
-                              >
-                                {kcalText}
-                              </div>
-                              <div
-                                className="text-[10px]"
-                                style={{ color: 'var(--t-text-secondary)' }}
-                              >
-                                每 100g
-                              </div>
-                            </div>
-                            <ChevronDown
-                              className={`w-4 h-4 transition ${isOpenBrand ? 'rotate-180' : ''}`}
-                              style={{ color: 'var(--t-text-secondary)' }}
-                            />
-                          </div>
-                        </button>
-
-                        {isOpenBrand && (
-                          <div
-                            className="px-2.5 pb-2.5 pt-2 space-y-1.5"
-                            style={{ borderTop: '1px solid var(--t-border)' }}
-                          >
-                            {entry.items.map((subItem) => renderFoodCard(subItem, entry.brand))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* 无缝触底加载哨兵 */}
-                {hasMoreEntries ? (
-                  <div
-                    ref={loadMoreSentinelRef}
-                    className="py-3 flex items-center justify-center gap-1.5 text-[11px] tabular-nums"
-                    style={{ color: 'var(--t-text-secondary)' }}
-                  >
-                    <Loader2 className="w-3.5 h-3.5 animate-spin opacity-65" />
-                    <span>
-                      已展示 {visibleEntries.length} / {displayEntries.length}
-                    </span>
+                        <Sparkles className="w-3 h-3" /> AI 查询结果（{aiResults.length}）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiResults([]);
+                          setEditingAiId(null);
+                        }}
+                        className="text-[11px] opacity-60 hover:opacity-100"
+                      >
+                        收起
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {aiResults.map((aiItem) => renderAiCandidateCard(aiItem))}
+                    </div>
                   </div>
-                ) : (
-                  displayEntries.length > INITIAL_VISIBLE_COUNT && (
-                    <div
-                      className="py-2 text-center text-[11px] tabular-nums opacity-55"
-                      style={{ color: 'var(--t-text-secondary)' }}
-                    >
-                      共 {displayEntries.length} 组 · 已加载全部
+                )}
+
+                {mainDisplayEntries.length === 0 ? (
+                  aiResults.length === 0 && (
+                    <div className="py-10 text-center">
+                      <div className="text-xs" style={{ color: 'var(--t-text-secondary)' }}>
+                        {query.trim() ? `未找到“${query.trim()}”` : '当前分组下暂无条目'}
+                      </div>
                     </div>
                   )
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      {mainIndexedModel
+                        ? visibleMainRows.map((row) => {
+                            const entry = row.item;
+                            if (entry.kind === 'single') {
+                              return (
+                                <React.Fragment key={entry.item.id}>
+                                  {row.isSectionStart && renderSectionDivider(row.sectionKey)}
+                                  {renderFoodCard(entry.item)}
+                                </React.Fragment>
+                              );
+                            }
+                            const kcalText =
+                              entry.minKcal === entry.maxKcal
+                                ? `${entry.minKcal} kcal`
+                                : `${entry.minKcal}–${entry.maxKcal} kcal`;
+                            const isBrandFav = favoriteBrandSet.has(entry.brand);
+                            return (
+                              <React.Fragment key={`brand-${entry.brandKind}-${entry.brand}`}>
+                                {row.isSectionStart && renderSectionDivider(row.sectionKey)}
+                                <div className="w-full t-card-muted flex items-center gap-1 pr-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      enterBrandView(entry.brand, entry.brandKind);
+                                    }}
+                                    className="min-w-0 flex-1 pl-3.5 pr-1 py-2.5 flex items-center justify-between text-left gap-2 active:scale-[0.99] transition"
+                                  >
+                                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                                      <BrandEntityBadgeIcon kind={entry.brandKind} />
+                                      <span
+                                        className="text-[13px] font-bold leading-snug truncate"
+                                        style={{ color: 'var(--t-text-primary)' }}
+                                      >
+                                        {entry.brand}
+                                      </span>
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
+                                        {entry.items.length} 款
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                      <div className="text-right leading-tight">
+                                        <div
+                                          className="text-[12px] font-bold"
+                                          style={{ color: 'var(--t-text-primary)' }}
+                                        >
+                                          {kcalText}
+                                        </div>
+                                        <div
+                                          className="text-[10px]"
+                                          style={{ color: 'var(--t-text-secondary)' }}
+                                        >
+                                          每 100g
+                                        </div>
+                                      </div>
+                                      <ChevronRight
+                                        className="w-4 h-4 shrink-0"
+                                        style={{ color: 'var(--t-text-secondary)' }}
+                                      />
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={isBrandFav ? '取消收藏' : '收藏'}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleFavoriteBrand(entry.brand);
+                                    }}
+                                    className="p-1.5 rounded-full shrink-0 active:scale-90 transition"
+                                  >
+                                    <Star
+                                      className="w-3.5 h-3.5"
+                                      fill={isBrandFav ? 'currentColor' : 'none'}
+                                      style={{
+                                        color: isBrandFav
+                                          ? 'var(--t-fat)'
+                                          : 'var(--t-text-secondary)',
+                                        opacity: isBrandFav ? 1 : 0.42,
+                                      }}
+                                    />
+                                  </button>
+                                </div>
+                              </React.Fragment>
+                            );
+                          })
+                        : visibleMainSearchEntries.map((entry) => {
+                            if (entry.kind === 'single') {
+                              return renderFoodCard(entry.item);
+                            }
+                            const kcalText =
+                              entry.minKcal === entry.maxKcal
+                                ? `${entry.minKcal} kcal`
+                                : `${entry.minKcal}–${entry.maxKcal} kcal`;
+                            const isBrandFav = favoriteBrandSet.has(entry.brand);
+                            return (
+                              <div
+                                key={`brand-${entry.brandKind}-${entry.brand}`}
+                                className="w-full t-card-muted flex items-center gap-1 pr-2"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    enterBrandView(
+                                      entry.brand,
+                                      entry.brandKind,
+                                      entry.items,
+                                      deferredQuery.trim()
+                                    );
+                                  }}
+                                  className="min-w-0 flex-1 pl-3.5 pr-1 py-2.5 flex items-center justify-between text-left gap-2 active:scale-[0.99] transition"
+                                >
+                                  <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                                    <BrandEntityBadgeIcon kind={entry.brandKind} />
+                                    <span
+                                      className="text-[13px] font-bold leading-snug truncate"
+                                      style={{ color: 'var(--t-text-primary)' }}
+                                    >
+                                      {entry.brand}
+                                    </span>
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
+                                      {entry.items.length} 款
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                    <div className="text-right leading-tight">
+                                      <div
+                                        className="text-[12px] font-bold"
+                                        style={{ color: 'var(--t-text-primary)' }}
+                                      >
+                                        {kcalText}
+                                      </div>
+                                      <div
+                                        className="text-[10px]"
+                                        style={{ color: 'var(--t-text-secondary)' }}
+                                      >
+                                        每 100g
+                                      </div>
+                                    </div>
+                                    <ChevronRight
+                                      className="w-4 h-4 shrink-0"
+                                      style={{ color: 'var(--t-text-secondary)' }}
+                                    />
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={isBrandFav ? '取消收藏' : '收藏'}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleFavoriteBrand(entry.brand);
+                                  }}
+                                  className="p-1.5 rounded-full shrink-0 active:scale-90 transition"
+                                >
+                                  <Star
+                                    className="w-3.5 h-3.5"
+                                    fill={isBrandFav ? 'currentColor' : 'none'}
+                                    style={{
+                                      color: isBrandFav
+                                        ? 'var(--t-fat)'
+                                        : 'var(--t-text-secondary)',
+                                      opacity: isBrandFav ? 1 : 0.42,
+                                    }}
+                                  />
+                                </button>
+                              </div>
+                            );
+                          })}
+                    </div>
+
+                    {hasMoreEntries && <div ref={loadMoreSentinelRef} className="h-4" />}
+                  </>
                 )}
               </>
             )}
           </ElasticScrollView>
 
-          {showBackToTop && (
-            <button
-              type="button"
-              aria-label="回到顶部"
-              onClick={(e) => {
-                e.stopPropagation();
-                listScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="absolute right-4 bottom-4 w-9 h-9 rounded-full t-btn-accent shadow-lg flex items-center justify-center active:scale-95 transition z-10"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
+          {/* 右侧 ★ + A~# 快速字母跳选条（支持点击与按住上下滑动连续跳选） */}
+          {showIndexRail && activeIndexedModel && (
+            <>
+              <div
+                ref={indexRailRef}
+                data-no-sheet-drag="true"
+                data-no-swipe-back="true"
+                role="listbox"
+                aria-label="字母跳选索引"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const key = getIndexKeyFromClientY(e.clientY, rect.top, rect.height);
+                  jumpToIndexKey(key);
+                }}
+                onPointerMove={(e) => {
+                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const key = getIndexKeyFromClientY(e.clientY, rect.top, rect.height);
+                  jumpToIndexKey(key);
+                }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  scheduleHideBubble();
+                }}
+                onPointerCancel={() => scheduleHideBubble()}
+                className="absolute right-1 top-1/2 -translate-y-1/2 z-20 h-[calc(100%-12px)] max-h-[380px] w-[22px] py-1 rounded-full flex flex-col items-center justify-between touch-none select-none cursor-pointer"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--t-card-muted) 72%, transparent)',
+                  backdropFilter: 'blur(8px)',
+                  WebkitBackdropFilter: 'blur(8px)',
+                }}
+              >
+                {FOOD_INDEX_KEYS.map((key) => {
+                  const hasItems = activeIndexedModel.availableKeys.has(key);
+                  const isActive = activeIndexKey === key;
+                  const isFavKey = key === FAVORITE_INDEX_KEY;
+                  return (
+                    <span
+                      key={key}
+                      className={`w-4 flex-1 min-h-0 flex items-center justify-center rounded-full text-[8.5px] sm:text-[9.5px] leading-none font-bold transition-transform ${
+                        isActive ? 'scale-110' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isActive ? 'var(--t-accent)' : 'transparent',
+                        color: isActive
+                          ? 'var(--t-accent-fg)'
+                          : isFavKey && hasItems
+                            ? 'var(--t-fat)'
+                            : 'var(--t-text-primary)',
+                        opacity: isActive ? 1 : hasItems ? 0.78 : 0.24,
+                      }}
+                    >
+                      {key}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {scrubberBubbleKey && (
+                <div className="pointer-events-none absolute right-9 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-2xl t-modal-glass shadow-xl flex items-center justify-center text-base font-black">
+                  <span
+                    style={{
+                      color:
+                        scrubberBubbleKey === FAVORITE_INDEX_KEY
+                          ? 'var(--t-fat)'
+                          : 'var(--t-accent)',
+                    }}
+                  >
+                    {scrubberBubbleKey}
+                  </span>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -928,7 +1777,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
             imeTarget?.kind === 'search'
               ? () => {
                   setImeTarget(null);
-                  if (query.trim() && matchedList.length === 0) {
+                  if (query.trim() && mainDisplayEntries.length === 0) {
                     void handleAiTrigger();
                   }
                 }
@@ -938,7 +1787,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
           foods={allFoods}
           visionSettings={visionSettings}
         />
-      </div>
+      </GestureSheet>
 
       <AiConfigPromptModal
         isOpen={showAiConfigPrompt}
@@ -949,6 +1798,6 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
           onOpenSettings();
         }}
       />
-    </div>
+    </>
   );
 };

@@ -37,8 +37,11 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
           </button>
           <button
             onClick={onOpenWaterModal}
-            className="p-1 rounded-lg bg-black/5"
-            style={{ color: 'var(--t-water-soft-text)' }}
+            className="p-1 rounded-lg"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--t-water) 16%, transparent)',
+              color: 'var(--t-water-soft-text)',
+            }}
             title="拍照识水 / 自定义容量"
           >
             <Camera className="w-3 h-3" />
@@ -53,7 +56,10 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
             {waterMl}
             <span className="text-[10px] font-medium opacity-75 ml-0.5">ml</span>
           </div>
-          <div className="h-1.5 rounded-full bg-black/10 overflow-hidden mt-1.5">
+          <div
+            className="h-1.5 rounded-full overflow-hidden mt-1.5"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--t-water) 20%, transparent)' }}
+          >
             <div
               className="h-full rounded-full transition-all duration-300"
               style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
@@ -73,7 +79,7 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
           <button
             onClick={() => onChangeDelta(customCupMl)}
             className="h-7 rounded-xl flex items-center justify-center text-[11px] font-bold active:scale-95"
-            style={{ backgroundColor: 'var(--t-water)', color: '#FFFFFF' }}
+            style={{ backgroundColor: 'var(--t-water)', color: 'var(--t-water-fg)' }}
           >
             +{customCupMl}
           </button>
@@ -117,7 +123,7 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
           <button
             onClick={() => onChangeDelta(customCupMl)}
             className="py-2 rounded-xl text-xs font-bold active:scale-95"
-            style={{ backgroundColor: 'var(--t-water)', color: '#FFFFFF' }}
+            style={{ backgroundColor: 'var(--t-water)', color: 'var(--t-water-fg)' }}
           >
             +{customCupMl}ml
           </button>

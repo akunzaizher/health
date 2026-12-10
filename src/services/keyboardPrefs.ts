@@ -11,7 +11,16 @@ export interface KeyboardSizePrefs {
   lastMode: PersistentImeMode;
 }
 
-const STORAGE_KEY = 'vital_lite_keyboard_prefs_v1';
+const STORAGE_KEY = 'vital_lite_keyboard_prefs_v2';
+const LEGACY_STORAGE_KEY_V1 = 'vital_lite_keyboard_prefs_v1';
+
+/**
+ * 新版 100% 默认尺寸基准：
+ * - 键盘大小 100% 对应旧版 125%
+ * - 键位大小 100% 对应旧版 105%
+ */
+export const KEYBOARD_SCALE_BASE_FACTOR = 1.25;
+export const KEY_SCALE_BASE_FACTOR = 1.05;
 
 export const DEFAULT_KEYBOARD_PREFS: KeyboardSizePrefs = {
   keyboardScale: 100,
@@ -19,9 +28,21 @@ export const DEFAULT_KEYBOARD_PREFS: KeyboardSizePrefs = {
   lastMode: 'qwerty',
 };
 
+export function getEffectiveKeyboardScaleFactor(keyboardScalePct: number): number {
+  return (clampScale(keyboardScalePct) / 100) * KEYBOARD_SCALE_BASE_FACTOR;
+}
+
+export function getEffectiveKeyScaleFactor(keyScalePct: number): number {
+  return (clampScale(keyScalePct) / 100) * KEY_SCALE_BASE_FACTOR;
+}
+
 function clampScale(n: number): number {
   if (!Number.isFinite(n)) return 100;
   return Math.max(80, Math.min(125, Math.round(n)));
+}
+
+function snapStep5(n: number): number {
+  return clampScale(Math.round(n / 5) * 5);
 }
 
 function normalizeMode(_m: unknown): PersistentImeMode {
@@ -31,13 +52,34 @@ function normalizeMode(_m: unknown): PersistentImeMode {
 function readStored(): KeyboardSizePrefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_KEYBOARD_PREFS;
-    const parsed = JSON.parse(raw) as Partial<KeyboardSizePrefs>;
-    return {
-      keyboardScale: clampScale(parsed.keyboardScale ?? 100),
-      keyScale: clampScale(parsed.keyScale ?? 100),
-      lastMode: normalizeMode(parsed.lastMode),
-    };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<KeyboardSizePrefs>;
+      return {
+        keyboardScale: clampScale(parsed.keyboardScale ?? 100),
+        keyScale: clampScale(parsed.keyScale ?? 100),
+        lastMode: normalizeMode(parsed.lastMode),
+      };
+    }
+
+    // 兼容旧版 v1 存储：将用户先前手调的旧比例平滑折算到新 100%（旧 125% / 105%）基准
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY_V1);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw) as Partial<KeyboardSizePrefs>;
+      const oldKb = clampScale(parsed.keyboardScale ?? 100);
+      const oldKy = clampScale(parsed.keyScale ?? 100);
+      const migrated: KeyboardSizePrefs =
+        oldKb === 100 && oldKy === 100
+          ? DEFAULT_KEYBOARD_PREFS
+          : {
+              keyboardScale: snapStep5(oldKb / KEYBOARD_SCALE_BASE_FACTOR),
+              keyScale: snapStep5(oldKy / KEY_SCALE_BASE_FACTOR),
+              lastMode: normalizeMode(parsed.lastMode),
+            };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+
+    return DEFAULT_KEYBOARD_PREFS;
   } catch {
     return DEFAULT_KEYBOARD_PREFS;
   }

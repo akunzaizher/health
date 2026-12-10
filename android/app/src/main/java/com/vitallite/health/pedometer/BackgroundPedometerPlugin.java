@@ -3,13 +3,9 @@ package com.vitallite.health.pedometer;
 import android.Manifest;
 import android.content.Context;
 import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
+import androidx.annotation.Nullable;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -19,13 +15,12 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Capacitor 原生后台计步插件（Android）：
- * - 通过 Sensor.TYPE_STEP_COUNTER 硬件协处理器 + 健康前台服务实现退到后台/关闭应用持续计步；
- * - 即使后台服务在极端省电模式下被系统回收，重开应用调用 start()/sync() 也会主动触发一次硬件传感器快照读取，
- *   立即补齐离线/关闭期间走出的全部步数；
+ * - 通过 Sensor.TYPE_STEP_COUNTER 硬件协处理器 + 健康前台服务 + 非 FGS 定时硬件快照实现退到后台/关闭应用持续计步；
+ * - handleOnResume() 与 start()/sync() 均会触发一次全新硬件传感器即时快照读取并推送最新按日步数，
+ *   同时在允许窗口自动恢复可能被厂商省电策略回收的前台服务；
  * - handleOnDestroy() 仅解绑前端事件监听，绝不停止后台计步服务；仅用户主动调用 stop() 时才停用。
  */
 @CapacitorPlugin(
@@ -43,21 +38,44 @@ import java.util.concurrent.atomic.AtomicBoolean;
 )
 public class BackgroundPedometerPlugin extends Plugin {
 
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final StepCounterForegroundService.StepUpdateListener stepUpdateListener =
+        (delta, todaySteps, dateKey, cadenceSpm, activity) -> {
+            JSObject payload = new JSObject();
+            payload.put("delta", delta);
+            payload.put("todaySteps", todaySteps);
+            payload.put("date", dateKey);
+            payload.put("cadenceSpm", cadenceSpm);
+            payload.put("activity", activity);
+            notifyListeners("stepsUpdated", payload);
+        };
 
     @Override
     public void load() {
         super.load();
-        StepCounterForegroundService.setStepUpdateListener(
-            (delta, todaySteps, dateKey, cadenceSpm, activity) -> {
-                JSObject payload = new JSObject();
-                payload.put("delta", delta);
-                payload.put("todaySteps", todaySteps);
-                payload.put("date", dateKey);
-                payload.put("cadenceSpm", cadenceSpm);
-                payload.put("activity", activity);
-                notifyListeners("stepsUpdated", payload);
-            }
+        StepCounterForegroundService.setStepUpdateListener(stepUpdateListener);
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        Context ctx = getContext();
+        if (ctx == null) return;
+        StepCounterForegroundService.setStepUpdateListener(stepUpdateListener);
+        if (!StepLedger.isEnabled(ctx) || !StepCounterForegroundService.hasActivityPermission(ctx)) {
+            return;
+        }
+        // 回到前台窗口是 Android 12-16 绝对允许拉起健康前台服务的时机：若后台曾被杀立即自恢复
+        if (!StepCounterForegroundService.isRunning()) {
+            StepCounterForegroundService.startServiceSafely(
+                ctx,
+                StepCounterForegroundService.ACTION_START
+            );
+        }
+        StepCounterForegroundService.scheduleAllCheckpoints(ctx);
+        StepCounterForegroundService.captureHardwareSnapshot(
+            ctx,
+            true,
+            res -> emitSnapshotToJs(ctx, res)
         );
     }
 
@@ -122,12 +140,15 @@ public class BackgroundPedometerPlugin extends Plugin {
             call.resolve(buildSyncPayload(ctx, perm));
             return;
         }
-        // 若用户未关闭实时计步但后台服务曾被系统回收，顺带自动拉起服务
-        if (StepLedger.isEnabled(ctx) && !StepCounterForegroundService.isRunning()) {
-            StepCounterForegroundService.startServiceSafely(
-                ctx,
-                StepCounterForegroundService.ACTION_START
-            );
+        // 若用户未关闭实时计步但后台服务曾被系统回收，顺带自动拉起服务并续约检查点
+        if (StepLedger.isEnabled(ctx)) {
+            if (!StepCounterForegroundService.isRunning()) {
+                StepCounterForegroundService.startServiceSafely(
+                    ctx,
+                    StepCounterForegroundService.ACTION_START
+                );
+            }
+            StepCounterForegroundService.scheduleAllCheckpoints(ctx);
         }
         queryHardwareCounterOnce(ctx, () -> call.resolve(buildSyncPayload(ctx, "granted")));
     }
@@ -152,82 +173,36 @@ public class BackgroundPedometerPlugin extends Plugin {
             ctx,
             StepCounterForegroundService.ACTION_START
         );
+        StepCounterForegroundService.scheduleAllCheckpoints(ctx);
         queryHardwareCounterOnce(ctx, () -> call.resolve(buildSyncPayload(ctx, "granted")));
     }
 
     /**
-     * 触发一次硬件 TYPE_STEP_COUNTER 即时快照读取，确保关闭应用后硬件芯片累计的步数立刻入账。
+     * 触发一次全新硬件 TYPE_STEP_COUNTER 即时快照读取，不依赖固定延时盲等也不受服务监听停滞影响，
+     * 确保后台/关闭期间硬件芯片累计的步数立刻落盘并返回。
      */
     private void queryHardwareCounterOnce(Context ctx, Runnable onComplete) {
-        if (StepCounterForegroundService.isRunning()) {
-            StepCounterForegroundService.flushRunningServiceSafely();
-            mainHandler.postDelayed(onComplete, 250L);
-            return;
-        }
-        SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
-        if (sm == null) {
-            onComplete.run();
-            return;
-        }
-        Sensor counter = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
-        if (counter == null) {
-            onComplete.run();
-            return;
-        }
-
-        AtomicBoolean done = new AtomicBoolean(false);
-        SensorEventListener oneShot = new SensorEventListener() {
-            @Override
-            public void onSensorChanged(SensorEvent event) {
-                if (
-                    event != null &&
-                    event.values != null &&
-                    event.values.length > 0 &&
-                    done.compareAndSet(false, true)
-                ) {
-                    StepLedger.recordHardwareCounter(
-                        ctx,
-                        event.values[0],
-                        SystemClock.elapsedRealtime()
-                    );
-                    try {
-                        sm.unregisterListener(this);
-                    } catch (Exception ignored) {
-                        // ignore
-                    }
-                    onComplete.run();
-                }
-            }
-
-            @Override
-            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-        };
-
-        try {
-            boolean ok = sm.registerListener(oneShot, counter, SensorManager.SENSOR_DELAY_FASTEST);
-            if (!ok) {
-                onComplete.run();
-                return;
-            }
-            sm.flush(oneShot);
-        } catch (Exception ignored) {
-            onComplete.run();
-            return;
-        }
-
-        mainHandler.postDelayed(
-            () -> {
-                if (done.compareAndSet(false, true)) {
-                    try {
-                        sm.unregisterListener(oneShot);
-                    } catch (Exception ignored) {
-                        // ignore
-                    }
-                    onComplete.run();
-                }
-            },
-            900L
+        StepCounterForegroundService.captureHardwareSnapshot(
+            ctx,
+            true,
+            res -> onComplete.run()
         );
+    }
+
+    private void emitSnapshotToJs(Context ctx, @Nullable StepLedger.StepUpdateResult res) {
+        JSObject dailyObj = new JSObject();
+        Map<String, Integer> dailyMap = StepLedger.getDailySteps(ctx);
+        for (Map.Entry<String, Integer> e : dailyMap.entrySet()) {
+            dailyObj.put(e.getKey(), e.getValue());
+        }
+        JSObject payload = new JSObject();
+        payload.put("delta", res != null ? res.delta : 0);
+        payload.put("todaySteps", StepLedger.getTodaySteps(ctx));
+        payload.put("date", StepLedger.getTodayDateKey());
+        payload.put("dailySteps", dailyObj);
+        payload.put("cadenceSpm", 0);
+        payload.put("activity", "idle");
+        notifyListeners("stepsUpdated", payload);
     }
 
     private String resolveActivityPermissionString() {

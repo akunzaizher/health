@@ -1,17 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   Clock,
   Leaf,
   Minus,
   Plus,
+  Shield,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   BowelFeeling,
@@ -38,6 +36,8 @@ import {
   resolveBowelBristol,
 } from '../utils/toiletHealth';
 import { TimePickerModal } from './TimePickerModal';
+import { GestureSheet } from './GestureSheet';
+import { ElasticScrollView } from './ElasticScrollView';
 import { getCountryClockInfo } from '../data/countries';
 import {
   getCachedToiletHealthReview,
@@ -327,13 +327,13 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
     switch (assessment.level) {
       case 'medical':
         return {
-          bg: 'rgba(201, 68, 58, 0.14)',
+          bg: 'var(--t-danger-soft)',
           color: 'var(--t-danger)',
           Icon: ShieldAlert,
         };
       case 'attention':
         return {
-          bg: 'rgba(189, 132, 56, 0.16)',
+          bg: 'var(--t-fat-soft)',
           color: 'var(--t-fat)',
           Icon: AlertTriangle,
         };
@@ -347,7 +347,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         return {
           bg: 'var(--t-accent-soft)',
           color: 'var(--t-protein)',
-          Icon: CheckCircle2,
+          Icon: Leaf,
         };
     }
   })();
@@ -355,30 +355,36 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
   const AssessIcon = assessmentStyle.Icon;
 
   return (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg max-h-[92vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass">
+    <>
+      <GestureSheet
+        isOpen={isOpen}
+        onClose={onClose}
+        pullToDismiss="drawer"
+        closeOnBackdrop
+        hasUnsavedChanges={addingBowel}
+        backLayerKey="toilet-modal"
+        sheetClassName="w-full max-w-lg max-h-[78dvh] sm:max-h-[80vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
+      >
         {/* 顶栏 */}
         <div
-          className="px-4 py-3.5 flex items-center justify-between shrink-0"
+          data-sheet-drag-zone="true"
+          className="px-4 pt-1 pb-3 flex items-center justify-between shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
           <span className="text-sm font-bold flex items-center gap-1.5">
             <Leaf className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
             如厕节律
           </span>
-          <button onClick={onClose} className="p-1.5 rounded-full t-card-muted">
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3.5">
           {/* 硬编码高危医学红旗置顶警示卡 */}
           {assessment.redFlagReport.hasRedFlag && (
             <div
               className="rounded-2xl p-3.5 space-y-2"
               style={{
-                backgroundColor: 'rgba(201, 68, 58, 0.16)',
-                border: '1px solid rgba(201, 68, 58, 0.35)',
+                backgroundColor: 'var(--t-danger-soft)',
+                border: '1px solid color-mix(in srgb, var(--t-danger) 36%, transparent)',
               }}
             >
               <div
@@ -517,7 +523,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                     }`}
                     style={
                       active && meta.isRedFlag
-                        ? { backgroundColor: 'var(--t-danger)', color: '#FFFFFF' }
+                        ? { backgroundColor: 'var(--t-danger)', color: 'var(--t-danger-fg)' }
                         : undefined
                     }
                   >
@@ -727,7 +733,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
           {hasAiApi && aiReview && (
             <div className="t-card-muted rounded-2xl p-3.5 space-y-2 text-xs">
               <div className="flex items-center gap-1.5 font-bold">
-                <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
+                <Shield className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
                 <span>AI 临床标准与饮食复核</span>
               </div>
 
@@ -769,8 +775,8 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
               </div>
             </div>
           )}
-        </div>
-      </div>
+        </ElasticScrollView>
+      </GestureSheet>
       <TimePickerModal
         isOpen={timePickerOpen}
         title="选择如厕时间"
@@ -782,6 +788,6 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         }}
         onCancel={() => setTimePickerOpen(false)}
       />
-    </div>
+    </>
   );
 };

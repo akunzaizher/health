@@ -25,9 +25,9 @@ export const SNACK_CATALOG: FoodItem[] = [
     aliases: ['coca cola', 'coke', 'cola', '可乐', '汽水', '肥宅快乐水', 'コーラ', '콜라'],
     flavors: [
       { id: 'classic', name: '经典原味（红罐）', per100g: { kcal: 43, kj: 180, protein: 0, carbs: 10.6, fat: 0, sodiumMg: 12 }, defaultServingG: 330, intlHealthyServingG: 200, giLevel: 'high' },
-      { id: 'zero', name: '无糖 Zero（黑罐）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, sodiumMg: 15 }, defaultServingG: 330, intlHealthyServingG: 330, giLevel: 'low' },
+      { id: 'zero', name: '无糖可乐（黑罐）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, sodiumMg: 15 }, defaultServingG: 330, intlHealthyServingG: 330, giLevel: 'low' },
       { id: 'fiber', name: '纤维+ 无糖（白瓶）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, fiber: 1.5, sodiumMg: 14 }, defaultServingG: 500, intlHealthyServingG: 330, giLevel: 'low' },
-      { id: 'diet', name: '健怡 Diet（银罐）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, sodiumMg: 16 }, defaultServingG: 330, intlHealthyServingG: 330, giLevel: 'low' },
+      { id: 'diet', name: '健怡可乐（银罐）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, sodiumMg: 16 }, defaultServingG: 330, intlHealthyServingG: 330, giLevel: 'low' },
       { id: 'vanilla', name: '香草味', per100g: { kcal: 44, kj: 184, protein: 0, carbs: 11.0, fat: 0, sodiumMg: 12 }, defaultServingG: 330, intlHealthyServingG: 200, giLevel: 'high' },
       { id: 'cherry', name: '樱桃味', per100g: { kcal: 44, kj: 184, protein: 0, carbs: 11.0, fat: 0, sodiumMg: 12 }, defaultServingG: 330, intlHealthyServingG: 200, giLevel: 'high' },
       { id: 'lemon', name: '柠檬味（无糖）', per100g: { kcal: 0, kj: 0, protein: 0, carbs: 0, fat: 0, sodiumMg: 15 }, defaultServingG: 330, intlHealthyServingG: 330, giLevel: 'low' },

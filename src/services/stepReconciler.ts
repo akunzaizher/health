@@ -27,8 +27,11 @@ const MAX_SINGLE_DELTA = 35_000;
 const MAX_DAILY_STEPS = 200_000;
 const MAX_STEPS_PER_SECOND = 4.2; // 252 spm 生理上限
 const BURST_ALLOWANCE_STEPS = 120;
+const NEAR_MIDNIGHT_WINDOW_MS = 30 * 60_000; // 昨日 23:30 后
 const LATE_NIGHT_WINDOW_MS = 2 * 3600_000; // 昨日 22:00 后
 const OVERNIGHT_DIRECT_MAX_STEPS = 4_000;
+const OVERNIGHT_EXTENDED_MAX_STEPS = 12_000;
+const EXTENDED_DAYTIME_MIN_MS = 4 * 3600_000;
 
 function parseDateKeyUtcMs(dateKey: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
@@ -141,21 +144,43 @@ export function advanceHardwareStepLedger(
       const existing = nextTotals[dateKey] ?? 0;
       nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
     } else if (dayDiff === 1) {
-      // 跨单个午夜：
-      // - 若提供墙钟时间，仅当昨夜 22:00 后已锚定且增量 <= 4000 才归入今日，否则把历史块补回昨日并重锚今日；
-      // - 若未提供墙钟时间（兼容旧调用/纯 uptime 测试），仅在增量 <= 4000 时归入今日。
-      const anchoredLateNight =
-        nowWallMs !== undefined && prev.lastWallTimeMs !== undefined
-          ? prev.lastWallTimeMs >= getLocalStartOfDayMs(nowWallMs) - LATE_NIGHT_WINDOW_MS
-          : true;
-      if (anchoredLateNight && rawDelta <= OVERNIGHT_DIRECT_MAX_STEPS) {
-        const elapsedTodayMs =
-          nowWallMs !== undefined
-            ? Math.max(0, nowWallMs - getLocalStartOfDayMs(nowWallMs))
-            : Math.max(0, safeBootMs - prev.lastBootElapsedMs);
-        const add = Math.min(rawDelta, maxPlausibleDelta(elapsedTodayMs));
+      // 跨单个午夜（与 Android StepLedger.java 保持严格一致）：
+      // - 昨夜 23:30 后已锚定（如 23:55 预锚定闹钟）：今日离线走出的全部合理步数均归入今日（不受 4,000 截断）；
+      // - 昨夜 22:00~23:30 锚定：白天累计 4h+ 允许高达 12,000 步归入今日，凌晨短时段仍严守 4,000 步防污染；
+      // - 若未提供墙钟时间（兼容旧调用/纯 uptime 测试）：沿用 <= 4,000 归入今日规则。
+      const hasWallClock = nowWallMs !== undefined && prev.lastWallTimeMs !== undefined;
+      const todayStartMs = nowWallMs !== undefined ? getLocalStartOfDayMs(nowWallMs) : 0;
+      const msSinceMidnight = hasWallClock
+        ? Math.max(0, nowWallMs - todayStartMs)
+        : Math.max(0, safeBootMs - prev.lastBootElapsedMs);
+      const msBeforeMidnight =
+        hasWallClock && prev.lastWallTimeMs! < todayStartMs
+          ? todayStartMs - prev.lastWallTimeMs!
+          : Number.POSITIVE_INFINITY;
+
+      const anchoredNearMidnight = hasWallClock && msBeforeMidnight <= NEAR_MIDNIGHT_WINDOW_MS;
+      const anchoredLateNight = hasWallClock ? msBeforeMidnight <= LATE_NIGHT_WINDOW_MS : true;
+      const directCapSteps = anchoredNearMidnight
+        ? MAX_SINGLE_DELTA
+        : hasWallClock && msSinceMidnight >= EXTENDED_DAYTIME_MIN_MS
+          ? OVERNIGHT_EXTENDED_MAX_STEPS
+          : OVERNIGHT_DIRECT_MAX_STEPS;
+
+      if (anchoredLateNight && rawDelta <= directCapSteps) {
+        const add = Math.min(rawDelta, maxPlausibleDelta(msSinceMidnight));
         const existing = nextTotals[dateKey] ?? 0;
         nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
+
+        const remainder = rawDelta - add;
+        if (remainder > 0 && prev.lastDateKey && Number.isFinite(msBeforeMidnight)) {
+          const histAdd = Math.min(remainder, maxPlausibleDelta(msBeforeMidnight));
+          if (histAdd > 0) {
+            nextTotals[prev.lastDateKey] = Math.min(
+              MAX_DAILY_STEPS,
+              (nextTotals[prev.lastDateKey] ?? 0) + histAdd
+            );
+          }
+        }
       } else {
         const histAdd = Math.min(rawDelta, MAX_SINGLE_DELTA);
         if (prev.lastDateKey && histAdd > 0) {

@@ -232,7 +232,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return;
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('input, textarea, select')) {
+      if (target && target.closest('input, textarea, select, [data-no-sheet-drag="true"]')) {
         ignoreTouch = true;
         return;
       }
@@ -256,6 +256,17 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
 
     const onTouchMove = (e: TouchEvent) => {
       if (ignoreTouch || e.touches.length !== 1) return;
+      // 外层底部抽屉或主页横向翻页正在跟手拖拽时，内部列表停止弹性接管，保证单一跟手位移
+      if (scroller.closest('[data-sheet-dragging="true"], [data-pager-dragging="true"]')) {
+        manualScrollActive = false;
+        rawOverscroll = 0;
+        if (pullY !== 0) {
+          pullY = 0;
+          inner.style.transform = '';
+          inner.style.willChange = 'auto';
+        }
+        return;
+      }
       const curX = e.touches[0].clientX;
       const curY = e.touches[0].clientY;
       const dx = curX - startX;
@@ -386,6 +397,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     return (
       <div
         ref={assignScrollRef}
+        data-sheet-scroll-body="true"
         className={`app-scroll ${className}`}
         onClick={onClick}
       >
@@ -399,6 +411,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
   return (
     <main
       ref={assignScrollRef}
+      data-sheet-scroll-body="true"
       className={`app-scroll ${className}`}
       onClick={onClick}
     >

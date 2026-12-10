@@ -500,3 +500,95 @@ test('Capacitor BackgroundPedometer plugin reconciles closed-app steps and strea
     env.restore();
   }
 });
+
+test('native resume after background forces sync even when focus fired milliseconds earlier and applies multi-day push events', async () => {
+  const env = installFakeBrowserEnv();
+  let listenerCb: ((ev: NativeStepUpdateEvent) => void) | null = null;
+  let syncCalls = 0;
+  let todaySteps = 1000;
+
+  const fakeCapPlugin: BackgroundPedometerCapacitorPlugin = {
+    start: async () => ({
+      todaySteps,
+      dailySteps: { '2026-12-10': todaySteps },
+      isRunning: true,
+      hardwareSupported: true,
+      permissionState: 'granted',
+      sensorMode: 'android_step_counter',
+    }),
+    stop: async () => ({ stopped: true }),
+    sync: async () => {
+      syncCalls += 1;
+      return {
+        todaySteps,
+        dailySteps: { '2026-12-10': todaySteps },
+        isRunning: true,
+        hardwareSupported: true,
+        permissionState: 'granted',
+        sensorMode: 'android_step_counter',
+      };
+    },
+    getStatus: async () => ({
+      todaySteps,
+      dailySteps: { '2026-12-10': todaySteps },
+      isRunning: true,
+      hardwareSupported: true,
+      permissionState: 'granted',
+      sensorMode: 'android_step_counter',
+    }),
+    addListener: async (_eventName, cb) => {
+      listenerCb = cb;
+      return { remove: async () => {} };
+    },
+  };
+
+  (globalThis.window as unknown as Record<string, unknown>).Capacitor = {
+    isNativePlatform: () => true,
+    getPlatform: () => 'android',
+  };
+  registerCapacitorPedometerPlugin(fakeCapPlugin);
+
+  let ctrl: Awaited<ReturnType<typeof startRealtimePedometer>> = null;
+  try {
+    const synced: Array<Record<string, number>> = [];
+    ctrl = await startRealtimePedometer(() => {}, undefined, undefined, {
+      onDailyStepsSync: (d) => synced.push(d),
+    });
+    assert.ok(ctrl);
+
+    // Non-forced focus triggers sync #1
+    env.winTarget.dispatch('focus');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(syncCalls, 1);
+
+    // Immediately go hidden and return visible within < 800ms: MUST NOT be dropped by 800ms throttle
+    env.setVisibility('hidden');
+    todaySteps = 1420;
+    env.setVisibility('visible');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(syncCalls, 2);
+    assert.equal(synced.at(-1)?.['2026-12-10'], 1420);
+
+    // Native handleOnResume / didBecomeActive multi-day push event updates full dailySteps
+    listenerCb?.({
+      delta: 0,
+      todaySteps: 1890,
+      date: '2026-12-10',
+      dailySteps: { '2026-12-09': 6200, '2026-12-10': 1890 },
+      cadenceSpm: 0,
+      activity: 'idle',
+    });
+    assert.deepEqual(synced.at(-1), { '2026-12-09': 6200, '2026-12-10': 1890 });
+
+    // Native resume event also forces sync
+    todaySteps = 2050;
+    env.docTarget.dispatch('resume');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(syncCalls, 3);
+    assert.equal(synced.at(-1)?.['2026-12-10'], 2050);
+  } finally {
+    ctrl?.stop();
+    registerCapacitorPedometerPlugin(null as unknown as BackgroundPedometerCapacitorPlugin);
+    env.restore();
+  }
+});

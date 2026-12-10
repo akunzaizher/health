@@ -27,6 +27,9 @@
   input[type="number"] {
     -moz-appearance: textfield;
   }
+  input[type="range"] {
+    accent-color: var(--t-accent);
+  }
 }
 
 .safe-top {
@@ -78,57 +81,51 @@
   transition: color 0.25s ease, background-color 0.3s ease;
 }
 
-/* 顶部液态玻璃栏（悬浮于全高滚动层之上，滚动内容穿过顶栏时实时产生光学磨砂折射） */
+/* 顶部液态玻璃栏（独立 GPU 合成层，滚动内容穿过顶栏时实时呈现光学磨砂折射且不掉帧） */
 .t-header {
   background-color: var(--t-header-bg);
   background-image: var(--t-glass-sheen);
   border-color: var(--t-border);
-  backdrop-filter: blur(32px) saturate(215%);
-  -webkit-backdrop-filter: blur(32px) saturate(215%);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  transform: translate3d(0, 0, 0);
   box-shadow: inset 0 -1px 0 var(--t-border), 0 4px 18px rgba(0, 0, 0, 0.04);
 }
 
-/* 悬浮/贴边导航液态玻璃（Apple iOS 26 悬浮液态玻璃胶囊与导航条，强折射 + 镜面高光边） */
+/* 悬浮/贴边导航液态玻璃（独立 GPU 合成层，固定铬条保持光学磨砂） */
 .t-nav {
   background-color: var(--t-nav-bg);
   background-image: var(--t-glass-sheen);
   border-color: var(--t-border);
-  backdrop-filter: blur(36px) saturate(230%);
-  -webkit-backdrop-filter: blur(36px) saturate(230%);
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  transform: translate3d(0, 0, 0);
   box-shadow: var(--t-glass-rim), var(--t-shadow);
 }
 
-/* 核心液态玻璃卡片（移除 contain 避免部分移动端浏览器裁剪或禁用 backdrop-filter） */
+/* 核心液态玻璃卡片（移除滚动卡片级 backdrop-filter 避免移动端多卡离屏模糊拖垮 90/120/144Hz 满帧，保留高光渐变与镜面内描边） */
 .t-card {
   background-color: var(--t-card-bg);
   background-image: var(--t-glass-sheen);
   border: 1px solid var(--t-border);
   border-radius: var(--t-radius);
   box-shadow: var(--t-glass-rim), var(--t-shadow);
-  backdrop-filter: blur(26px) saturate(210%);
-  -webkit-backdrop-filter: blur(26px) saturate(210%);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 内嵌次级液态玻璃块（轻量高光斜纹渐变 + 镜面内描边，兼顾晶莹质感与 120Hz 满帧流畅） */
+/* 内嵌次级液态玻璃块（自适应浅/深配色反光强度，兼顾通透质感与 120Hz 满帧流畅） */
 .t-card-muted {
   background-color: var(--t-card-muted);
-  background-image: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.28) 0%,
-    rgba(255, 255, 255, 0.04) 55%,
-    rgba(255, 255, 255, 0.14) 100%
-  );
+  background-image: var(--t-muted-sheen);
   border: 1px solid var(--t-border);
   border-radius: calc(var(--t-radius) * 0.72);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: var(--t-muted-rim);
 }
 
-/* 液态玻璃弹窗遮罩与面板（GPU 合成过渡，同步手机原生高刷） */
+/* 液态玻璃弹窗遮罩与面板（上方保持清晰轻暗背板无模糊，面板本体高不透明遮蔽底板杜绝底层透字） */
 .t-modal-backdrop {
-  background-color: rgba(12, 16, 26, 0.32);
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  background-color: var(--t-backdrop-bg, rgba(15, 22, 34, 0.28));
+  overscroll-behavior: none;
   animation: glass-backdrop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -136,9 +133,8 @@
   background-color: var(--t-modal-bg);
   background-image: var(--t-glass-sheen);
   border: 1px solid var(--t-border);
-  box-shadow: var(--t-glass-rim), 0 26px 68px rgba(10, 16, 30, 0.24);
-  backdrop-filter: blur(36px) saturate(220%);
-  -webkit-backdrop-filter: blur(36px) saturate(220%);
+  box-shadow: var(--t-glass-rim), 0 -4px 24px rgba(10, 16, 30, 0.10), 0 24px 64px rgba(10, 16, 30, 0.24);
+  overscroll-behavior: none;
   color: var(--t-text-primary);
   animation: glass-sheet-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -148,15 +144,15 @@
   background-color: var(--t-accent);
   background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.26) 0%,
-    rgba(255, 255, 255, 0.04) 48%,
-    rgba(0, 0, 0, 0.06) 100%
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.03) 50%,
+    rgba(0, 0, 0, 0.08) 100%
   );
   color: var(--t-accent-fg);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
-    0 5px 16px rgba(0, 0, 0, 0.14);
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.12),
+    0 4px 14px color-mix(in srgb, var(--t-accent) 26%, rgba(0, 0, 0, 0.12));
   transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.12s ease;
 }
 
@@ -169,14 +165,14 @@
   background-color: var(--t-accent);
   background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.28) 0%,
-    rgba(255, 255, 255, 0.05) 48%,
-    rgba(0, 0, 0, 0.06) 100%
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.04) 50%,
+    rgba(0, 0, 0, 0.08) 100%
   );
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
-    0 4px 12px rgba(0, 0, 0, 0.14);
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.12),
+    0 3px 10px color-mix(in srgb, var(--t-accent) 24%, rgba(0, 0, 0, 0.12));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -188,15 +184,10 @@
 /* 柔和态液态玻璃选中胶囊 */
 .t-pill-soft {
   background-color: var(--t-accent-soft);
-  background-image: linear-gradient(
-    150deg,
-    rgba(255, 255, 255, 0.36) 0%,
-    rgba(255, 255, 255, 0.04) 60%,
-    rgba(255, 255, 255, 0.18) 100%
-  );
+  background-image: var(--t-pill-sheen);
   color: var(--t-accent-soft-text);
-  border: 1px solid var(--t-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.56), 0 2px 8px rgba(0, 0, 0, 0.04);
+  border: 1px solid color-mix(in srgb, var(--t-accent) 22%, var(--t-border));
+  box-shadow: var(--t-pill-rim);
 }
 
 /* 全高玻璃折射滚动区精准留白（确保内容滚过悬浮液态玻璃顶/底栏时完整呈现磨砂折射，且滚到底时严丝合缝无多余空白） */
@@ -204,8 +195,12 @@
   padding-top: calc(max(env(safe-area-inset-top), 0.75rem) + 2.95rem);
 }
 
+.scroll-pad-top-header-slim {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 3.0rem);
+}
+
 .scroll-pad-top-deck {
-  padding-top: calc(max(env(safe-area-inset-top), 0.75rem) + 3.55rem);
+  padding-top: calc(env(safe-area-inset-top, 0px) + 3.25rem);
 }
 
 .scroll-pad-no-header {
@@ -224,13 +219,13 @@
   padding-bottom: calc(max(env(safe-area-inset-bottom), 0.75rem) + 3.15rem);
 }
 
-/* 液态玻璃柔光选中态（用于国家/性别等分段选择，替代生硬纯黑块，兼容 12 套浅/深色配色） */
+/* 液态玻璃柔光选中态（跟随当前配色强调色，兼容全部 12 套浅/深配色） */
 .t-glass-active {
-  background-color: color-mix(in srgb, var(--t-protein) 16%, var(--t-card-bg));
-  background-image: var(--t-glass-sheen);
-  color: var(--t-protein);
-  border: 1px solid color-mix(in srgb, var(--t-protein) 38%, var(--t-border));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 3px 10px rgba(0, 0, 0, 0.06);
+  background-color: var(--t-accent-soft);
+  background-image: var(--t-pill-sheen);
+  color: var(--t-accent-soft-text);
+  border: 1px solid color-mix(in srgb, var(--t-accent) 36%, var(--t-border));
+  box-shadow: var(--t-pill-rim);
 }
 
 /* 玻璃输入框 */
@@ -257,7 +252,7 @@
 .ime-surface {
   background-color: var(--t-card-bg);
   border: 1px solid var(--t-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+  box-shadow: var(--t-muted-rim);
   contain: layout style;
 }
 
@@ -265,7 +260,7 @@
   background-color: var(--t-card-bg);
   color: var(--t-text-primary);
   border: 1px solid var(--t-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--t-key-rim);
   contain: layout style paint;
   touch-action: manipulation;
   -webkit-user-select: none;
@@ -283,7 +278,7 @@
   background-color: color-mix(in srgb, var(--t-card-bg) 55%, var(--t-card-muted));
   color: var(--t-text-primary);
   border: 1px solid var(--t-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--t-muted-rim);
   contain: layout style paint;
   touch-action: manipulation;
   -webkit-user-select: none;
@@ -308,4 +303,367 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+@keyframes water-wave-slide {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-80px, 0, 0);
+  }
+}
+
+.water-wave-front {
+  animation: water-wave-slide 3.6s linear infinite;
+  will-change: transform;
+}
+
+.water-wave-back {
+  animation: water-wave-slide 5.4s linear infinite reverse;
+  will-change: transform;
+}
+
+@keyframes vl-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vl-sheet-up {
+  from {
+    opacity: 0.78;
+    transform: translate3d(0, 64px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vl-dialog-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vl-subpage-in {
+  from {
+    opacity: 0.55;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vl-sheet-nudge {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  32% {
+    transform: translate3d(0, 9px, 0) scale(0.992);
+  }
+  68% {
+    transform: translate3d(0, -2.5px, 0) scale(1.002);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.vl-backdrop-enter {
+  animation: vl-backdrop-in 180ms ease-out both;
+}
+
+.vl-sheet-enter {
+  animation: vl-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vl-sheet-nudge {
+  animation: vl-sheet-nudge 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vl-dialog-enter {
+  animation: vl-dialog-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vl-subpage-enter {
+  animation: vl-subpage-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* =========================================================================
+ * 9 套界面架构专属导航微动效（每套均严格区分 手动点击 tap 与 滑动切换 swipe，共 18 套互不重复、纯 GPU 合成）
+ * ========================================================================= */
+
+/* 顶栏设置图标：层境浮坞（3D 翻牌 / 3D 折页） vs 灵动双栏（180° 齿轮咬合 / 逆旋飞入） */
+@keyframes nav-gear-aura-tap {
+  0% { transform: perspective(180px) rotateY(-90deg) scale(0.82); opacity: 0.55; }
+  58% { transform: perspective(180px) rotateY(18deg) scale(1.14); opacity: 1; }
+  100% { transform: perspective(180px) rotateY(0deg) scale(1); opacity: 1; }
+}
+@keyframes nav-gear-aura-swipe {
+  0% { transform: perspective(180px) rotateX(-62deg) translate3d(6px, 0, 0) scale(0.88); opacity: 0.5; }
+  64% { transform: perspective(180px) rotateX(10deg) translate3d(-1px, 0, 0) scale(1.06); opacity: 1; }
+  100% { transform: perspective(180px) rotateX(0deg) translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes nav-gear-horizon-tap {
+  0% { transform: scale(0.84) rotate(0deg); }
+  56% { transform: scale(1.16) rotate(196deg); }
+  100% { transform: scale(1) rotate(180deg); }
+}
+@keyframes nav-gear-horizon-swipe {
+  0% { transform: translate3d(10px, 0, 0) scale(0.82) rotate(-95deg); opacity: 0.55; }
+  66% { transform: translate3d(-1.5px, 0, 0) scale(1.08) rotate(10deg); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1) rotate(0deg); opacity: 1; }
+}
+.nav-gear-aura-tap { animation: nav-gear-aura-tap 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-gear-aura-swipe { animation: nav-gear-aura-swipe 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-gear-horizon-tap { animation: nav-gear-horizon-tap 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-gear-horizon-swipe { animation: nav-gear-horizon-swipe 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 1 · 层境浮坞 (aura_ring)：点击=3D Y轴叠卡翻牌+外扩光环，滑动=3D X轴折纸翻开+斜切追尾 */
+@keyframes nav-tap-aura-flip {
+  0% { transform: perspective(180px) rotateY(-88deg) scale(0.8); opacity: 0.45; }
+  58% { transform: perspective(180px) rotateY(16deg) scale(1.14); opacity: 1; }
+  82% { transform: perspective(180px) rotateY(-5deg) scale(0.98); }
+  100% { transform: perspective(180px) rotateY(0deg) scale(1); opacity: 1; }
+}
+@keyframes nav-tap-aura-ring {
+  0% { transform: scale(0.76); opacity: 0.72; }
+  100% { transform: scale(1.36); opacity: 0; }
+}
+@keyframes nav-swipe-aura-fold-r {
+  0% { transform: perspective(180px) rotateX(-58deg) translate3d(-10px, 0, 0) scale(0.88); opacity: 0.5; }
+  65% { transform: perspective(180px) rotateX(10deg) translate3d(2px, 0, 0) scale(1.06); opacity: 1; }
+  100% { transform: perspective(180px) rotateX(0deg) translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes nav-swipe-aura-fold-l {
+  0% { transform: perspective(180px) rotateX(-58deg) translate3d(10px, 0, 0) scale(0.88); opacity: 0.5; }
+  65% { transform: perspective(180px) rotateX(10deg) translate3d(-2px, 0, 0) scale(1.06); opacity: 1; }
+  100% { transform: perspective(180px) rotateX(0deg) translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+.nav-tap-aura-flip { animation: nav-tap-aura-flip 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-aura-ring { animation: nav-tap-aura-ring 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-aura-fold-r { animation: nav-swipe-aura-fold-r 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-aura-fold-l { animation: nav-swipe-aura-fold-l 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 2 · 暖砂律动 (sand_bento)：点击=软糖挤压高弹，滑动=120Hz 液态水滴拉伸落定 */
+@keyframes nav-tap-bento-jelly {
+  0% { transform: scale3d(1.26, 0.74, 1); }
+  42% { transform: scale3d(0.84, 1.18, 1); }
+  72% { transform: scale3d(1.06, 0.95, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes nav-swipe-bento-settle {
+  0% { transform: scale3d(0.9, 1.08, 1); }
+  55% { transform: scale3d(1.08, 0.94, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+.nav-tap-bento-jelly { animation: nav-tap-bento-jelly 400ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-bento-settle { animation: nav-swipe-bento-settle 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 3 · 纵轴画廊 (side_rail)：点击=水平磁吸右冲+竖锚绽放，滑动=120Hz 垂直电梯井道滑落 */
+@keyframes nav-tap-rail-dash {
+  0% { transform: translate3d(-7px, 0, 0) scale(0.84); opacity: 0.6; }
+  48% { transform: translate3d(6px, 0, 0) scale(1.14); opacity: 1; }
+  80% { transform: translate3d(-1.5px, 0, 0) scale(0.98); }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes nav-tap-rail-needle {
+  0% { transform: scaleY(0); opacity: 0; }
+  62% { transform: scaleY(1.18); opacity: 1; }
+  100% { transform: scaleY(1); opacity: 1; }
+}
+@keyframes nav-swipe-rail-drop-d {
+  0% { transform: translate3d(0, -10px, 0) scale(0.86); opacity: 0.55; }
+  65% { transform: translate3d(0, 2.5px, 0) scale(1.06); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes nav-swipe-rail-drop-u {
+  0% { transform: translate3d(0, 10px, 0) scale(0.86); opacity: 0.55; }
+  65% { transform: translate3d(0, -2.5px, 0) scale(1.06); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+.nav-tap-rail-dash { animation: nav-tap-rail-dash 340ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-rail-needle { animation: nav-tap-rail-needle 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-rail-drop-d { animation: nav-swipe-rail-drop-d 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-rail-drop-u { animation: nav-swipe-rail-drop-u 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 4 · 简报视窗 (top_deck)：点击=活字盖章落墨+墨线中展，滑动=120Hz 游标卡尺横扫+平滑移焦 */
+@keyframes nav-tap-deck-ink {
+  0% { transform: scaleX(0.08); opacity: 0.35; }
+  62% { transform: scaleX(1.12); opacity: 1; }
+  100% { transform: scaleX(1); opacity: 1; }
+}
+@keyframes nav-tap-deck-stamp {
+  0% { transform: translate3d(0, 3.5px, 0) scale(0.88); }
+  50% { transform: translate3d(0, -2px, 0) scale(1.08); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-deck-glide-r {
+  0% { opacity: 0.5; transform: translate3d(-7px, 0, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes nav-swipe-deck-glide-l {
+  0% { opacity: 0.5; transform: translate3d(7px, 0, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.nav-tap-deck-ink { animation: nav-tap-deck-ink 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-deck-stamp { animation: nav-tap-deck-stamp 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-deck-glide-r { animation: nav-swipe-deck-glide-r 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-deck-glide-l { animation: nav-swipe-deck-glide-l 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 5 · 脉动时序 (mocha_ledger)：点击=灵动岛花苞错拍升幕，滑动=潮汐横推波浪入位 */
+@keyframes nav-tap-pulse-rise {
+  0% { transform: translate3d(0, 7px, 0) scale(0.72); opacity: 0.4; }
+  58% { transform: translate3d(0, -3px, 0) scale(1.16); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+@keyframes nav-tap-pulse-curtain {
+  0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.86); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-pulse-wave-r {
+  0% { opacity: 0.25; transform: translate3d(-14px, 0, 0) scaleX(0.86); }
+  68% { opacity: 1; transform: translate3d(2px, 0, 0) scaleX(1.04); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scaleX(1); }
+}
+@keyframes nav-swipe-pulse-wave-l {
+  0% { opacity: 0.25; transform: translate3d(14px, 0, 0) scaleX(0.86); }
+  68% { opacity: 1; transform: translate3d(-2px, 0, 0) scaleX(1.04); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scaleX(1); }
+}
+.nav-tap-pulse-rise { animation: nav-tap-pulse-rise 350ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-pulse-curtain { animation: nav-tap-pulse-curtain 270ms cubic-bezier(0.22, 1, 0.36, 1) 45ms both; }
+.nav-swipe-pulse-wave-r { animation: nav-swipe-pulse-wave-r 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-pulse-wave-l { animation: nav-swipe-pulse-wave-l 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 6 · 暮灰四环 (carbon_focus)：点击=蓄力火箭升空+卫星圆点爆弹，滑动=120Hz 彗星尾迹+物理波浪升降 */
+@keyframes nav-tap-carbon-orbit {
+  0% { transform: scale(0); opacity: 0; }
+  54% { transform: scale(1.85); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes nav-tap-carbon-lift {
+  0% { transform: translate3d(0, 2.5px, 0) scale(0.9); }
+  48% { transform: translate3d(0, -7.5px, 0) scale(1.16); }
+  100% { transform: translate3d(0, -3px, 0) scale(1.1); }
+}
+.nav-tap-carbon-orbit { animation: nav-tap-carbon-orbit 340ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-carbon-lift { animation: nav-tap-carbon-lift 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 7 · 灵动双栏 (horizon_split)：点击=顶部支点风铃钟摆大幅摇曳，滑动=120Hz 磁流体圆囊滚滑+离心侧倾回正 */
+@keyframes nav-tap-horizon-chime {
+  0% { transform: rotate(-24deg) scale(0.86); }
+  38% { transform: rotate(16deg) scale(1.14); }
+  68% { transform: rotate(-7deg) scale(1.02); }
+  86% { transform: rotate(2.5deg) scale(1); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+@keyframes nav-swipe-horizon-roll-r {
+  0% { transform: rotate(-22deg) translate3d(-6px, 0, 0) scale(0.92); }
+  62% { transform: rotate(5deg) translate3d(1.5px, 0, 0) scale(1.05); }
+  100% { transform: rotate(0deg) translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-horizon-roll-l {
+  0% { transform: rotate(22deg) translate3d(6px, 0, 0) scale(0.92); }
+  62% { transform: rotate(-5deg) translate3d(-1.5px, 0, 0) scale(1.05); }
+  100% { transform: rotate(0deg) translate3d(0, 0, 0) scale(1); }
+}
+.nav-tap-horizon-chime { animation: nav-tap-horizon-chime 420ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-horizon-roll-r { animation: nav-swipe-horizon-roll-r 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-horizon-roll-l { animation: nav-swipe-horizon-roll-l 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 8 · 表盘矩阵 (card_stack)：点击=机械表冠双段棘轮步进，滑动=120Hz 仪表准星缩框+锐利卡榫 */
+@keyframes nav-tap-stack-ratchet {
+  0% { transform: scale(0.84) rotate(0deg); }
+  26% { transform: scale(0.94) rotate(-18deg); }
+  44% { transform: scale(1.15) rotate(-14deg); }
+  72% { transform: scale(0.96) rotate(7deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes nav-swipe-stack-reticle {
+  0% { transform: scale(0.76); opacity: 0.65; }
+  52% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.nav-tap-stack-ratchet { animation: nav-tap-stack-ratchet 350ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-stack-reticle { animation: nav-swipe-stack-reticle 250ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 9 · 素简清单 (zen_list)：点击=宣纸晕染+左起一笔勾线，滑动=120Hz 毛笔牵丝+水墨雾化移焦 */
+@keyframes nav-tap-zen-inkwash {
+  0% { transform: scale(0.9); opacity: 0.32; }
+  54% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes nav-tap-zen-stroke {
+  0% { transform-origin: left center; transform: scaleX(0); opacity: 0.25; }
+  100% { transform-origin: left center; transform: scaleX(1); opacity: 1; }
+}
+@keyframes nav-swipe-zen-mist-r {
+  0% { opacity: 0.35; transform: translate3d(-7px, 0, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes nav-swipe-zen-mist-l {
+  0% { opacity: 0.35; transform: translate3d(7px, 0, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.nav-tap-zen-inkwash { animation: nav-tap-zen-inkwash 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-zen-stroke { animation: nav-tap-zen-stroke 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-zen-mist-r { animation: nav-swipe-zen-mist-r 260ms ease-out both; }
+.nav-swipe-zen-mist-l { animation: nav-swipe-zen-mist-l 260ms ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .water-wave-front,
+  .water-wave-back,
+  .vl-backdrop-enter,
+  .vl-sheet-enter,
+  .vl-sheet-nudge,
+  .vl-dialog-enter,
+  .vl-subpage-enter,
+  .nav-gear-aura-tap,
+  .nav-gear-aura-swipe,
+  .nav-gear-horizon-tap,
+  .nav-gear-horizon-swipe,
+  .nav-tap-aura-flip,
+  .nav-tap-aura-ring,
+  .nav-swipe-aura-fold-r,
+  .nav-swipe-aura-fold-l,
+  .nav-tap-bento-jelly,
+  .nav-swipe-bento-settle,
+  .nav-tap-rail-dash,
+  .nav-tap-rail-needle,
+  .nav-swipe-rail-drop-d,
+  .nav-swipe-rail-drop-u,
+  .nav-tap-deck-ink,
+  .nav-tap-deck-stamp,
+  .nav-swipe-deck-glide-r,
+  .nav-swipe-deck-glide-l,
+  .nav-tap-pulse-rise,
+  .nav-tap-pulse-curtain,
+  .nav-swipe-pulse-wave-r,
+  .nav-swipe-pulse-wave-l,
+  .nav-tap-carbon-orbit,
+  .nav-tap-carbon-lift,
+  .nav-tap-horizon-chime,
+  .nav-swipe-horizon-roll-r,
+  .nav-swipe-horizon-roll-l,
+  .nav-tap-stack-ratchet,
+  .nav-swipe-stack-reticle,
+  .nav-tap-zen-inkwash,
+  .nav-tap-zen-stroke,
+  .nav-swipe-zen-mist-r,
+  .nav-swipe-zen-mist-l {
+    animation: none !important;
+  }
 }

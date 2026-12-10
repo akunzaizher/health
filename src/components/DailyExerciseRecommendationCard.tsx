@@ -7,8 +7,9 @@ import {
   Footprints,
   Sparkles,
   Utensils,
-  X,
 } from 'lucide-react';
+import { GestureSheet } from './GestureSheet';
+import { ElasticScrollView } from './ElasticScrollView';
 import type {
   DailyTargets,
   ExerciseLogEntry,
@@ -36,6 +37,8 @@ interface DailyExerciseRecommendationCardProps {
   onOpenExerciseModal?: () => void;
   onOpenWaterModal?: () => void;
   onOpenSettings?: () => void;
+  /** 嵌入弹窗详情页时隐藏重复卡片标题与外层套框 */
+  embeddedInModal?: boolean;
 }
 
 function formatDateSlash(d: string | null): string {
@@ -48,6 +51,7 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   onOpenDietModal,
   onOpenStepsModal,
   onOpenExerciseModal,
+  embeddedInModal = false,
 }) => {
   const [aiResult, setAiResult] = useState<AiExerciseRecommendationResult | null>(() =>
     getCachedAiExerciseRecommendation(profile, rec)
@@ -105,18 +109,20 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   // 未启用状态：尚无任何数据，或查看早于首次有数据日期
   if (!rec.isActive) {
     return (
-      <div className="t-card p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-sm font-bold">
-            <Flame className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
-            <span>每日推荐运动量</span>
+      <div className={embeddedInModal ? 'space-y-2.5' : 't-card p-3.5 space-y-2.5'}>
+        {!embeddedInModal && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-bold">
+              <Flame className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
+              <span>每日推荐运动量</span>
+            </div>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full t-card-muted opacity-70">
+              {rec.inactiveReason === 'before_first_data'
+                ? `早于 ${formatDateSlash(rec.firstDataDate)}`
+                : '待记录数据'}
+            </span>
           </div>
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full t-card-muted opacity-70">
-            {rec.inactiveReason === 'before_first_data'
-              ? `早于 ${formatDateSlash(rec.firstDataDate)}`
-              : '待记录数据'}
-          </span>
-        </div>
+        )}
 
         {rec.inactiveReason === 'no_data_yet' &&
           (onOpenDietModal || onOpenStepsModal || onOpenExerciseModal) && (
@@ -153,7 +159,7 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
 
   const intensityToneStyle: React.CSSProperties =
     rec.intensityLevel === 'recovery'
-      ? { backgroundColor: 'rgba(201, 68, 58, 0.13)', color: 'var(--t-danger)' }
+      ? { backgroundColor: 'var(--t-danger-soft)', color: 'var(--t-danger)' }
       : { backgroundColor: 'var(--t-accent-soft)', color: 'var(--t-accent-soft-text)' };
 
   const conciseRemain =
@@ -164,25 +170,27 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
         : '今日步数已达标';
 
   return (
-    <div className="t-card p-3.5 space-y-2.5">
-      {/* 精简单行顶栏（已移除方案展开按钮） */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
-          <span className="text-sm font-bold truncate">每日推荐运动量</span>
-          {hasAi && aiResult && (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-btn-accent inline-flex items-center gap-0.5 shrink-0">
-              <Sparkles className="w-2.5 h-2.5" /> AI
-            </span>
-          )}
+    <div className={embeddedInModal ? 'space-y-2.5' : 't-card p-3.5 space-y-2.5'}>
+      {/* 精简单行顶栏（嵌入弹窗时由弹窗顶栏统一承载，避免重复标题） */}
+      {!embeddedInModal && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
+            <span className="text-sm font-bold truncate">每日推荐运动量</span>
+            {hasAi && aiResult && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-btn-accent inline-flex items-center gap-0.5 shrink-0">
+                <Sparkles className="w-2.5 h-2.5" /> AI
+              </span>
+            )}
+          </div>
+          <span
+            className="text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0"
+            style={intensityToneStyle}
+          >
+            {rec.intensityLabel}
+          </span>
         </div>
-        <span
-          className="text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0"
-          style={intensityToneStyle}
-        >
-          {rec.intensityLabel}
-        </span>
-      </div>
+      )}
 
       {/* 四核心数值（2×2 平衡液态玻璃栅格：推荐步数 / 推荐时长 / 总消耗 / 推荐饮水） */}
       <div className="grid grid-cols-2 gap-2 tabular-nums">
@@ -349,28 +357,49 @@ export const DailyExerciseSummaryBar: React.FC<{
 export const DailyExerciseRecommendationModal: React.FC<
   DailyExerciseRecommendationCardProps & { isOpen: boolean; onClose: () => void }
 > = ({ isOpen, onClose, ...cardProps }) => {
-  if (!isOpen) return null;
+  const rec = cardProps.recommendation;
+  const headerToneStyle: React.CSSProperties =
+    rec.intensityLevel === 'recovery'
+      ? { backgroundColor: 'var(--t-danger-soft)', color: 'var(--t-danger)' }
+      : { backgroundColor: 'var(--t-accent-soft)', color: 'var(--t-accent-soft-text)' };
 
   return (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg max-h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass">
-        <div
-          className="px-4 py-3 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
-        >
-          <span className="text-sm font-bold flex items-center gap-1.5">
-            <Flame className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
-            每日推荐运动量
+    <GestureSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      pullToDismiss="drawer"
+      closeOnBackdrop
+      backLayerKey="exercise-rec-modal"
+      sheetClassName="w-full max-w-lg max-h-[78dvh] sm:max-h-[80vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
+    >
+      <div
+        data-sheet-drag-zone="true"
+        className="px-4 pt-1 pb-3 flex items-center justify-between gap-2 shrink-0"
+        style={{ borderBottom: '1px solid var(--t-border)' }}
+      >
+        <span className="text-sm font-bold flex items-center gap-1.5 min-w-0">
+          <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
+          <span className="truncate">每日推荐运动量</span>
+        </span>
+        {rec.isActive ? (
+          <span
+            className="text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0"
+            style={headerToneStyle}
+          >
+            {rec.intensityLabel}
           </span>
-          <button onClick={onClose} className="p-1.5 rounded-full t-card-muted">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto p-3.5">
-          <DailyExerciseRecommendationCard {...cardProps} />
-        </div>
+        ) : (
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full t-card-muted opacity-70 shrink-0">
+            {rec.inactiveReason === 'before_first_data'
+              ? `早于 ${formatDateSlash(rec.firstDataDate)}`
+              : '待记录数据'}
+          </span>
+        )}
       </div>
-    </div>
+
+      <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4">
+        <DailyExerciseRecommendationCard {...cardProps} embeddedInModal />
+      </ElasticScrollView>
+    </GestureSheet>
   );
 };

@@ -9,6 +9,6 @@ import {
   VITALLITE_COMPILED_SKILL_PROMPT,
 } from '../ai/skillRegistry';
 
-export const VITALLITE_AI_SKILL_VERSION = 'vitallite-skill-v6';
+export const VITALLITE_AI_SKILL_VERSION = 'vitallite-skill-v7';
 export const VITALLITE_EXPERT_SKILL_PROMPT = VITALLITE_COMPILED_SKILL_PROMPT;
 export { APP_BUNDLED_SKILLS, APP_BUNDLED_RULES };

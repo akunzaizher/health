@@ -15,9 +15,9 @@ export const DiningStoreIcon: React.FC<{ className?: string }> = ({ className = 
     aria-label="实体餐饮店"
     className={`inline-flex items-center justify-center w-[20px] h-[20px] rounded-[7px] shrink-0 ${className}`}
     style={{
-      backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
-      color: 'var(--t-carbs)',
-      border: '1px solid color-mix(in srgb, var(--t-carbs) 28%, transparent)',
+      backgroundColor: 'var(--t-fat-soft)',
+      color: 'var(--t-fat)',
+      border: '1px solid color-mix(in srgb, var(--t-fat) 30%, transparent)',
     }}
   >
     <svg

@@ -12,6 +12,7 @@ import { getTodayStr } from '../utils/nutrition';
 import { detectModelVisionSupport } from './visionService';
 import { clearImeCandidateCache } from './imeFreqStore';
 import { resetKeyboardPrefs } from './keyboardPrefs';
+import { normalizeWaterLogs } from '../utils/hydration';
 
 const STORAGE_KEY = 'vital_lite_health_v1';
 
@@ -50,13 +51,58 @@ const VALID_FONTS = new Set<FontStyleId>([
   'tech_mono',
 ]);
 
-export const MAX_WATER_CUPS = 6;
+export const MAX_WATER_CUPS = 3;
 
-export const DEFAULT_WATER_CUPS: WaterCupPreset[] = [
-  { id: 'cup-mug-250', name: '随行杯', capacityMl: 250 },
-  { id: 'cup-glass-350', name: '玻璃杯', capacityMl: 350 },
+export const PRESET_WATER_CUPS: WaterCupPreset[] = [
+  { id: 'cup-paper-180', name: '纸杯', capacityMl: 180 },
+  { id: 'cup-glass-250', name: '玻璃杯', capacityMl: 250 },
+  { id: 'cup-mug-350', name: '马克杯', capacityMl: 350 },
+  { id: 'cup-coffee-400', name: '咖啡杯', capacityMl: 400 },
   { id: 'cup-thermos-500', name: '保温杯', capacityMl: 500 },
+  { id: 'cup-bottle-550', name: '矿泉水瓶', capacityMl: 550 },
+  { id: 'cup-straw-600', name: '吸管杯', capacityMl: 600 },
+  { id: 'cup-sport-750', name: '运动水壶', capacityMl: 750 },
+  { id: 'cup-jug-2000', name: '吨吨桶', capacityMl: 2000 },
 ];
+
+const LEGACY_CUP_ID_ALIAS: Record<string, string> = {
+  'cup-jug-1000': 'cup-jug-2000',
+};
+
+const PRESET_WATER_CUP_MAP = new Map<string, WaterCupPreset>(
+  PRESET_WATER_CUPS.map((cup) => [cup.id, cup])
+);
+
+const DEFAULT_WATER_CUP_IDS = ['cup-glass-250', 'cup-mug-350', 'cup-thermos-500'] as const;
+
+export const DEFAULT_WATER_CUPS: WaterCupPreset[] = DEFAULT_WATER_CUP_IDS.map((id) => ({
+  ...PRESET_WATER_CUP_MAP.get(id)!,
+}));
+
+export function normalizeFavoriteWaterCups(raw: unknown): WaterCupPreset[] {
+  const pickedIds: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const rawId =
+        item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+          ? (item as { id: string }).id
+          : '';
+      const id = LEGACY_CUP_ID_ALIAS[rawId] ?? rawId;
+      if (id && PRESET_WATER_CUP_MAP.has(id) && !pickedIds.includes(id)) {
+        pickedIds.push(id);
+        if (pickedIds.length >= MAX_WATER_CUPS) break;
+      }
+    }
+  }
+  for (const fallbackId of DEFAULT_WATER_CUP_IDS) {
+    if (pickedIds.length >= MAX_WATER_CUPS) break;
+    if (!pickedIds.includes(fallbackId)) {
+      pickedIds.push(fallbackId);
+    }
+  }
+  const pickedSet = new Set(pickedIds);
+  return PRESET_WATER_CUPS.filter((cup) => pickedSet.has(cup.id)).map((cup) => ({ ...cup }));
+}
 
 /**
  * AI 识图多模态模型默认为空，仅由用户添加 DeepSeek
@@ -66,7 +112,7 @@ export const DEFAULT_PROFILE: UserProfile = {
   countryCode: 'CN',
   customWaterCupMl: 350,
   waterCups: DEFAULT_WATER_CUPS,
-  activeWaterCupId: 'cup-glass-350',
+  activeWaterCupId: 'cup-mug-350',
   gender: 'male',
   visionSettings: {
     activeModelId: '',
@@ -97,7 +143,23 @@ export function createInitialState(): AppState {
       items: tpl.items.map((it) => ({ ...it, per100g: { ...it.per100g } })),
     })),
     customFoods: [],
+    favoriteFoodIds: [],
+    favoriteBrands: [],
   };
+}
+
+function normalizeUniqueStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 export function normalizeAppState(parsed: Partial<AppState>): AppState {
@@ -169,10 +231,12 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
         mergedSteps > 0 ||
         typeof rest.steps === 'number' ||
         typeof rest.sensorSteps === 'number';
+      const normalizedWaterLogs = normalizeWaterLogs(rest.waterLogs);
       normalizedBodyMetrics[dateKey] = {
         ...rest,
         date: rest.date || dateKey,
         waterMl: typeof rest.waterMl === 'number' && Number.isFinite(rest.waterMl) ? rest.waterMl : 0,
+        ...(normalizedWaterLogs ? { waterLogs: normalizedWaterLogs } : { waterLogs: undefined }),
         ...(hasSteps
           ? {
               steps: mergedSteps,
@@ -220,38 +284,24 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
       ? Math.max(1, parsed.profile.weightKg)
       : undefined;
 
-  const rawWaterCups = Array.isArray(parsed.profile?.waterCups)
-    ? parsed.profile.waterCups
-        .filter(
-          (c): c is WaterCupPreset =>
-            Boolean(c && typeof c.id === 'string' && typeof c.name === 'string') &&
-            typeof c.capacityMl === 'number' &&
-            Number.isFinite(c.capacityMl) &&
-            c.capacityMl >= 50
-        )
-        .map((c) => ({
-          id: c.id,
-          name: c.name.trim().slice(0, 16) || '水杯',
-          capacityMl: Math.min(3000, Math.max(50, Math.round(c.capacityMl))),
-        }))
-        .slice(0, MAX_WATER_CUPS)
-    : [];
-  const normalizedWaterCups =
-    rawWaterCups.length > 0 ? rawWaterCups : DEFAULT_WATER_CUPS.map((c) => ({ ...c }));
-  const normalizedActiveCupId =
-    typeof parsed.profile?.activeWaterCupId === 'string' &&
-    normalizedWaterCups.some((c) => c.id === parsed.profile?.activeWaterCupId)
-      ? parsed.profile.activeWaterCupId
-      : normalizedWaterCups[0].id;
+  const normalizedWaterCups = normalizeFavoriteWaterCups(parsed.profile?.waterCups);
+  const rawActiveId =
+    typeof parsed.profile?.activeWaterCupId === 'string'
+      ? (LEGACY_CUP_ID_ALIAS[parsed.profile.activeWaterCupId] ?? parsed.profile.activeWaterCupId)
+      : '';
+  const normalizedActiveCup =
+    (rawActiveId ? normalizedWaterCups.find((c) => c.id === rawActiveId) : undefined) ??
+    normalizedWaterCups.find((c) => c.id === 'cup-mug-350') ??
+    normalizedWaterCups[0];
 
   return {
     version: 10,
     profile: {
       name: parsed.profile?.name ?? fallback.profile.name,
       countryCode,
-      customWaterCupMl: Math.max(50, parsed.profile?.customWaterCupMl ?? 350),
+      customWaterCupMl: normalizedActiveCup.capacityMl,
       waterCups: normalizedWaterCups,
-      activeWaterCupId: normalizedActiveCupId,
+      activeWaterCupId: normalizedActiveCup.id,
       gender: parsed.profile?.gender === 'female' ? 'female' : 'male',
       age: normalizedAge,
       birthDate: parsed.profile?.birthDate,
@@ -283,6 +333,8 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
                 : ['breakfast', 'lunch', 'dinner', 'late_night'],
         }))
       : [],
+    favoriteFoodIds: normalizeUniqueStringList(parsed.favoriteFoodIds),
+    favoriteBrands: normalizeUniqueStringList(parsed.favoriteBrands),
   };
 }
 

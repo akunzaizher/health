@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Play, Plus, RotateCcw, Timer, Trash2, Trophy, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Play, Plus, RotateCcw, Timer, Trash2, Trophy } from 'lucide-react';
 import type { ExerciseLogEntry, ExerciseType, StrengthSet } from '../types/health';
 import { EXERCISE_PRESETS, estimateExerciseCalories } from '../data/foodDatabase';
 import { getNowTimeStr } from '../utils/nutrition';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { AppImeKeyboard } from './AppImeKeyboard';
+import { GestureSheet } from './GestureSheet';
+import { ElasticScrollView } from './ElasticScrollView';
 import { SegmentedControl } from './SegmentedControl';
+import { useModalBackLayer } from '../utils/modalBackStack';
 
 interface ExerciseModalProps {
   isOpen: boolean;
@@ -48,6 +51,25 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   const [restSeconds, setRestSeconds] = useState(0);
   const [timerActive, setTimerActive] = useState(false);
 
+  const openSnapshotRef = useRef<string>('');
+  const wasOpenRef = useRef(false);
+  const formSignature = JSON.stringify({
+    exType,
+    name: name.trim(),
+    durationMin,
+    distanceKm,
+    caloriesManual,
+    sets,
+  });
+
+  if (isOpen && !wasOpenRef.current) {
+    openSnapshotRef.current = formSignature;
+  }
+  wasOpenRef.current = isOpen;
+
+  const hasUnsavedChanges =
+    restSeconds > 0 || (openSnapshotRef.current !== '' && formSignature !== openSnapshotRef.current);
+
   useEffect(() => {
     if (!timerActive || restSeconds <= 0) return;
     const id = window.setInterval(() => {
@@ -75,6 +97,8 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     }
     return { maxWeight, last: matched[0] };
   }, [recentStrengthLogs, name]);
+
+  useModalBackLayer(isOpen && nameImeOpen, () => setNameImeOpen(false), 'exercise-ime');
 
   if (!isOpen) return null;
 
@@ -207,12 +231,24 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 t-modal-backdrop flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg max-h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass">
+    <>
+      <GestureSheet
+        isOpen={isOpen}
+        onClose={onClose}
+        pullToDismiss="drawer"
+        closeOnBackdrop
+        hasUnsavedChanges={hasUnsavedChanges}
+        backLayerKey="exercise-modal"
+        sheetClassName={`w-full max-w-lg ${
+          nameImeOpen ? 'max-h-[92dvh] sm:max-h-[90vh]' : 'max-h-[78dvh] sm:max-h-[80vh]'
+        } transition-[max-height] duration-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass`}
+      >
         <div
-          className="px-4 py-3 flex items-center justify-between shrink-0"
+          data-sheet-drag-zone="true"
+          className="px-4 pt-1 pb-3 flex items-center justify-between shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
+          <span className="text-sm font-extrabold">记录运动</span>
           <SegmentedControl<ExerciseType>
             options={[
               { value: 'strength', label: '力量' },
@@ -239,17 +275,9 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             style={{ borderRadius: '9999px' }}
             ariaLabel="运动类型"
           />
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full t-card-muted"
-            aria-label="关闭"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+        <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3">
           <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
             {presets.map((p) => (
               <button
@@ -445,7 +473,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
           >
             保存记录 · {finalKcal} kcal
           </button>
-        </div>
+        </ElasticScrollView>
 
         <AppImeKeyboard
           isOpen={nameImeOpen}
@@ -455,13 +483,13 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
           onSubmit={() => setNameImeOpen(false)}
           submitLabel="完成"
         />
-      </div>
+      </GestureSheet>
 
       <MetricInputModal
         config={fieldConfig}
         onConfirm={handleConfirmField}
         onClose={() => setActiveField(null)}
       />
-    </div>
+    </>
   );
 };

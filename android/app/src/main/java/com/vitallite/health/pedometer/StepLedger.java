@@ -40,8 +40,11 @@ public final class StepLedger {
     private static final int MAX_DAILY_STEPS = 200_000;
     private static final double MAX_STEPS_PER_SECOND = 4.2;
     private static final int BURST_ALLOWANCE_STEPS = 120;
+    private static final long NEAR_MIDNIGHT_WINDOW_MS = 30L * 60_000L; // 昨日 23:30 后
     private static final long LATE_NIGHT_WINDOW_MS = 2L * 3600_000L; // 昨日 22:00 后
     private static final long OVERNIGHT_DIRECT_MAX_STEPS = 4_000L;
+    private static final long OVERNIGHT_EXTENDED_MAX_STEPS = 12_000L;
+    private static final long EXTENDED_DAYTIME_MIN_MS = 4L * 3600_000L;
 
     public static final class StepUpdateResult {
         public final int delta;
@@ -122,6 +125,27 @@ public final class StepLedger {
         float rawCounter,
         long elapsedRealtimeMs
     ) {
+        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, false);
+    }
+
+    /**
+     * 同步落盘版硬件步数记录（使用 commit()）：
+     * 用于广播接收器、跨日锚定、退后台/划卡清理前与即时快照同步，防止进程被强杀前异步 apply() 丢数据。
+     */
+    public static synchronized StepUpdateResult recordHardwareCounterDurable(
+        Context context,
+        float rawCounter,
+        long elapsedRealtimeMs
+    ) {
+        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, true);
+    }
+
+    private static StepUpdateResult recordHardwareCounterInternal(
+        Context context,
+        float rawCounter,
+        long elapsedRealtimeMs,
+        boolean commitSync
+    ) {
         long safeRaw = Math.max(0L, Math.round((double) rawCounter));
         long safeBoot = Math.max(0L, elapsedRealtimeMs);
         long nowWallMs = System.currentTimeMillis();
@@ -198,16 +222,45 @@ public final class StepLedger {
                     int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
                     dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
                 } else if (dayDiff == 1) {
-                    // 跨过单个午夜：仅当上次同步已在昨夜 22:00 之后且增量合理（<= 4000 步）才归入今日晨间步数
-                    boolean anchoredLateLastNight =
-                        lastWallMs > 0L && lastWallMs >= (todayStartMs - LATE_NIGHT_WINDOW_MS);
-                    if (anchoredLateLastNight && rawDelta <= OVERNIGHT_DIRECT_MAX_STEPS) {
+                    // 跨过单个午夜：
+                    // - 若昨夜 23:30 后已锚定（如 23:55 预锚定闹钟），今日离线走出的全部合理步数均归入今日（不受 4000 上限截断）；
+                    // - 若昨夜 22:00~23:30 锚定，白天累积 4h+ 允许高达 12,000 步直入今日，凌晨短时段仍严守 4,000 步防污染；
+                    // - 超出今日生理上限的余量按午夜前时长安全补回昨日。
+                    long msBeforeMidnight =
+                        (lastWallMs > 0L && lastWallMs < todayStartMs)
+                            ? (todayStartMs - lastWallMs)
+                            : Long.MAX_VALUE;
+                    boolean anchoredNearMidnight = msBeforeMidnight <= NEAR_MIDNIGHT_WINDOW_MS;
+                    boolean anchoredLateLastNight = msBeforeMidnight <= LATE_NIGHT_WINDOW_MS;
+                    long directCapSteps =
+                        anchoredNearMidnight
+                            ? MAX_SINGLE_DELTA
+                            : (msSinceMidnight >= EXTENDED_DAYTIME_MIN_MS
+                                ? OVERNIGHT_EXTENDED_MAX_STEPS
+                                : OVERNIGHT_DIRECT_MAX_STEPS);
+
+                    if (anchoredLateLastNight && rawDelta <= directCapSteps) {
                         long cap = maxPlausibleDelta(msSinceMidnight);
                         todayDelta = (int) Math.min(rawDelta, cap);
                         int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
                         dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
+
+                        long remainder = rawDelta - todayDelta;
+                        if (
+                            remainder > 0L &&
+                            lastDate != null &&
+                            !lastDate.isEmpty() &&
+                            msBeforeMidnight < Long.MAX_VALUE
+                        ) {
+                            long histCap = maxPlausibleDelta(msBeforeMidnight);
+                            int histAdd = (int) Math.min(remainder, histCap);
+                            if (histAdd > 0) {
+                                int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
+                                dailyMap.put(lastDate, Math.min(MAX_DAILY_STEPS, prevLast + histAdd));
+                            }
+                        }
                     } else {
-                        // 服务早在昨日白天/傍晚即被系统回收：将未同步的历史增量补回昨日，今日从新基线干净起计
+                        // 服务早在昨日白天/傍晚即被系统回收且未触发夜间锚定：将未同步的历史增量补回昨日，今日从新基线干净起计
                         int histAdd = (int) Math.min(rawDelta, MAX_SINGLE_DELTA);
                         if (lastDate != null && !lastDate.isEmpty() && histAdd > 0) {
                             int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
@@ -229,7 +282,7 @@ public final class StepLedger {
         pruneDailyMap(dailyMap);
         int todayTotal = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
 
-        sp
+        SharedPreferences.Editor editor = sp
             .edit()
             .putBoolean(KEY_HAS_BASELINE, true)
             .putLong(KEY_LAST_RAW, nextLastRaw)
@@ -237,8 +290,12 @@ public final class StepLedger {
             .putLong(KEY_LAST_WALL_MS, nextLastWallMs)
             .putInt(KEY_LAST_BOOT_COUNT, bootCount)
             .putString(KEY_LAST_DATE, todayKey)
-            .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
-            .apply();
+            .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap));
+        if (commitSync) {
+            editor.commit();
+        } else {
+            editor.apply();
+        }
 
         return new StepUpdateResult(todayDelta, todayTotal, todayKey);
     }
@@ -256,7 +313,7 @@ public final class StepLedger {
             .putString(KEY_LAST_DATE, todayKey)
             .putLong(KEY_LAST_WALL_MS, System.currentTimeMillis())
             .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
-            .apply();
+            .commit();
 
         return new StepUpdateResult(0, safeSteps, todayKey);
     }

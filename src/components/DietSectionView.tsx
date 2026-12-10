@@ -120,7 +120,7 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
                     className="text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded-full"
                     style={{
                       backgroundColor: slotCarb.isOver
-                        ? 'rgba(201,68,58,0.14)'
+                        ? 'var(--t-danger-soft)'
                         : 'var(--t-card-muted)',
                       color: slotCarb.isOver ? 'var(--t-danger)' : 'var(--t-carbs)',
                     }}

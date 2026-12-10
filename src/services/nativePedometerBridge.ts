@@ -16,6 +16,7 @@ export interface NativeStepUpdateEvent {
   delta?: number;
   todaySteps?: number;
   date?: string;
+  dailySteps?: Record<string, number>;
   cadenceSpm?: number;
   activity?: GaitActivityType;
 }
@@ -27,6 +28,7 @@ export interface ResolvedNativePedometerBridge {
   ) => Promise<{ detach?: () => void; syncResult?: NativeStepSyncResult }>;
   stop: () => Promise<void>;
   sync?: () => Promise<NativeStepSyncResult | null>;
+  getStatus?: () => Promise<NativeStepSyncResult | null>;
   calibrateTodaySteps?: (steps: number) => Promise<NativeStepSyncResult | null>;
 }
 
@@ -34,6 +36,7 @@ interface CustomWindowBridge {
   start: (onStepsDelta: (delta: number) => void) => void | Promise<void>;
   stop: () => void | Promise<void>;
   sync?: () => Promise<NativeStepSyncResult | null>;
+  getStatus?: () => Promise<NativeStepSyncResult | null>;
 }
 
 interface CapacitorPluginListenerHandle {
@@ -129,6 +132,10 @@ export function resolveNativePedometerBridge(): ResolvedNativePedometerBridge | 
         if (typeof capPlugin.sync !== 'function') return null;
         return await capPlugin.sync();
       },
+      getStatus: async () => {
+        if (typeof capPlugin.getStatus !== 'function') return null;
+        return await capPlugin.getStatus();
+      },
       calibrateTodaySteps: async (steps: number) => {
         if (typeof capPlugin.calibrateTodaySteps !== 'function') return null;
         return await capPlugin.calibrateTodaySteps({ steps: Math.max(0, Math.round(steps)) });
@@ -160,6 +167,10 @@ export function resolveNativePedometerBridge(): ResolvedNativePedometerBridge | 
       sync:
         typeof customBridge.sync === 'function'
           ? async () => (await customBridge.sync?.()) ?? null
+          : undefined,
+      getStatus:
+        typeof customBridge.getStatus === 'function'
+          ? async () => (await customBridge.getStatus?.()) ?? null
           : undefined,
     };
   }

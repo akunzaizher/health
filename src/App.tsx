@@ -1,12 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BarChart3,
-  Camera,
-  Dumbbell,
-  Home,
-  Settings,
-  Utensils,
-} from 'lucide-react';
+import { Settings } from 'lucide-react';
 import type {
   AppState,
   DailyBodyMetric,
@@ -17,7 +10,15 @@ import type {
   MealType,
   UserProfile,
 } from './types/health';
-import { clearAllAppStorage, loadAppState, saveAppState } from './services/storage';
+import { clearAllAppStorage, DEFAULT_WATER_CUPS, loadAppState, saveAppState } from './services/storage';
+import {
+  appendWaterLogEntry,
+  deleteWaterLogEntry,
+  resetDayWater,
+  subtractWaterMl,
+  updateWaterLogTime,
+  type AddWaterEntryInput,
+} from './utils/hydration';
 import {
   calculateAgeFromBirthDate,
   calculateBmiAssessment,
@@ -49,7 +50,7 @@ import { DietModal } from './components/DietModal';
 import { EditFoodModal } from './components/EditFoodModal';
 import { FoodLibraryModal } from './components/FoodLibraryModal';
 import { ExerciseModal } from './components/ExerciseModal';
-import { DateJumpModal } from './components/DateJumpModal';
+import { DateJumpModal, type DateRecordLevel } from './components/DateJumpModal';
 import { HydrationModal } from './components/HydrationModal';
 import { SleepModal } from './components/SleepModal';
 import { StepsModal } from './components/StepsModal';
@@ -58,14 +59,27 @@ import {
   DailyExerciseRecommendationModal,
   DailyExerciseSummaryBar,
 } from './components/DailyExerciseRecommendationCard';
-import { ElasticScrollView } from './components/ElasticScrollView';
-import { SegmentedControl } from './components/SegmentedControl';
+import { SwipeablePager, type PagerSwipeProgress } from './components/SwipeablePager';
 import {
+  AuraRingBottomNav,
+  CardStackBottomNav,
+  CarbonFocusBottomNav,
+  HorizonSplitBottomNav,
+  MochaPulseBottomNav,
+  SandBentoBottomNav,
+  SideRailNav,
+  TopDeckHeaderNav,
+  ZenListBottomNav,
+  type NavAnimState,
+} from './components/LayoutNavBars';
+import {
+  checkPedometerSupport,
   getRecommendedDailySteps,
   requiresMotionGesturePermission,
   startRealtimePedometer,
   type PedometerController,
 } from './services/pedometerService';
+import { resolveNativePedometerBridge } from './services/nativePedometerBridge';
 import { mergeNativeDailyStepsIntoMetrics } from './services/stepReconciler';
 import { calculateDailyExerciseRecommendation } from './utils/exerciseRecommendation';
 import {
@@ -91,6 +105,8 @@ type AppView = 'home' | 'diet' | 'exercise' | 'trends' | 'settings';
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState>(() => loadAppState());
   const [activeView, setActiveView] = useState<AppView>('home');
+  const [navAnim, setNavAnim] = useState<NavAnimState>({ mode: 'tap', dir: 1, nonce: 0 });
+  const navSwipeProgressRef = useRef<((p: PagerSwipeProgress) => void) | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
   useEffect(() => {
@@ -149,10 +165,19 @@ export const App: React.FC = () => {
   const [selectedDate, setSelectedDate] = useState<string>(() => clock.dateStr);
 
   const prevCountryRef = useRef(state.profile.countryCode);
+  const prevTodayDateRef = useRef(clock.dateStr);
   useEffect(() => {
-    if (prevCountryRef.current !== state.profile.countryCode) {
-      prevCountryRef.current = state.profile.countryCode;
+    const countryChanged = prevCountryRef.current !== state.profile.countryCode;
+    const dayRolledOver = prevTodayDateRef.current !== clock.dateStr;
+    const prevToday = prevTodayDateRef.current;
+    prevCountryRef.current = state.profile.countryCode;
+    prevTodayDateRef.current = clock.dateStr;
+
+    if (countryChanged) {
       setSelectedDate(clock.dateStr);
+    } else if (dayRolledOver) {
+      // 应用在后台跨过午夜返回前台时，若原本停留在“昨日(当时的今日)”，自动切到新的一天避免步数看似冻结
+      setSelectedDate((cur) => (cur === prevToday ? clock.dateStr : cur));
     }
   }, [state.profile.countryCode, clock.dateStr]);
 
@@ -184,6 +209,7 @@ export const App: React.FC = () => {
   // 默认始终开启实时计步（无手动开关）
   const [stepTrackingError, setStepTrackingError] = useState<string | null>(null);
   const pedometerRef = useRef<PedometerController | null>(null);
+  const pedometerStartingRef = useRef(false);
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
   const clockRef = useRef(clock);
@@ -254,6 +280,7 @@ export const App: React.FC = () => {
   }, [state.profile.birthDate, state.profile.age, clock.dateStr]);
 
   useEffect(() => {
+    document.documentElement.style.colorScheme = colorTheme.isDark ? 'dark' : 'light';
     document.body.style.backgroundColor = colorTheme.vars.pageBg;
     document.body.style.color = colorTheme.vars.textPrimary;
     document.body.style.fontFamily = fontStyle.fontFamily;
@@ -270,8 +297,14 @@ export const App: React.FC = () => {
         '--t-card-bg': colorTheme.vars.cardBg,
         '--t-card-muted': colorTheme.vars.cardMutedBg,
         '--t-modal-bg': colorTheme.vars.modalBg,
+        '--t-backdrop-bg': colorTheme.vars.backdropBg,
         '--t-glass-sheen': colorTheme.vars.glassSheen,
         '--t-glass-rim': colorTheme.vars.glassRim,
+        '--t-muted-sheen': colorTheme.vars.mutedSheen,
+        '--t-muted-rim': colorTheme.vars.mutedRim,
+        '--t-pill-sheen': colorTheme.vars.pillSheen,
+        '--t-pill-rim': colorTheme.vars.pillRim,
+        '--t-key-rim': colorTheme.vars.keyRim,
         '--t-border': colorTheme.vars.borderColor,
         '--t-radius': colorTheme.vars.cardRadius,
         '--t-shadow': colorTheme.vars.cardShadow,
@@ -283,13 +316,19 @@ export const App: React.FC = () => {
         '--t-accent-soft': colorTheme.vars.accentSoft,
         '--t-accent-soft-text': colorTheme.vars.accentSoftText,
         '--t-protein': colorTheme.vars.proteinColor,
+        '--t-protein-soft': colorTheme.vars.proteinSoft,
         '--t-carbs': colorTheme.vars.carbsColor,
         '--t-fat': colorTheme.vars.fatColor,
+        '--t-fat-soft': colorTheme.vars.fatSoft,
         '--t-water': colorTheme.vars.waterColor,
+        '--t-water-fg': colorTheme.vars.waterFg,
         '--t-water-soft': colorTheme.vars.waterSoftBg,
         '--t-water-soft-text': colorTheme.vars.waterSoftText,
         '--t-sleep': colorTheme.vars.sleepColor,
         '--t-danger': colorTheme.vars.dangerColor,
+        '--t-danger-fg': colorTheme.vars.dangerFg,
+        '--t-danger-soft': colorTheme.vars.dangerSoft,
+        '--t-on-solid': colorTheme.vars.onSolidFg,
         '--t-nav-bg': colorTheme.vars.navBg,
         '--t-font-family': fontStyle.fontFamily,
         '--t-letter-spacing': fontStyle.letterSpacing ?? 'normal',
@@ -303,6 +342,66 @@ export const App: React.FC = () => {
     () => hasAnyAppStateHealthData(state),
     [state.foodLogs, state.exerciseLogs, state.bodyMetrics]
   );
+
+  // 汇总每日记录丰富度（1=单维，2=双维，3=多维），供日期选择弹窗整格柔和液态分层底色标注
+  const recordedDateLevels = useMemo(() => {
+    const foodDates = new Set<string>();
+    for (const f of state.foodLogs) foodDates.add(f.date);
+
+    const exerciseDates = new Set<string>();
+    for (const e of state.exerciseLogs) exerciseDates.add(e.date);
+
+    const metricDates = new Set<string>();
+    for (const [dateStr, m] of Object.entries(state.bodyMetrics)) {
+      if (
+        (m.waterMl ?? 0) > 0 ||
+        (m.sleepHours ?? 0) > 0 ||
+        (m.steps ?? 0) > 0 ||
+        (m.sensorSteps ?? 0) > 0 ||
+        (m.urinationCount ?? 0) > 0 ||
+        (m.bowelLogs?.length ?? 0) > 0 ||
+        m.weightKg !== undefined
+      ) {
+        metricDates.add(dateStr);
+      }
+    }
+
+    const allDates = new Set<string>([...foodDates, ...exerciseDates, ...metricDates]);
+    const map = new Map<string, DateRecordLevel>();
+    allDates.forEach((d) => {
+      const score =
+        (foodDates.has(d) ? 1 : 0) +
+        (exerciseDates.has(d) ? 1 : 0) +
+        (metricDates.has(d) ? 1 : 0);
+      if (score >= 3) map.set(d, 3);
+      else if (score === 2) map.set(d, 2);
+      else if (score === 1) map.set(d, 1);
+    });
+    return map;
+  }, [state.foodLogs, state.exerciseLogs, state.bodyMetrics]);
+
+  // 按当前界面架构的导航页签顺序驱动横向滑页容器（暖砂律动与素简清单为 4 页签，其余 7 套为 5 页签）
+  const pagerTabs = useMemo<readonly AppView[]>(() => {
+    if (layoutId === 'sand_bento' || layoutId === 'zen_list') {
+      return ['home', 'diet', 'trends', 'settings'] as const;
+    }
+    return ['home', 'diet', 'exercise', 'trends', 'settings'] as const;
+  }, [layoutId]);
+
+  const navigateView = (next: AppView, source: 'tap' | 'swipe' = 'tap') => {
+    if (next === activeView) return;
+    const fromIdx = pagerTabs.indexOf(activeView);
+    const toIdx = pagerTabs.indexOf(next);
+    const dir: 1 | -1 = toIdx >= fromIdx ? 1 : -1;
+    setNavAnim((prev) => ({ mode: source, dir, nonce: prev.nonce + 1 }));
+    setActiveView(next);
+  };
+
+  useEffect(() => {
+    if (!pagerTabs.includes(activeView)) {
+      setActiveView('home');
+    }
+  }, [pagerTabs, activeView]);
 
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
@@ -519,29 +618,96 @@ export const App: React.FC = () => {
     setDietModalOpen(true);
   };
 
-  const handleChangeWaterDelta = (deltaMl: number) => {
+  const handleAddWaterEntry = (entry: AddWaterEntryInput) => {
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      const { metric: nextMetric } = appendWaterLogEntry(ex, entry);
       return {
         ...prev,
         bodyMetrics: {
           ...prev.bodyMetrics,
-          [selectedDate]: { ...ex, waterMl: Math.max(0, ex.waterMl + deltaMl) },
+          [selectedDate]: nextMetric,
         },
       };
     });
   };
 
-  const handleSetWaterExact = (ml: number) => {
+  const handleDeleteWaterEntry = (entryId: string) => {
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
       return {
         ...prev,
         bodyMetrics: {
           ...prev.bodyMetrics,
-          [selectedDate]: { ...ex, waterMl: Math.max(0, Math.round(ml)) },
+          [selectedDate]: deleteWaterLogEntry(ex, entryId),
         },
       };
+    });
+  };
+
+  const handleUpdateWaterEntryTime = (entryId: string, time: string) => {
+    setState((prev) => {
+      const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      return {
+        ...prev,
+        bodyMetrics: {
+          ...prev.bodyMetrics,
+          [selectedDate]: updateWaterLogTime(ex, entryId, time),
+        },
+      };
+    });
+  };
+
+  const handleResetWater = () => {
+    setState((prev) => {
+      const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      return {
+        ...prev,
+        bodyMetrics: {
+          ...prev.bodyMetrics,
+          [selectedDate]: resetDayWater(ex),
+        },
+      };
+    });
+  };
+
+  const handleChangeWaterDelta = (deltaMl: number) => {
+    setState((prev) => {
+      const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      if (deltaMl > 0) {
+        const live = getCountryClockInfo(prev.profile.countryCode, new Date());
+        const cups =
+          prev.profile.waterCups && prev.profile.waterCups.length > 0
+            ? prev.profile.waterCups
+            : DEFAULT_WATER_CUPS;
+        const activeCup =
+          cups.find((c) => c.id === prev.profile.activeWaterCupId) ??
+          cups.find((c) => c.capacityMl === prev.profile.customWaterCupMl) ??
+          cups[0];
+        const { metric: nextMetric } = appendWaterLogEntry(ex, {
+          ml: deltaMl,
+          time: live.timeStr,
+          cupName: activeCup?.name,
+          source: 'quick',
+        });
+        return {
+          ...prev,
+          bodyMetrics: {
+            ...prev.bodyMetrics,
+            [selectedDate]: nextMetric,
+          },
+        };
+      }
+      if (deltaMl < 0) {
+        return {
+          ...prev,
+          bodyMetrics: {
+            ...prev.bodyMetrics,
+            [selectedDate]: subtractWaterMl(ex, -deltaMl),
+          },
+        };
+      }
+      return prev;
     });
   };
 
@@ -642,61 +808,124 @@ export const App: React.FC = () => {
 
   const startPedometerSession = async (isCancelled?: () => boolean): Promise<boolean> => {
     if (pedometerRef.current) return true;
-    setStepTrackingError(null);
-    const ctrl = await startRealtimePedometer(
-      (deltaSteps) => {
-        if (isCancelled?.()) return;
-        applySensorStepDelta(deltaSteps);
-      },
-      (errMsg) => {
-        if (isCancelled?.()) return;
-        setStepTrackingError(errMsg);
-        pedometerRef.current?.stop({ persistDisabled: false });
-        pedometerRef.current = null;
-      },
-      undefined,
-      {
-        onDailyStepsSync: (daily) => {
-          if (!isCancelled?.()) applyNativeDailySteps(daily);
+    if (pedometerStartingRef.current) return false;
+    pedometerStartingRef.current = true;
+    try {
+      setStepTrackingError(null);
+      const ctrl = await startRealtimePedometer(
+        (deltaSteps) => {
+          if (isCancelled?.()) return;
+          applySensorStepDelta(deltaSteps);
         },
-        onBeforeHide: flushStateImmediately,
+        (errMsg) => {
+          if (isCancelled?.()) return;
+          setStepTrackingError(errMsg);
+          pedometerRef.current?.stop({ persistDisabled: false });
+          pedometerRef.current = null;
+        },
+        undefined,
+        {
+          onDailyStepsSync: (daily) => {
+            if (!isCancelled?.()) applyNativeDailySteps(daily);
+          },
+          onBeforeHide: flushStateImmediately,
+        }
+      );
+      if (isCancelled?.()) {
+        ctrl?.stop({ persistDisabled: false });
+        return false;
       }
-    );
-    if (isCancelled?.()) {
-      ctrl?.stop({ persistDisabled: false });
+      if (ctrl) {
+        pedometerRef.current = ctrl;
+        return true;
+      }
       return false;
+    } finally {
+      pedometerStartingRef.current = false;
     }
-    if (ctrl) {
-      pedometerRef.current = ctrl;
-      return true;
-    }
-    return false;
   };
 
-  // 默认始终开启实时计步（含断网离线 PWA 与原生外壳）
+  // 默认始终开启实时计步（含断网离线 PWA 与原生外壳），并在返回前台时自动恢复权限/重建失活会话
   useEffect(() => {
-    if (pedometerRef.current) return;
     let cancelled = false;
 
-    if (requiresMotionGesturePermission()) {
-      const activateOnFirstGesture = () => {
-        window.removeEventListener('touchend', activateOnFirstGesture, true);
-        window.removeEventListener('click', activateOnFirstGesture, true);
-        if (cancelled || pedometerRef.current) return;
+    const recoverOnForegroundIfStopped = async () => {
+      if (cancelled || pedometerRef.current || pedometerStartingRef.current) return;
+      if (requiresMotionGesturePermission()) return;
+
+      const nativeBridge = resolveNativePedometerBridge();
+      if (nativeBridge) {
+        if (typeof nativeBridge.getStatus === 'function') {
+          try {
+            const st = await nativeBridge.getStatus();
+            if (cancelled || st?.permissionState === 'denied') return;
+          } catch {
+            // 状态探测异常时直接尝试重启会话
+          }
+        }
+        if (!cancelled && !pedometerRef.current) {
+          void startPedometerSession(() => cancelled);
+        }
+        return;
+      }
+
+      if (checkPedometerSupport() === 'supported') {
         void startPedometerSession(() => cancelled);
-      };
-      window.addEventListener('touchend', activateOnFirstGesture, { capture: true, once: true });
-      window.addEventListener('click', activateOnFirstGesture, { capture: true, once: true });
-      return () => {
-        cancelled = true;
-        window.removeEventListener('touchend', activateOnFirstGesture, true);
-        window.removeEventListener('click', activateOnFirstGesture, true);
-      };
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushStateImmediately();
+      } else if (document.visibilityState === 'visible') {
+        void recoverOnForegroundIfStopped();
+      }
+    };
+    const onPageHide = () => {
+      flushStateImmediately();
+    };
+    const onForegroundResume = () => {
+      void recoverOnForegroundIfStopped();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('resume', onForegroundResume);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onForegroundResume);
+    window.addEventListener('focus', onForegroundResume);
+
+    if (!pedometerRef.current) {
+      if (requiresMotionGesturePermission()) {
+        const activateOnFirstGesture = () => {
+          window.removeEventListener('touchend', activateOnFirstGesture, true);
+          window.removeEventListener('click', activateOnFirstGesture, true);
+          if (cancelled || pedometerRef.current) return;
+          void startPedometerSession(() => cancelled);
+        };
+        window.addEventListener('touchend', activateOnFirstGesture, { capture: true, once: true });
+        window.addEventListener('click', activateOnFirstGesture, { capture: true, once: true });
+        return () => {
+          cancelled = true;
+          window.removeEventListener('touchend', activateOnFirstGesture, true);
+          window.removeEventListener('click', activateOnFirstGesture, true);
+          document.removeEventListener('visibilitychange', onVisibility);
+          document.removeEventListener('resume', onForegroundResume);
+          window.removeEventListener('pagehide', onPageHide);
+          window.removeEventListener('pageshow', onForegroundResume);
+          window.removeEventListener('focus', onForegroundResume);
+        };
+      }
+
+      void startPedometerSession(() => cancelled);
     }
 
-    void startPedometerSession(() => cancelled);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('resume', onForegroundResume);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onForegroundResume);
+      window.removeEventListener('focus', onForegroundResume);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -780,9 +1009,9 @@ export const App: React.FC = () => {
     );
   };
 
-  const renderMainContent = () => {
-    if (activeView === 'home') return renderHomeByLayout();
-    if (activeView === 'diet') {
+  const renderPane = (tab: AppView, isActive: boolean) => {
+    if (tab === 'home') return renderHomeByLayout();
+    if (tab === 'diet') {
       return (
         <DietSectionView
           dayFoods={dayFoods}
@@ -799,7 +1028,7 @@ export const App: React.FC = () => {
         />
       );
     }
-    if (activeView === 'exercise') {
+    if (tab === 'exercise') {
       return (
         <ExerciseSectionView
           profile={state.profile}
@@ -822,7 +1051,7 @@ export const App: React.FC = () => {
         />
       );
     }
-    if (activeView === 'trends') {
+    if (tab === 'trends') {
       return (
         <TrendsTab
           layoutId={layoutId}
@@ -848,6 +1077,7 @@ export const App: React.FC = () => {
     return (
       <SettingsTab
         state={state}
+        isActive={isActive}
         autoFocusAi={settingsAutoFocusAi}
         onConsumeAutoFocusAi={() => setSettingsAutoFocusAi(false)}
         onUpdateProfile={(profile: UserProfile) => setState((prev) => ({ ...prev, profile }))}
@@ -884,7 +1114,6 @@ export const App: React.FC = () => {
           selectedDate={selectedDate}
           currentTimeStr={clock.timeStr}
           countryCode={state.profile.countryCode}
-          countryName={countryStd.name}
           remainingBudget={remainingBudget}
           mealCarbStatuses={mealCarbStatuses}
           lateNightAdvice={lateNightAdvice}
@@ -897,7 +1126,15 @@ export const App: React.FC = () => {
             setState((prev) => ({ ...prev, foodLogs: [...entries, ...prev.foodLogs] }))
           }
           onSaveCustomFood={(item: FoodItem) =>
-            setState((prev) => ({ ...prev, customFoods: [item, ...prev.customFoods] }))
+            setState((prev) => {
+              const exists = prev.customFoods.some((f) => f.id === item.id);
+              return {
+                ...prev,
+                customFoods: exists
+                  ? prev.customFoods.map((f) => (f.id === item.id ? item : f))
+                  : [item, ...prev.customFoods],
+              };
+            })
           }
           onOpenSettings={openSettingsForAi}
         />
@@ -906,16 +1143,47 @@ export const App: React.FC = () => {
         <FoodLibraryModal
           isOpen={foodLibraryOpen}
           customFoods={state.customFoods}
+          favoriteFoodIds={state.favoriteFoodIds ?? []}
+          favoriteBrands={state.favoriteBrands ?? []}
           visionSettings={state.profile.visionSettings}
           onClose={() => setFoodLibraryOpen(false)}
           onSaveCustomFood={(item: FoodItem) =>
-            setState((prev) => ({ ...prev, customFoods: [item, ...prev.customFoods] }))
+            setState((prev) => {
+              const exists = prev.customFoods.some((f) => f.id === item.id);
+              return {
+                ...prev,
+                customFoods: exists
+                  ? prev.customFoods.map((f) => (f.id === item.id ? item : f))
+                  : [item, ...prev.customFoods],
+              };
+            })
           }
           onDeleteCustomFood={(id: string) =>
             setState((prev) => ({
               ...prev,
               customFoods: prev.customFoods.filter((f) => f.id !== id),
+              favoriteFoodIds: (prev.favoriteFoodIds ?? []).filter((fid) => fid !== id),
             }))
+          }
+          onToggleFavoriteFood={(foodId: string) =>
+            setState((prev) => {
+              const cur = prev.favoriteFoodIds ?? [];
+              const exists = cur.includes(foodId);
+              return {
+                ...prev,
+                favoriteFoodIds: exists ? cur.filter((id) => id !== foodId) : [...cur, foodId],
+              };
+            })
+          }
+          onToggleFavoriteBrand={(brand: string) =>
+            setState((prev) => {
+              const cur = prev.favoriteBrands ?? [];
+              const exists = cur.includes(brand);
+              return {
+                ...prev,
+                favoriteBrands: exists ? cur.filter((b) => b !== brand) : [...cur, brand],
+              };
+            })
           }
           onOpenSettings={openSettingsForAi}
         />
@@ -962,6 +1230,7 @@ export const App: React.FC = () => {
           isOpen={dateJumpOpen}
           todayStr={clock.dateStr}
           selectedDate={selectedDate}
+          recordedDateLevels={recordedDateLevels}
           onSelectDate={(d) => setSelectedDate(d)}
           onClose={() => setDateJumpOpen(false)}
         />
@@ -969,15 +1238,20 @@ export const App: React.FC = () => {
       {waterModalOpen && (
         <HydrationModal
           isOpen={waterModalOpen}
+          countryCode={state.profile.countryCode}
+          currentTimeStr={clock.timeStr}
           waterMl={dayMetric.waterMl}
+          waterLogs={dayMetric.waterLogs}
           targetMl={targets.waterMl}
           customCupMl={state.profile.customWaterCupMl}
           waterCups={state.profile.waterCups}
           activeWaterCupId={state.profile.activeWaterCupId}
           visionSettings={state.profile.visionSettings}
           onClose={() => setWaterModalOpen(false)}
-          onChangeDelta={handleChangeWaterDelta}
-          onSetExact={handleSetWaterExact}
+          onAddWaterEntry={handleAddWaterEntry}
+          onDeleteWaterEntry={handleDeleteWaterEntry}
+          onUpdateWaterEntryTime={handleUpdateWaterEntryTime}
+          onResetWater={handleResetWater}
           onUpdateCustomCupMl={(cupMl) =>
             setState((prev) => ({
               ...prev,
@@ -1072,65 +1346,31 @@ export const App: React.FC = () => {
     </>
   );
 
-  // 架构 3：左侧竖轨（Apple iOS 26 / visionOS 悬浮圆角液态玻璃竖轨，全屏内容满帧回弹）
+  // 架构 3：纵轴画廊（点击=左侧磁吸冲刺+竖锚绽放，滑动=120Hz 垂直电梯井升降）
   if (layoutId === 'side_rail') {
     return (
-      <div style={themeStyle} className="t-page h-[100dvh] w-full overflow-hidden flex justify-center">
+      <div
+        style={themeStyle}
+        data-theme-mode={colorTheme.isDark ? 'dark' : 'light'}
+        className="t-page h-[100dvh] w-full overflow-hidden flex justify-center"
+      >
         <div className="w-full max-w-lg h-full relative overflow-hidden">
-          <aside
-            className="absolute left-2.5 top-3 bottom-3 w-[52px] rounded-[26px] flex flex-col items-center justify-between py-3 t-nav z-30"
-            style={{ border: '1px solid var(--t-border)' }}
-          >
-            <div className="flex flex-col items-center gap-2.5 sm:gap-3.5">
-              {(
-                [
-                  ['home', Home, '今日'],
-                  ['diet', Utensils, '饮食'],
-                  ['exercise', Dumbbell, '运动'],
-                  ['trends', BarChart3, '趋势'],
-                ] as const
-              ).map(([k, Icon, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition ${
-                    activeView === k ? 't-pill-soft' : 'opacity-50 hover:opacity-100'
-                  }`}
-                  title={lbl}
-                  aria-label={lbl}
-                >
-                  <Icon className="w-4 h-4" />
-                </button>
-              ))}
-              <button
-                onClick={() => openDietModal('scan')}
-                className="w-9 h-9 rounded-2xl t-btn-accent flex items-center justify-center shrink-0 active:scale-95 transition"
-                title="拍照"
-                aria-label="拍照"
-              >
-                <Camera className="w-4 h-4" />
-              </button>
-            </div>
-            <button
-              onClick={() => setActiveView('settings')}
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition ${
-                activeView === 'settings' ? 't-pill-soft' : 'opacity-50 hover:opacity-100'
-              }`}
-              title="设置"
-              aria-label="设置"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </aside>
-          <ElasticScrollView
-            resetKey={activeView}
-            scrollKey={activeView}
+          <SideRailNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+            onOpenCamera={() => openDietModal('scan')}
+          />
+          <SwipeablePager
+            tabs={pagerTabs}
+            activeTab={activeView}
+            onChangeTab={navigateView}
+            swipeProgressListenerRef={navSwipeProgressRef}
             savedScrollMap={viewScrollMapRef}
-            className="w-full h-full"
-            innerClassName="pl-[68px] pr-3.5 scroll-pad-no-header safe-bottom"
-          >
-            {renderMainContent()}
-          </ElasticScrollView>
+            paneInnerClassName="pl-[68px] pr-3.5 scroll-pad-no-header safe-bottom"
+            renderPane={renderPane}
+          />
         </div>
         {modals}
         <div id="app-modal-root" />
@@ -1138,49 +1378,62 @@ export const App: React.FC = () => {
     );
   }
 
-  // 架构 4：林深顶导（悬浮液态玻璃顶导胶囊，主内容穿行于顶栏后方呈现真实光学折射）
+  // 架构 5：脉动时序（点击=灵动岛绽放点头，滑动=波纹顺势推展）
+  if (layoutId === 'mocha_ledger') {
+    return (
+      <div
+        style={themeStyle}
+        data-theme-mode={colorTheme.isDark ? 'dark' : 'light'}
+        className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center"
+      >
+        <div className="w-full max-w-lg h-full relative overflow-hidden">
+          <SwipeablePager
+            tabs={pagerTabs}
+            activeTab={activeView}
+            onChangeTab={navigateView}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            savedScrollMap={viewScrollMapRef}
+            paneInnerClassName="px-4 scroll-pad-no-header scroll-pad-bottom-float"
+            renderPane={renderPane}
+          />
+          <MochaPulseBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+          />
+        </div>
+        {modals}
+        <div id="app-modal-root" />
+      </div>
+    );
+  }
+
+  // 架构 4：简报视窗（顶栏高度与层境浮坞统一为 h-10；点击=活字印章落墨+墨线中展，滑动=120Hz 游标卡尺横穿）
   if (layoutId === 'top_deck') {
     return (
-      <div style={themeStyle} className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center">
+      <div
+        style={themeStyle}
+        data-theme-mode={colorTheme.isDark ? 'dark' : 'light'}
+        className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center"
+      >
         <div className="w-full max-w-lg h-full relative overflow-hidden">
-          <header className="absolute top-0 inset-x-0 z-30 px-3.5 safe-top pb-2 pointer-events-none">
-            <SegmentedControl<AppView>
-              options={[
-                { value: 'home', label: '今日' },
-                { value: 'diet', label: '饮食' },
-                { value: 'exercise', label: '运动' },
-                { value: 'trends', label: '趋势' },
-                { value: 'settings', label: '设置' },
-              ]}
-              value={activeView}
-              onChange={setActiveView}
-              surface="nav"
-              fullWidth
-              radiusClass="rounded-full"
-              thumbRadiusClass="rounded-full"
-              className="pointer-events-auto p-1 gap-1"
-              itemClassName="py-1.5 text-[11px] font-bold"
-              inactiveClassName="opacity-65 hover:opacity-100"
-              style={{ border: '1px solid var(--t-border)' }}
-              ariaLabel="主导航"
-            />
-          </header>
-          <ElasticScrollView
-            resetKey={activeView}
-            scrollKey={activeView}
+          <TopDeckHeaderNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+            onOpenCamera={() => openDietModal('scan')}
+          />
+          <SwipeablePager
+            tabs={pagerTabs}
+            activeTab={activeView}
+            onChangeTab={navigateView}
+            swipeProgressListenerRef={navSwipeProgressRef}
             savedScrollMap={viewScrollMapRef}
-            className="w-full h-full"
-            innerClassName="px-4 scroll-pad-top-deck safe-bottom"
-          >
-            {renderMainContent()}
-          </ElasticScrollView>
-          <button
-            onClick={() => openDietModal('scan')}
-            className="absolute bottom-5 right-4 z-40 w-12 h-12 rounded-full t-btn-accent shadow-xl flex items-center justify-center active:scale-95 transition"
-            aria-label="拍照"
-          >
-            <Camera className="w-5 h-5" />
-          </button>
+            paneInnerClassName="px-4 scroll-pad-top-header-slim safe-bottom"
+            renderPane={renderPane}
+          />
         </div>
         {modals}
         <div id="app-modal-root" />
@@ -1190,309 +1443,169 @@ export const App: React.FC = () => {
 
   const hasSettingsInBottomTab =
     layoutId === 'sand_bento' ||
-    layoutId === 'mocha_ledger' ||
     layoutId === 'carbon_focus' ||
     layoutId === 'card_stack' ||
     layoutId === 'zen_list';
 
   // 顶栏中文与底栏中文严格互斥：
-  // 暖砂律动 / 焦糖手账 / 素简清单 的底栏含中文标签，因此顶部栏位无中文（隐藏冗余顶栏）；
-  // 环镜极简 / 暮灰四环 / 灵动双栏 / 表盘矩阵 的顶栏含中文标题，因此底栏全部为纯图标无中文。
-  const bottomTabHasChinese =
-    layoutId === 'sand_bento' || layoutId === 'mocha_ledger' || layoutId === 'zen_list';
+  // 暖砂律动 / 素简清单 的底栏含中文标签，因此顶部栏位无中文（隐藏冗余顶栏）；
+  // 层境浮坞 / 暮灰四环 / 灵动双栏 / 表盘矩阵 的顶栏含中文标题（高度统一为 h-10），底栏全部为纯图标无中文。
+  const bottomTabHasChinese = layoutId === 'sand_bento' || layoutId === 'zen_list';
 
   const scrollBottomPadClass =
     layoutId === 'zen_list'
       ? 'scroll-pad-bottom-zen'
-      : layoutId === 'sand_bento' || layoutId === 'mocha_ledger'
+      : layoutId === 'sand_bento'
         ? 'scroll-pad-bottom-bar'
         : 'scroll-pad-bottom-float';
 
+  // 层境浮坞（3D 翻牌/折页）与灵动双栏（180° 齿轮咬合/逆旋入位）顶栏设置图标动画完全区分
+  const gearAnimClass =
+    activeView === 'settings' && navAnim.nonce > 0
+      ? layoutId === 'aura_ring'
+        ? navAnim.mode === 'tap'
+          ? 'nav-gear-aura-tap'
+          : 'nav-gear-aura-swipe'
+        : navAnim.mode === 'tap'
+          ? 'nav-gear-horizon-tap'
+          : 'nav-gear-horizon-swipe'
+      : '';
+
   return (
-    <div style={themeStyle} className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center">
+    <div
+      style={themeStyle}
+      data-theme-mode={colorTheme.isDark ? 'dark' : 'light'}
+      className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center"
+    >
       <div className="w-full max-w-lg h-full relative overflow-hidden">
         {!bottomTabHasChinese && (
           <header
-            className="absolute top-0 inset-x-0 z-30 t-header px-4 safe-top pb-2.5 flex items-center justify-between"
-            style={{ borderBottom: layoutId === 'aura_ring' ? 'none' : '1px solid var(--t-border)' }}
+            className="absolute top-0 inset-x-0 z-30 t-header px-4"
+            style={{
+              paddingTop: 'env(safe-area-inset-top, 0px)',
+              borderBottom: 'none',
+            }}
           >
-            <span className="text-sm font-extrabold tracking-tight">{viewTitle}</span>
-            {!hasSettingsInBottomTab && (
-              <button
-                onClick={() => setActiveView('settings')}
-                className={`p-1.5 rounded-full transition ${
-                  activeView === 'settings' ? 't-btn-accent' : 'opacity-65 hover:opacity-100'
-                }`}
-                aria-label="设置"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-            )}
+            <div className="h-10 flex items-center justify-between">
+              <span className="text-sm font-extrabold tracking-tight leading-none">{viewTitle}</span>
+              {!hasSettingsInBottomTab && (
+                <button
+                  type="button"
+                  onClick={() => navigateView('settings', 'tap')}
+                  className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-all ${
+                    activeView === 'settings'
+                      ? 't-pill-soft'
+                      : 'opacity-55 hover:opacity-100'
+                  }`}
+                  style={
+                    activeView === 'settings'
+                      ? {
+                          color: 'var(--t-accent)',
+                          boxShadow:
+                            'inset 0 0 0 1.25px color-mix(in srgb, var(--t-accent) 44%, transparent)',
+                        }
+                      : undefined
+                  }
+                  aria-label="设置"
+                >
+                  {layoutId === 'aura_ring' &&
+                    activeView === 'settings' &&
+                    navAnim.nonce > 0 &&
+                    navAnim.mode === 'tap' && (
+                      <span
+                        key={`gear-ring-${navAnim.nonce}`}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-full nav-tap-aura-ring"
+                        style={{ border: '1.5px solid var(--t-accent)' }}
+                      />
+                    )}
+                  <span
+                    key={activeView === 'settings' ? `gear-${layoutId}-${navAnim.nonce}` : `gear-${layoutId}`}
+                    className={`inline-flex items-center justify-center ${gearAnimClass}`}
+                  >
+                    <Settings
+                      className="w-4 h-4"
+                      strokeWidth={activeView === 'settings' ? 2.25 : 1.9}
+                    />
+                  </span>
+                </button>
+              )}
+            </div>
           </header>
         )}
 
-        <ElasticScrollView
-          resetKey={activeView}
-          scrollKey={activeView}
+        <SwipeablePager
+          tabs={pagerTabs}
+          activeTab={activeView}
+          onChangeTab={navigateView}
+          swipeProgressListenerRef={navSwipeProgressRef}
           savedScrollMap={viewScrollMapRef}
-          className="w-full h-full"
-          innerClassName={`px-4 ${
-            bottomTabHasChinese ? 'scroll-pad-no-header' : 'scroll-pad-top-header'
+          paneInnerClassName={`px-4 ${
+            bottomTabHasChinese ? 'scroll-pad-no-header' : 'scroll-pad-top-header-slim'
           } ${scrollBottomPadClass}`}
-        >
-          {renderMainContent()}
-        </ElasticScrollView>
+          renderPane={renderPane}
+        />
 
-        {/* 1 · 环镜极简：悬浮液态玻璃胶囊底栏（无中文） */}
+        {/* 1 · 层境浮坞 */}
         {layoutId === 'aura_ring' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-full px-3 py-2 flex items-center justify-between w-full max-w-sm"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              {(
-                [
-                  ['home', Home, '今日'],
-                  ['diet', Utensils, '饮食'],
-                ] as const
-              ).map(([k, Icon, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  aria-label={lbl}
-                  className={`p-2.5 rounded-full transition ${
-                    activeView === k ? 't-pill-soft' : 'opacity-50'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </button>
-              ))}
-              <button
-                onClick={() => openDietModal('scan')}
-                className="w-11 h-11 rounded-full t-btn-accent flex items-center justify-center active:scale-95 transition"
-                aria-label="拍照"
-              >
-                <Camera className="w-5 h-5" />
-              </button>
-              {(
-                [
-                  ['exercise', Dumbbell, '运动'],
-                  ['trends', BarChart3, '趋势'],
-                ] as const
-              ).map(([k, Icon, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  aria-label={lbl}
-                  className={`p-2.5 rounded-full transition ${
-                    activeView === k ? 't-pill-soft' : 'opacity-50'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </button>
-              ))}
-            </nav>
-          </div>
+          <AuraRingBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+            onOpenCamera={() => openDietModal('scan')}
+          />
         )}
 
-        {/* 2 · 暖砂律动：液态玻璃 4 键中文底栏（顶栏无中文） */}
+        {/* 2 · 暖砂律动 */}
         {layoutId === 'sand_bento' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-3 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-[26px] px-2 py-1.5 w-full"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    ['home', Home, '今日'],
-                    ['diet', Utensils, '饮食'],
-                    ['trends', BarChart3, '趋势'],
-                    ['settings', Settings, '设置'],
-                  ] as const
-                ).map(([k, Icon, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setActiveView(k)}
-                    className={`flex flex-col items-center gap-0.5 py-1.5 rounded-2xl transition ${
-                      activeView === k ? 't-pill-soft' : 'opacity-60'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span className="text-[10px] font-semibold">{lbl}</span>
-                  </button>
-                ))}
-              </div>
-            </nav>
-          </div>
+          <SandBentoBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+          />
         )}
 
-        {/* 7 · 灵动双栏：分离式悬浮液态玻璃胶囊 + 独立右侧拍照球（无中文） */}
+        {/* 7 · 灵动双栏 */}
         {layoutId === 'horizon_split' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1 safe-bottom flex justify-center">
-            <div className="pointer-events-auto w-full max-w-sm flex items-center gap-2.5">
-              <nav
-                className="flex-1 t-nav rounded-full px-3 py-2 flex items-center justify-around"
-                style={{ border: '1px solid var(--t-border)' }}
-              >
-                {(
-                  [
-                    ['home', Home, '今日'],
-                    ['diet', Utensils, '饮食'],
-                    ['exercise', Dumbbell, '运动'],
-                    ['trends', BarChart3, '趋势'],
-                  ] as const
-                ).map(([k, Icon, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setActiveView(k)}
-                    aria-label={lbl}
-                    className={`p-2 rounded-full transition ${
-                      activeView === k ? 't-pill-soft' : 'opacity-50'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </button>
-                ))}
-              </nav>
-              <button
-                onClick={() => openDietModal('scan')}
-                className="w-12 h-12 rounded-full t-btn-accent flex items-center justify-center shrink-0 active:scale-95 transition"
-                aria-label="拍照"
-              >
-                <Camera className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
+          <HorizonSplitBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+            onOpenCamera={() => openDietModal('scan')}
+          />
         )}
 
-        {/* 8 · 表盘矩阵：悬浮液态玻璃 5 键图标矩阵底栏（顶栏含中文，底栏无中文） */}
+        {/* 8 · 表盘矩阵 */}
         {layoutId === 'card_stack' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-[26px] px-2.5 py-2 grid grid-cols-5 gap-1.5 w-full max-w-md"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              {(
-                [
-                  ['home', Home, '今日'],
-                  ['diet', Utensils, '饮食'],
-                  ['exercise', Dumbbell, '运动'],
-                  ['trends', BarChart3, '趋势'],
-                  ['settings', Settings, '设置'],
-                ] as const
-              ).map(([k, Icon, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  aria-label={lbl}
-                  className={`py-2 rounded-2xl flex items-center justify-center transition ${
-                    activeView === k ? 't-pill-soft' : 'opacity-55'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </button>
-              ))}
-            </nav>
-          </div>
+          <CardStackBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+          />
         )}
 
-        {/* 5 · 焦糖手账：悬浮液态玻璃 3 键中文底栏（顶栏无中文） */}
-        {layoutId === 'mocha_ledger' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-6 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-[26px] px-2 py-1.5 w-full max-w-sm"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    ['home', Home, '手账'],
-                    ['trends', BarChart3, '趋势'],
-                    ['settings', Settings, '设置'],
-                  ] as const
-                ).map(([k, Icon, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setActiveView(k)}
-                    className={`flex flex-col items-center gap-0.5 py-1.5 rounded-2xl transition ${
-                      activeView === k ? 't-pill-soft' : 'opacity-60'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span className="text-[10px] font-bold">{lbl}</span>
-                  </button>
-                ))}
-              </div>
-            </nav>
-          </div>
-        )}
-
-        {/* 6 · 暮灰四环：悬浮液态玻璃圆点底栏（无中文） */}
+        {/* 6 · 暮灰四环 */}
         {layoutId === 'carbon_focus' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-5 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-2xl px-4 py-2.5 flex items-center justify-between w-full max-w-sm"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              {(
-                [
-                  ['home', Home, '今日'],
-                  ['diet', Utensils, '饮食'],
-                  ['exercise', Dumbbell, '运动'],
-                  ['trends', BarChart3, '趋势'],
-                  ['settings', Settings, '设置'],
-                ] as const
-              ).map(([k, Icon, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setActiveView(k)}
-                  aria-label={lbl}
-                  className="flex flex-col items-center gap-1 px-2"
-                  style={{ color: activeView === k ? 'var(--t-accent)' : 'var(--t-text-muted)' }}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span
-                    className="w-1 h-1 rounded-full transition"
-                    style={{ backgroundColor: activeView === k ? 'var(--t-accent)' : 'transparent' }}
-                  />
-                </button>
-              ))}
-            </nav>
-          </div>
+          <CarbonFocusBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+          />
         )}
 
-        {/* 9 · 素简清单：悬浮液态玻璃纯文字底栏（顶栏无中文） */}
+        {/* 9 · 素简清单 */}
         {layoutId === 'zen_list' && (
-          <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-5 pb-1 safe-bottom flex justify-center">
-            <nav
-              className="pointer-events-auto t-nav rounded-full px-5 py-2.5 w-full max-w-sm"
-              style={{ border: '1px solid var(--t-border)' }}
-            >
-              <div className="flex items-center justify-around text-xs tracking-widest">
-                {(
-                  [
-                    ['home', '今日'],
-                    ['diet', '饮食'],
-                    ['trends', '趋势'],
-                    ['settings', '设置'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setActiveView(k)}
-                    className={`pb-0.5 transition ${activeView === k ? 'font-bold' : 'opacity-50'}`}
-                    style={{
-                      borderBottom:
-                        activeView === k ? '1.5px solid var(--t-accent)' : '1.5px solid transparent',
-                    }}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </nav>
-          </div>
+          <ZenListBottomNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+          />
         )}
       </div>
       {modals}

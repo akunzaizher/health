@@ -130,3 +130,83 @@ test('stepReconciler blocks false-reboot boot-counter dumps, cross-day historica
   });
   assert.equal(ledger.dailyTotals['2026-12-10'], 0);
 });
+
+test('stepReconciler preserves full-day closed-app steps after pre-midnight anchor, idle midnight rollover, and late-night anchor', () => {
+  // 1. Pre-midnight checkpoint at 23:55 -> app closed all next day until 18:00 with +14,800 steps
+  const day1PreMidnight = new Date(2026, 11, 9, 23, 55, 0).getTime();
+  const day2Evening = new Date(2026, 11, 10, 18, 0, 0).getTime();
+  let ledger: HardwareStepLedgerState = advanceHardwareStepLedger(null, {
+    rawCounter: 20_000,
+    bootElapsedMs: 100_000_000,
+    dateKey: '2026-12-09',
+    wallTimeMs: day1PreMidnight,
+    bootCount: 5,
+  });
+  ledger = advanceHardwareStepLedger(ledger, {
+    rawCounter: 34_800,
+    bootElapsedMs: 165_100_000,
+    dateKey: '2026-12-10',
+    wallTimeMs: day2Evening,
+    bootCount: 5,
+  });
+  assert.equal(ledger.dailyTotals['2026-12-10'], 14_800);
+
+  // 2. Idle midnight snapshot at 00:00:15 (0 steps while sleeping) anchors new day so 18,000 closed-app steps count
+  const day3Midnight = new Date(2026, 11, 11, 0, 0, 15).getTime();
+  const day3Night = new Date(2026, 11, 11, 20, 30, 0).getTime();
+  ledger = advanceHardwareStepLedger(ledger, {
+    rawCounter: 34_800, // unchanged while sleeping
+    bootElapsedMs: 186_715_000,
+    dateKey: '2026-12-11',
+    wallTimeMs: day3Midnight,
+    bootCount: 5,
+  });
+  assert.equal(ledger.lastDateKey, '2026-12-11');
+  ledger = advanceHardwareStepLedger(ledger, {
+    rawCounter: 52_800,
+    bootElapsedMs: 260_500_000,
+    dateKey: '2026-12-11',
+    wallTimeMs: day3Night,
+    bootCount: 5,
+  });
+  assert.equal(ledger.dailyTotals['2026-12-11'], 18_000);
+
+  // 3. Late-night anchor (22:30) -> next afternoon 15:00 with +7,500 steps credits today
+  const day4LateNight = new Date(2026, 11, 12, 22, 30, 0).getTime();
+  const day5Afternoon = new Date(2026, 11, 13, 15, 0, 0).getTime();
+  let lateLedger: HardwareStepLedgerState = advanceHardwareStepLedger(null, {
+    rawCounter: 10_000,
+    bootElapsedMs: 50_000_000,
+    dateKey: '2026-12-12',
+    wallTimeMs: day4LateNight,
+    bootCount: 7,
+  });
+  lateLedger = advanceHardwareStepLedger(lateLedger, {
+    rawCounter: 17_500,
+    bootElapsedMs: 109_400_000,
+    dateKey: '2026-12-13',
+    wallTimeMs: day5Afternoon,
+    bootCount: 7,
+  });
+  assert.equal(lateLedger.dailyTotals['2026-12-13'], 7_500);
+
+  // 4. Late-night anchor (22:30) -> 00:15 next morning with +5,000 steps does NOT pollute today
+  const day6LateNight = new Date(2026, 11, 14, 22, 30, 0).getTime();
+  const day7EarlyMorning = new Date(2026, 11, 15, 0, 15, 0).getTime();
+  let guardLedger: HardwareStepLedgerState = advanceHardwareStepLedger(null, {
+    rawCounter: 10_000,
+    bootElapsedMs: 50_000_000,
+    dateKey: '2026-12-14',
+    wallTimeMs: day6LateNight,
+    bootCount: 7,
+  });
+  guardLedger = advanceHardwareStepLedger(guardLedger, {
+    rawCounter: 15_000,
+    bootElapsedMs: 56_300_000,
+    dateKey: '2026-12-15',
+    wallTimeMs: day7EarlyMorning,
+    bootCount: 7,
+  });
+  assert.equal(guardLedger.dailyTotals['2026-12-15'], 0);
+  assert.equal(guardLedger.dailyTotals['2026-12-14'], 5_000);
+});

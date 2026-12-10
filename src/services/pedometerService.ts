@@ -494,10 +494,13 @@ export async function startRealtimePedometer(
   if (nativeBridge) {
     setSavedPedometerEnabled(true);
     let stopped = false;
+    let wasHidden = false;
     let activeMode: PedometerSensorMode = nativeBridge.sensorMode;
     let lastActivity: GaitActivityType = 'idle';
     let lastCadenceSpm = 0;
     let lastSyncAt = 0;
+    let inFlightSync: Promise<void> | null = null;
+    let pendingForcedSync = false;
 
     const buildNativeTelemetry = (warning?: string | null): PedometerTelemetry => ({
       activity: lastActivity,
@@ -522,17 +525,30 @@ export async function startRealtimePedometer(
       onTelemetry?.(buildNativeTelemetry());
     };
 
-    const runSync = async (force = false) => {
+    const runSync = async (force = false): Promise<void> => {
       if (stopped || typeof nativeBridge.sync !== 'function') return;
+      if (inFlightSync) {
+        if (force) pendingForcedSync = true;
+        return inFlightSync;
+      }
       const now = Date.now();
       if (!force && now - lastSyncAt < 800) return;
       lastSyncAt = now;
-      try {
-        const res = await nativeBridge.sync();
-        applySyncResult(res);
-      } catch {
-        // 静默忽略单次同步异常，下次恢复重试
-      }
+      inFlightSync = (async () => {
+        try {
+          const res = await nativeBridge.sync?.();
+          applySyncResult(res);
+        } catch {
+          // 静默忽略单次同步异常，下次恢复重试
+        } finally {
+          inFlightSync = null;
+          if (pendingForcedSync && !stopped) {
+            pendingForcedSync = false;
+            void runSync(true);
+          }
+        }
+      })();
+      return inFlightSync;
     };
 
     let detachNativeListener: (() => void) | undefined;
@@ -543,7 +559,10 @@ export async function startRealtimePedometer(
         if (typeof ev.cadenceSpm === 'number') lastCadenceSpm = ev.cadenceSpm;
 
         const tel = buildNativeTelemetry();
-        if (ev.date && typeof ev.todaySteps === 'number' && ev.todaySteps > 0) {
+        if (ev.dailySteps && Object.keys(ev.dailySteps).length > 0) {
+          options?.onDailyStepsSync?.(ev.dailySteps);
+          onTelemetry?.(tel);
+        } else if (ev.date && typeof ev.todaySteps === 'number' && ev.todaySteps > 0) {
           options?.onDailyStepsSync?.({ [ev.date]: ev.todaySteps });
           onTelemetry?.(tel);
         } else if (typeof ev.delta === 'number' && ev.delta > 0) {
@@ -573,30 +592,55 @@ export async function startRealtimePedometer(
     const onVisibility = () => {
       if (stopped) return;
       if (document.visibilityState === 'hidden') {
+        wasHidden = true;
         options?.onBeforeHide?.();
       } else if (document.visibilityState === 'visible') {
-        void runSync(false);
+        // 从后台返回前台时必须强制同步一次，绝不被紧邻的 focus 节流吞掉
+        const shouldForce = wasHidden;
+        wasHidden = false;
+        void runSync(shouldForce);
       }
     };
     const onPageHide = () => {
-      if (!stopped) options?.onBeforeHide?.();
+      if (stopped) return;
+      wasHidden = true;
+      options?.onBeforeHide?.();
     };
-    const onPageShow = () => {
-      if (!stopped) void runSync(false);
+    const onPageShow = (ev?: PageTransitionEvent) => {
+      if (stopped) return;
+      const shouldForce = Boolean(ev?.persisted) || wasHidden;
+      wasHidden = false;
+      void runSync(shouldForce);
     };
     const onFocus = () => {
-      if (!stopped) void runSync(false);
+      if (stopped) return;
+      const shouldForce = wasHidden;
+      wasHidden = false;
+      void runSync(shouldForce);
+    };
+    const onNativeResume = () => {
+      if (stopped) return;
+      wasHidden = false;
+      void runSync(true);
     };
     const onNet = () => {
       if (!stopped) onTelemetry?.(buildNativeTelemetry());
     };
 
     document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('resume', onNativeResume);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('focus', onFocus);
     window.addEventListener('online', onNet);
     window.addEventListener('offline', onNet);
+
+    // 前台低频对账心跳（每 30 秒），兜底某些机型亮屏后未派发 visibilitychange 的硬件增量同步
+    const nativeHeartbeatTimer = window.setInterval(() => {
+      if (!stopped && document.visibilityState === 'visible') {
+        void runSync(false);
+      }
+    }, 30_000);
 
     return {
       syncNow: async () => {
@@ -612,7 +656,9 @@ export async function startRealtimePedometer(
       },
       stop: (_stopOpts?: PedometerStopOptions) => {
         stopped = true;
+        window.clearInterval(nativeHeartbeatTimer);
         document.removeEventListener('visibilitychange', onVisibility);
+        document.removeEventListener('resume', onNativeResume);
         window.removeEventListener('pagehide', onPageHide);
         window.removeEventListener('pageshow', onPageShow);
         window.removeEventListener('focus', onFocus);
@@ -648,8 +694,12 @@ export async function startRealtimePedometer(
   let wasHidden = false;
   let sensorMode: PedometerSensorMode = 'devicemotion';
   let sensorWarning: string | null = null;
-  let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+  let wakeLockSentinel: {
+    release: () => Promise<void>;
+    addEventListener?: (ev: string, cb: () => void) => void;
+  } | null = null;
   let lastTelPush = 0;
+  let lastStallRecoveryAtMs = 0;
 
   let accelSensor: GenericSensorLike | null = null;
   let accelReadingHandler: (() => void) | null = null;
@@ -691,14 +741,30 @@ export async function startRealtimePedometer(
   const requestWakeLock = async () => {
     try {
       const nav = navigator as unknown as {
-        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        wakeLock?: {
+          request: (type: 'screen') => Promise<{
+            release: () => Promise<void>;
+            addEventListener?: (ev: string, cb: () => void) => void;
+          }>;
+        };
       };
       if (nav.wakeLock && document.visibilityState === 'visible' && !stopped) {
         if (wakeLockSentinel) {
           void wakeLockSentinel.release().catch(() => {});
           wakeLockSentinel = null;
         }
-        wakeLockSentinel = await nav.wakeLock.request('screen');
+        const sentinel = await nav.wakeLock.request('screen');
+        if (stopped) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockSentinel = sentinel;
+        sentinel.addEventListener?.('release', () => {
+          if (wakeLockSentinel === sentinel) {
+            wakeLockSentinel = null;
+            pushTelemetry(true);
+          }
+        });
         pushTelemetry(true);
       }
     } catch {
@@ -964,9 +1030,22 @@ export async function startRealtimePedometer(
   void requestWakeLock();
   attachWebSensor();
 
-  // 空闲归零状态心跳（停步 2 秒后更新 UI 步态显示回“待机”）
+  // 空闲归零状态心跳 + 前台传感器静默停滞看门狗（避免锁屏/遮罩后未触发 visibilitychange 导致传感器永久僵死）
   const idleCheckTimer = window.setInterval(() => {
-    if (!stopped) pushTelemetry(true);
+    if (stopped) return;
+    if (
+      document.visibilityState === 'visible' &&
+      receivedAnyEvent &&
+      lastEventAtMs > 0
+    ) {
+      const nowPerf = performance.now();
+      if (nowPerf - lastEventAtMs > 5000 && nowPerf - lastStallRecoveryAtMs > 12_000) {
+        lastStallRecoveryAtMs = nowPerf;
+        recoverWebSensor();
+        return;
+      }
+    }
+    pushTelemetry(true);
   }, 1500);
 
   return {

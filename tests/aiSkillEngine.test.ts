@@ -30,6 +30,10 @@ import {
   analyzeFoodPhoto,
   analyzeWaterPhoto,
   callMultimodalModel,
+  extractJson,
+  extractJsonObjectsSalvage,
+  isRelevantGlobalFoodHit,
+  sanitizeAndVerifyAiNutrition,
   searchFoodNutritionWithAI,
 } from '../src/services/visionService';
 import { verifyCountryStandardsWithAI } from '../src/services/standardVerifierService';
@@ -710,6 +714,152 @@ test('peak/off-peak router, cost circuit breaker, and two-stage web_search with 
     assert.equal(capturedCalls[1].hasTools, false);
     assert.equal(capturedCalls[2].maxTokens, 450);
     assert.equal(capturedCalls[2].effort, 'high');
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+    resetAiUsageTelemetryForTests();
+  }
+});
+
+test('AI query handles HTTP 422 fallback, truncated JSON salvage, low-tier disableThinking retry, new store/brand recognition, and kJ/macro verification', async () => {
+  resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+  const settings: VisionApiSettings = {
+    activeModelId: DEEPSEEK_MODEL.id,
+    models: [DEEPSEEK_MODEL],
+    enableOpenFoodFacts: false,
+  };
+
+  try {
+    // 1. Progressive HTTP 422 compat fallback (tools -> response_format -> succeeds cleanly)
+    let calls422 = 0;
+    const seenBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenBodies.push(body);
+      calls422++;
+      if (calls422 === 1) {
+        return new Response(JSON.stringify({ detail: 'Unprocessable Entity' }), { status: 422 });
+      }
+      if (calls422 === 2) {
+        return new Response(JSON.stringify({ detail: 'Unprocessable Entity' }), { status: 422 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content:
+                  '{"r":[{"n":"东阿阿胶 阿胶枣","b":"东阿阿胶","ek":"b","sc":"零食","src":"官方成分表","gi":"h","k":318,"p":2.4,"c":74.5,"f":0.8,"na":45,"g":30,"hg":25,"h":"3颗约30g"}]}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const jujube = await searchFoodNutritionWithAI('阿胶枣', 'all', settings);
+    assert.equal(jujube.length, 1);
+    assert.equal(jujube[0].brand, '东阿阿胶');
+    assert.equal(jujube[0].brandKind, 'brand');
+    assert.equal(jujube[0].subCategory, '零食');
+    assert.equal(jujube[0].dataSource, '官方成分表');
+    assert.equal(calls422, 3);
+    assert.equal('tools' in seenBodies[0], true);
+    assert.equal('tools' in seenBodies[1], false);
+    assert.equal('response_format' in seenBodies[1], true);
+    assert.equal('response_format' in seenBodies[2], false);
+
+    // 2. Low-tier length truncation retries with thinking disabled, and new brand returns multiple representative SKUs
+    resetModelParamCompatForTests();
+    let xdjCalls = 0;
+    const xdjBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      xdjBodies.push(body);
+      xdjCalls++;
+      if (xdjCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'length', message: { content: '{"r":[{"n":"小当家 干脆面' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content:
+                  '{"r":[{"n":"小当家 干脆面（香葱味）","b":"小当家","ek":"b","sc":"零食","src":"官方成分表","gi":"h","k":476,"p":9.2,"c":60.5,"f":21.6,"na":980,"g":28,"hg":28,"h":"1袋28g"},{"n":"小当家 干脆面（烧烤味）","b":"小当家","ek":"b","sc":"零食","src":"官方成分表","gi":"h","k":482,"p":9.0,"c":59.8,"f":22.4,"na":1020,"g":28,"hg":28,"h":"1袋28g"}]}',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const xdj = await searchFoodNutritionWithAI('小当家', 'all', settings);
+    assert.equal(xdj.length, 2);
+    assert.equal(xdj[0].brand, '小当家');
+    assert.equal(xdj[0].brandKind, 'brand');
+    assert.equal(xdj[0].subCategory, '零食');
+    assert.equal(xdjCalls, 2);
+    assert.deepEqual(xdjBodies[1].thinking, { type: 'disabled' });
+
+    // 3. Truncated array salvage + trailing comma JSON repair
+    const salvaged = extractJsonObjectsSalvage<{ n?: string; k?: number }>(
+      '{"r":[{"n":"山野茶室 桂花乌龙","k":42},{"n":"山野茶室 茉莉轻乳","k":58},{"n":"半截未闭合'
+    );
+    assert.equal(salvaged.length, 2);
+    assert.equal(salvaged[1].n, '山野茶室 茉莉轻乳');
+    assert.deepEqual(extractJson<{ a: number }>('```json\n{"a":1,}\n```'), { a: 1 });
+
+    // 4. kJ mistaken as kcal auto-correction + macro energy inconsistency warning
+    const kjFix = sanitizeAndVerifyAiNutrition({
+      kcal: 1992,
+      protein: 9.2,
+      carbs: 60.5,
+      fat: 21.6,
+      name: '干脆面',
+    });
+    assert.ok(kjFix.per100g.kcal > 470 && kjFix.per100g.kcal < 482);
+    assert.equal(kjFix.energyWarning, false);
+
+    const mismatched = sanitizeAndVerifyAiNutrition({
+      kcal: 50,
+      protein: 10,
+      carbs: 50,
+      fat: 20,
+      name: '某糕点',
+    });
+    assert.equal(mismatched.energyWarning, true);
+
+    // 5. CJK query must not be hijacked by unrelated English Open Food Facts items
+    assert.equal(
+      isRelevantGlobalFoodHit(
+        {
+          id: 'off-1',
+          name: 'Red Dates Candy',
+          category: '包装零食',
+          mealScopes: ['snack'],
+          per100g: { kcal: 320, protein: 2, carbs: 75, fat: 1 },
+          defaultServingG: 30,
+        },
+        '阿胶枣'
+      ),
+      false
+    );
   } finally {
     globalThis.fetch = prevFetch;
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
