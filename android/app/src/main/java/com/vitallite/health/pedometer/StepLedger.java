@@ -42,8 +42,12 @@ public final class StepLedger {
     private static final int BURST_ALLOWANCE_STEPS = 120;
     private static final long NEAR_MIDNIGHT_WINDOW_MS = 30L * 60_000L; // 昨日 23:30 后
     private static final long LATE_NIGHT_WINDOW_MS = 2L * 3600_000L; // 昨日 22:00 后
+    private static final long EVENING_WINDOW_MS = 6L * 3600_000L; // 昨日 18:00 后
+    private static final long YESTERDAY_SLEEP_BEFORE_MIDNIGHT_MS = 90L * 60_000L; // 昨日 22:30
+    private static final long TODAY_WAKE_AFTER_MIDNIGHT_MS = 6L * 3600_000L + 30L * 60_000L; // 今日 06:30
     private static final long OVERNIGHT_DIRECT_MAX_STEPS = 4_000L;
     private static final long OVERNIGHT_EXTENDED_MAX_STEPS = 12_000L;
+    private static final long EVENING_SPLIT_MAX_STEPS = 8_000L;
     private static final long EXTENDED_DAYTIME_MIN_MS = 4L * 3600_000L;
 
     public static final class StepUpdateResult {
@@ -260,14 +264,55 @@ public final class StepLedger {
                             }
                         }
                     } else {
-                        // 服务早在昨日白天/傍晚即被系统回收且未触发夜间锚定：将未同步的历史增量补回昨日，今日从新基线干净起计
-                        int histAdd = (int) Math.min(rawDelta, MAX_SINGLE_DELTA);
-                        if (lastDate != null && !lastDate.isEmpty() && histAdd > 0) {
-                            int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
-                            dailyMap.put(lastDate, Math.min(MAX_DAILY_STEPS, prevLast + histAdd));
-                        }
-                        if (!dailyMap.containsKey(todayKey)) {
-                            dailyMap.put(todayKey, 0);
+                        // 极端 ROM 整夜冻结了全部后台检查点且上次同步在昨日傍晚（18:00~22:00）：
+                        // 若今日已进入日间活动时段且增量温和（<= 8,000），按昨日晚间活跃时长与今日清醒活跃时长加权分摊，
+                        // 避免完全退出后台跨夜后今日步数被全额误归昨日而显示 0。
+                        boolean anchoredEvening = msBeforeMidnight <= EVENING_WINDOW_MS;
+                        long activeYesterdayMs =
+                            (lastWallMs > 0L && lastWallMs < todayStartMs)
+                                ? Math.max(
+                                    0L,
+                                    (todayStartMs - YESTERDAY_SLEEP_BEFORE_MIDNIGHT_MS) - lastWallMs
+                                )
+                                : 0L;
+                        long activeTodayMs = Math.max(
+                            0L,
+                            nowWallMs - (todayStartMs + TODAY_WAKE_AFTER_MIDNIGHT_MS)
+                        );
+                        if (
+                            anchoredEvening &&
+                            rawDelta <= EVENING_SPLIT_MAX_STEPS &&
+                            activeTodayMs > 0L
+                        ) {
+                            long totalActiveMs = activeYesterdayMs + activeTodayMs;
+                            long estimatedToday =
+                                totalActiveMs > 0L
+                                    ? Math.round(
+                                        (double) rawDelta *
+                                        ((double) activeTodayMs / (double) totalActiveMs)
+                                    )
+                                    : rawDelta;
+                            long cap = maxPlausibleDelta(msSinceMidnight);
+                            todayDelta = (int) Math.min(Math.max(0L, estimatedToday), cap);
+                            int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
+                            dailyMap.put(todayKey, Math.min(MAX_DAILY_STEPS, prevToday + todayDelta));
+
+                            long histRemain = Math.max(0L, rawDelta - todayDelta);
+                            int histAdd = (int) Math.min(histRemain, MAX_SINGLE_DELTA);
+                            if (lastDate != null && !lastDate.isEmpty() && histAdd > 0) {
+                                int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
+                                dailyMap.put(lastDate, Math.min(MAX_DAILY_STEPS, prevLast + histAdd));
+                            }
+                        } else {
+                            // 服务早在昨日白天即被系统回收且增量过大：将历史块补回昨日，今日从新基线干净起计
+                            int histAdd = (int) Math.min(rawDelta, MAX_SINGLE_DELTA);
+                            if (lastDate != null && !lastDate.isEmpty() && histAdd > 0) {
+                                int prevLast = dailyMap.containsKey(lastDate) ? dailyMap.get(lastDate) : 0;
+                                dailyMap.put(lastDate, Math.min(MAX_DAILY_STEPS, prevLast + histAdd));
+                            }
+                            if (!dailyMap.containsKey(todayKey)) {
+                                dailyMap.put(todayKey, 0);
+                            }
                         }
                     }
                 } else {

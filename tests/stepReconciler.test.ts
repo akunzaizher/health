@@ -209,4 +209,32 @@ test('stepReconciler preserves full-day closed-app steps after pre-midnight anch
   });
   assert.equal(guardLedger.dailyTotals['2026-12-15'], 0);
   assert.equal(guardLedger.dailyTotals['2026-12-14'], 5_000);
+
+  // 5. Extreme OEM ROM froze overnight alarms after evening exit (19:25 -> next morning 10:40, +2,000 steps):
+  //    waking-window split attributes daytime share to today instead of zeroing out today
+  const day8EveningExit = new Date(2026, 11, 16, 19, 25, 0).getTime();
+  const day9MorningOpen = new Date(2026, 11, 17, 10, 40, 0).getTime();
+  let eveningLedger: HardwareStepLedgerState = advanceHardwareStepLedger(null, {
+    rawCounter: 10_000,
+    bootElapsedMs: 50_000_000,
+    dateKey: '2026-12-16',
+    wallTimeMs: day8EveningExit,
+    bootCount: 9,
+  });
+  eveningLedger = advanceHardwareStepLedger(eveningLedger, {
+    rawCounter: 12_000,
+    bootElapsedMs: 104_900_000,
+    dateKey: '2026-12-17',
+    wallTimeMs: day9MorningOpen,
+    bootCount: 9,
+  });
+  assert.ok(
+    eveningLedger.dailyTotals['2026-12-17'] >= 1000 &&
+      eveningLedger.dailyTotals['2026-12-17'] <= 1300,
+    `expected waking-window split ~1149, got ${eveningLedger.dailyTotals['2026-12-17']}`
+  );
+  assert.equal(
+    eveningLedger.dailyTotals['2026-12-16'] + eveningLedger.dailyTotals['2026-12-17'],
+    2_000
+  );
 });

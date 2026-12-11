@@ -25,6 +25,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import com.vitallite.health.MainActivity;
 import com.vitallite.health.R;
@@ -33,12 +34,15 @@ import java.util.Calendar;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Android 硬件计步健康前台服务（START_STICKY + FOREGROUND_SERVICE_TYPE_HEALTH）：
- * - 优先监听系统低功耗硬件计步协处理器 Sensor.TYPE_STEP_COUNTER（显式 maxReportLatencyUs=0 降低批处理延迟，
- *   无此硬件的极少数机型回退 TYPE_STEP_DETECTOR）；
- * - 退回桌面、锁屏、亮屏解锁、跨零点或划掉后台卡片后，通过前台服务 + 非 FGS 依赖的定时硬件快照双重保障持续记账；
- * - 即使在 Android 12-16 限制后台拉起前台服务或极端省电模式强杀服务的情况下，
- *   2 小时周期检查点 + 23:55 午夜前锚定 + 00:00:15 零点切换 + 重开即时快照仍能完整无损补齐全部步数。
+ * Android 硬件计步健康前台服务（融合 j4velin/Pedometer + TodayStepCounter + NikhilKain/stride 核心机制）：
+ * - 监听硬件协处理器 Sensor.TYPE_STEP_COUNTER（maxReportLatencyUs=0），并在存在 TYPE_STEP_DETECTOR 时借其触发即时 flush()；
+ * - 使用矢量单色状态栏小图标 ic_stat_steps + ServiceCompat.startForeground(FOREGROUND_SERVICE_TYPE_HEALTH)，
+ *   杜绝 Android 14-16 因 Adaptive Icon 引发静默 startForeground 失败；
+ * - 组合四重后台保活与落盘防线：
+ *   1. stopWithTask="false" + onTaskRemoved 500ms PendingIntent.getForegroundService 直拉恢复（j4velin/Pedometer）；
+ *   2. ACTION_TIME_TICK 分钟级跨零点监测 + ACTION_SHUTDOWN 关机前同步落盘（TodayStepCounter + j4velin/Pedometer）；
+ *   3. 每小时/零点 PendingIntent.getForegroundService 重绑刷新 + 23:55/00:00:15/2h AlarmManager 硬件快照；
+ *   4. Jetpack WorkManager 15 分钟周期无 FGS 依赖硬件快照检查点（NikhilKain/stride）。
  */
 public class StepCounterForegroundService extends Service implements SensorEventListener2 {
 
@@ -66,8 +70,10 @@ public class StepCounterForegroundService extends Service implements SensorEvent
     private static final int MIDNIGHT_REQ_CODE = 4111;
     private static final int PRE_MIDNIGHT_REQ_CODE = 4112;
     private static final int PERIODIC_REQ_CODE = 4113;
+    private static final int DIRECT_FGS_RESTART_REQ_CODE = 4114;
+    private static final int HOURLY_FGS_WAKE_REQ_CODE = 4115;
     private static final long PERIODIC_CHECKPOINT_INTERVAL_MS = 2L * 3600_000L;
-    private static final long SNAPSHOT_TIMEOUT_MS = 1500L;
+    private static final long SNAPSHOT_TIMEOUT_MS = 2500L;
 
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
     private static volatile boolean sRunning = false;
@@ -81,33 +87,41 @@ public class StepCounterForegroundService extends Service implements SensorEvent
     private boolean registered = false;
     private boolean dateReceiverRegistered = false;
     private boolean explicitlyStopped = false;
+    private String lastObservedDateKey = "";
     private long lastStepEventMs = 0L;
+    private long lastDetectorFlushMs = 0L;
     private long lastHardwareCallbackMs = 0L;
     private long lastNotificationUpdateMs = 0L;
     private int lastNotifiedSteps = -1;
 
-    private final BroadcastReceiver dateChangeReceiver = new BroadcastReceiver() {
+    private final BroadcastReceiver systemEventReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String act = intent != null ? intent.getAction() : null;
+            if (act == null) return;
+
+            if (Intent.ACTION_SHUTDOWN.equals(act)) {
+                // 关机前立即冲刷并同步 commit 当前开机累计步数，避免重启硬件归零丢失当日步数
+                flushRunningServiceSafely();
+                captureHardwareSnapshot(StepCounterForegroundService.this, true, null);
+                return;
+            }
+
+            if (Intent.ACTION_TIME_TICK.equals(act)) {
+                String currentDayKey = StepLedger.getTodayDateKey();
+                if (!currentDayKey.equals(lastObservedDateKey)) {
+                    lastObservedDateKey = currentDayKey;
+                    onDayBoundaryCrossed();
+                }
+                return;
+            }
+
             if (
                 Intent.ACTION_DATE_CHANGED.equals(act) ||
                 Intent.ACTION_TIMEZONE_CHANGED.equals(act)
             ) {
-                // 跨零点/切时区时即使用户在熟睡（0 新步）也必须主动做一次全新硬件快照，
-                // 避免 flush() 无回调导致 KEY_LAST_DATE 停留在昨日、次日晨间步数被误归昨日
-                captureHardwareSnapshot(
-                    StepCounterForegroundService.this,
-                    true,
-                    res -> {
-                        lastNotifiedSteps = -1;
-                        updateNotificationIfNeeded(
-                            StepLedger.getTodaySteps(StepCounterForegroundService.this)
-                        );
-                    }
-                );
-                reRegisterSensor();
-                scheduleAllCheckpoints(StepCounterForegroundService.this);
+                lastObservedDateKey = StepLedger.getTodayDateKey();
+                onDayBoundaryCrossed();
                 return;
             }
 
@@ -132,6 +146,20 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         }
     };
 
+    private void onDayBoundaryCrossed() {
+        captureHardwareSnapshot(
+            this,
+            true,
+            res -> {
+                lastNotifiedSteps = -1;
+                updateNotificationIfNeeded(StepLedger.getTodaySteps(this));
+            }
+        );
+        reRegisterSensor();
+        scheduleAllCheckpoints(this);
+        scheduleHourlyServiceWakeup(this);
+    }
+
     public static boolean isRunning() {
         return sRunning;
     }
@@ -149,7 +177,7 @@ public class StepCounterForegroundService extends Service implements SensorEvent
 
     /**
      * 触发一次全新的硬件 TYPE_STEP_COUNTER 即时快照并落盘（无需前台服务运行，亦不依赖已有监听是否被厂商冻结）：
-     * - 根据 Android Sensor HAL 规范，TYPE_STEP_COUNTER 注册新监听后会立即回吐当前累计开机步数，
+     * - TYPE_STEP_COUNTER 注册新监听后会立即回吐当前累计开机步数，
      *   即使自上次读数以来走了 0 步（如凌晨跨零点熟睡期间）也能可靠锚定新日期基线；
      * - 同步刷新运行中前台服务的 FIFO 与通知栏，若检测到前台服务监听停滞则自动重绑。
      */
@@ -268,8 +296,18 @@ public class StepCounterForegroundService extends Service implements SensorEvent
     public static void refreshNotificationStepsSafely(int todaySteps) {
         StepCounterForegroundService svc = sInstance.get();
         if (svc != null) {
-            svc.lastNotifiedSteps = -1;
-            svc.updateNotificationIfNeeded(todaySteps);
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                svc.lastNotifiedSteps = -1;
+                svc.updateNotificationIfNeeded(todaySteps);
+            } else {
+                sMainHandler.post(() -> {
+                    StepCounterForegroundService current = sInstance.get();
+                    if (current != null) {
+                        current.lastNotifiedSteps = -1;
+                        current.updateNotificationIfNeeded(todaySteps);
+                    }
+                });
+            }
         }
     }
 
@@ -299,7 +337,7 @@ public class StepCounterForegroundService extends Service implements SensorEvent
             }
             return true;
         } catch (Throwable ignored) {
-            // Android 12-16 在后台可能抛出 ForegroundServiceStartNotAllowedException，交由快照检查点兜底
+            // Android 12-16 在后台可能抛出 ForegroundServiceStartNotAllowedException，交由 WorkManager + 快照检查点兜底
             return false;
         }
     }
@@ -320,13 +358,12 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
             stepCounterSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
-            if (stepCounterSensor == null) {
-                stepDetectorSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
-            }
+            stepDetectorSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
         }
+        lastObservedDateKey = StepLedger.getTodayDateKey();
         createNotificationChannel();
         sInstance = new WeakReference<>(this);
-        registerDateChangeReceiver();
+        registerSystemEventReceiver();
     }
 
     @Override
@@ -352,7 +389,9 @@ public class StepCounterForegroundService extends Service implements SensorEvent
 
         explicitlyStopped = false;
         sRunning = true;
-        ensureSensorRegistered();
+        lastObservedDateKey = StepLedger.getTodayDateKey();
+        // 每次 onStartCommand（含每小时唤醒）主动重绑硬件监听，强制触发一次最新读数并唤醒被省电策略休眠的监听
+        reRegisterSensor();
         if (ACTION_FLUSH.equals(action)) {
             flushRunningServiceSafely();
             captureHardwareSnapshot(
@@ -362,17 +401,21 @@ public class StepCounterForegroundService extends Service implements SensorEvent
             );
         }
         scheduleAllCheckpoints(this);
+        scheduleHourlyServiceWakeup(this);
+        StepCheckpointWorker.schedule(this);
         return START_STICKY;
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
-        // 用户从最近任务划掉应用前先立刻冲刷并同步落盘当前硬件步数，同时调度自恢复与全套后台检查点
+        // 划掉后台卡片前立即同步落盘当前步数，并同时启用 Direct FGS 500ms 自拉（j4velin）+ 广播快照 + WorkManager
         if (StepLedger.isEnabled(this) && hasActivityPermission(this)) {
             flushRunningServiceSafely();
             captureHardwareSnapshot(this, true, null);
+            StepCheckpointWorker.schedule(this);
             scheduleAllCheckpoints(this);
+            scheduleDirectForegroundRestart(this, 500L);
             scheduleRestartAlarm(this, 1500L);
         }
     }
@@ -381,27 +424,30 @@ public class StepCounterForegroundService extends Service implements SensorEvent
     public void onDestroy() {
         super.onDestroy();
         flushRunningServiceSafely();
-        unregisterDateChangeReceiver();
+        unregisterSystemEventReceiver();
         unregisterSensor();
         sInstance = new WeakReference<>(null);
         sRunning = false;
         if (!explicitlyStopped && StepLedger.isEnabled(this) && hasActivityPermission(this)) {
+            StepCheckpointWorker.schedule(this);
             scheduleAllCheckpoints(this);
         }
     }
 
-    private void registerDateChangeReceiver() {
+    private void registerSystemEventReceiver() {
         if (dateReceiverRegistered) return;
         try {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_DATE_CHANGED);
             filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            filter.addAction(Intent.ACTION_TIME_TICK);
+            filter.addAction(Intent.ACTION_SHUTDOWN);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(dateChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                registerReceiver(systemEventReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {
-                registerReceiver(dateChangeReceiver, filter);
+                registerReceiver(systemEventReceiver, filter);
             }
             dateReceiverRegistered = true;
         } catch (Exception ignored) {
@@ -409,10 +455,10 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         }
     }
 
-    private void unregisterDateChangeReceiver() {
+    private void unregisterSystemEventReceiver() {
         if (!dateReceiverRegistered) return;
         try {
-            unregisterReceiver(dateChangeReceiver);
+            unregisterReceiver(systemEventReceiver);
         } catch (Exception ignored) {
             // ignore
         }
@@ -431,16 +477,25 @@ public class StepCounterForegroundService extends Service implements SensorEvent
             return;
         }
 
+        long nowMs = SystemClock.elapsedRealtime();
         StepLedger.StepUpdateResult res = null;
         if (event.sensor.getType() == Sensor.TYPE_STEP_COUNTER) {
-            res = StepLedger.recordHardwareCounter(this, event.values[0], SystemClock.elapsedRealtime());
+            res = StepLedger.recordHardwareCounter(this, event.values[0], nowMs);
         } else if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
+            if (stepCounterSensor != null) {
+                // 存在硬件 TYPE_STEP_COUNTER 时，仅借 TYPE_STEP_DETECTOR 立即冲刷硬件 FIFO 实现毫秒级实时回传，绝不重复叠加
+                if (nowMs - lastDetectorFlushMs >= 1800L) {
+                    lastDetectorFlushMs = nowMs;
+                    flushRunningServiceSafely();
+                }
+                return;
+            }
             res = StepLedger.recordStepDetectorIncrement(this, 1);
         }
 
         if (res == null) return;
 
-        long nowMs = SystemClock.elapsedRealtime();
+        lastObservedDateKey = res.dateKey;
         lastHardwareCallbackMs = nowMs;
         int cadenceSpm = 0;
         String activity = "idle";
@@ -474,16 +529,38 @@ public class StepCounterForegroundService extends Service implements SensorEvent
 
     private void ensureSensorRegistered() {
         if (registered || sensorManager == null) return;
-        Sensor target = stepCounterSensor != null ? stepCounterSensor : stepDetectorSensor;
-        if (target == null) return;
+        boolean ok = false;
         try {
-            // 显式指定 maxReportLatencyUs = 0，避免部分机型硬件 FIFO 过度批处理导致后台/亮屏计步延迟
-            registered = sensorManager.registerListener(this, target, SensorManager.SENSOR_DELAY_UI, 0);
-            if (registered) {
-                lastHardwareCallbackMs = SystemClock.elapsedRealtime();
+            if (stepCounterSensor != null) {
+                // 显式指定 maxReportLatencyUs = 0，降低硬件 FIFO 批处理延迟
+                ok = sensorManager.registerListener(
+                    this,
+                    stepCounterSensor,
+                    SensorManager.SENSOR_DELAY_UI,
+                    0
+                );
+                if (ok && stepDetectorSensor != null) {
+                    sensorManager.registerListener(
+                        this,
+                        stepDetectorSensor,
+                        SensorManager.SENSOR_DELAY_UI,
+                        0
+                    );
+                }
+            } else if (stepDetectorSensor != null) {
+                ok = sensorManager.registerListener(
+                    this,
+                    stepDetectorSensor,
+                    SensorManager.SENSOR_DELAY_UI,
+                    0
+                );
             }
         } catch (Exception ignored) {
-            registered = false;
+            ok = false;
+        }
+        registered = ok;
+        if (registered) {
+            lastHardwareCallbackMs = SystemClock.elapsedRealtime();
         }
     }
 
@@ -507,15 +584,14 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         int todaySteps = StepLedger.getTodaySteps(this);
         Notification notification = buildNotification(todaySteps);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
+            int fgType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+                : 0;
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType);
             lastNotifiedSteps = todaySteps;
             lastNotificationUpdateMs = SystemClock.elapsedRealtime();
             return true;
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -537,8 +613,8 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         if (
             todaySteps == lastNotifiedSteps ||
             (todaySteps != 0 &&
-                now - lastNotificationUpdateMs < 3000L &&
-                Math.abs(todaySteps - lastNotifiedSteps) < 10)
+                now - lastNotificationUpdateMs < 2500L &&
+                Math.abs(todaySteps - lastNotifiedSteps) < 5)
         ) {
             return;
         }
@@ -563,13 +639,15 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openAppIntent, piFlags);
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_steps)
             .setContentTitle("轻衡健康 · 今日 " + todaySteps + " 步")
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
             .build();
     }
@@ -620,6 +698,73 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         } catch (Exception ignored) {
             // ignore
         }
+    }
+
+    /**
+     * 借鉴 j4velin/Pedometer：通过 PendingIntent.getForegroundService 直接在 500ms 后重拉前台服务，
+     * 提升划掉最近任务卡片后的即时恢复成功率。
+     */
+    private static void scheduleDirectForegroundRestart(Context context, long delayMs) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Intent svcIntent = new Intent(context.getApplicationContext(), StepCounterForegroundService.class);
+        svcIntent.setAction(ACTION_START);
+        PendingIntent pi =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? PendingIntent.getForegroundService(
+                    context.getApplicationContext(),
+                    DIRECT_FGS_RESTART_REQ_CODE,
+                    svcIntent,
+                    immutableUpdateFlags()
+                )
+                : PendingIntent.getService(
+                    context.getApplicationContext(),
+                    DIRECT_FGS_RESTART_REQ_CODE,
+                    svcIntent,
+                    immutableUpdateFlags()
+                );
+        setDozeResilientAlarm(
+            am,
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + delayMs,
+            pi
+        );
+    }
+
+    /**
+     * 借鉴 j4velin/Pedometer：在 min(次日零点, 当前 + 1 小时) 唤醒服务重绑硬件传感器并落盘。
+     */
+    private static void scheduleHourlyServiceWakeup(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Calendar tomorrow = Calendar.getInstance();
+        tomorrow.add(Calendar.DAY_OF_YEAR, 1);
+        tomorrow.set(Calendar.HOUR_OF_DAY, 0);
+        tomorrow.set(Calendar.MINUTE, 0);
+        tomorrow.set(Calendar.SECOND, 5);
+        tomorrow.set(Calendar.MILLISECOND, 0);
+
+        long nextUpdate = Math.min(
+            tomorrow.getTimeInMillis(),
+            System.currentTimeMillis() + AlarmManager.INTERVAL_HOUR
+        );
+        Intent svcIntent = new Intent(context.getApplicationContext(), StepCounterForegroundService.class);
+        svcIntent.setAction(ACTION_FLUSH);
+        PendingIntent pi =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? PendingIntent.getForegroundService(
+                    context.getApplicationContext(),
+                    HOURLY_FGS_WAKE_REQ_CODE,
+                    svcIntent,
+                    immutableUpdateFlags()
+                )
+                : PendingIntent.getService(
+                    context.getApplicationContext(),
+                    HOURLY_FGS_WAKE_REQ_CODE,
+                    svcIntent,
+                    immutableUpdateFlags()
+                );
+        setDozeResilientAlarm(am, AlarmManager.RTC, nextUpdate, pi);
     }
 
     private static void scheduleRestartAlarm(Context context, long delayMs) {

@@ -25,20 +25,22 @@
 
         </activity>
 
-        <!-- 硬件计步健康前台服务：退回桌面或关闭应用后持续通过硬件协处理器计步 -->
+        <!-- 硬件计步健康前台服务：退回桌面或划掉后台卡片后持续通过硬件协处理器计步 -->
         <service
             android:name=".pedometer.StepCounterForegroundService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="health" />
 
-        <!-- 开机自启、应用更新、跨零点日切与被划掉后的计步服务恢复广播 -->
+        <!-- 开机自启、关机落盘、应用更新、跨零点日切与被划掉后的计步服务恢复广播 -->
         <receiver
             android:name=".pedometer.BootCompletedReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.ACTION_SHUTDOWN" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
@@ -59,6 +61,7 @@
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

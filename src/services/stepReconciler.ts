@@ -29,8 +29,12 @@ const MAX_STEPS_PER_SECOND = 4.2; // 252 spm 生理上限
 const BURST_ALLOWANCE_STEPS = 120;
 const NEAR_MIDNIGHT_WINDOW_MS = 30 * 60_000; // 昨日 23:30 后
 const LATE_NIGHT_WINDOW_MS = 2 * 3600_000; // 昨日 22:00 后
+const EVENING_WINDOW_MS = 6 * 3600_000; // 昨日 18:00 后
+const YESTERDAY_SLEEP_BEFORE_MIDNIGHT_MS = 90 * 60_000; // 昨日 22:30
+const TODAY_WAKE_AFTER_MIDNIGHT_MS = 6 * 3600_000 + 30 * 60_000; // 今日 06:30
 const OVERNIGHT_DIRECT_MAX_STEPS = 4_000;
 const OVERNIGHT_EXTENDED_MAX_STEPS = 12_000;
+const EVENING_SPLIT_MAX_STEPS = 8_000;
 const EXTENDED_DAYTIME_MIN_MS = 4 * 3600_000;
 
 function parseDateKeyUtcMs(dateKey: string): number | null {
@@ -182,14 +186,42 @@ export function advanceHardwareStepLedger(
           }
         }
       } else {
-        const histAdd = Math.min(rawDelta, MAX_SINGLE_DELTA);
-        if (prev.lastDateKey && histAdd > 0) {
-          nextTotals[prev.lastDateKey] = Math.min(
-            MAX_DAILY_STEPS,
-            (nextTotals[prev.lastDateKey] ?? 0) + histAdd
-          );
+        const anchoredEvening = hasWallClock && msBeforeMidnight <= EVENING_WINDOW_MS;
+        const activeYesterdayMs =
+          hasWallClock && prev.lastWallTimeMs! < todayStartMs
+            ? Math.max(0, todayStartMs - YESTERDAY_SLEEP_BEFORE_MIDNIGHT_MS - prev.lastWallTimeMs!)
+            : 0;
+        const activeTodayMs = hasWallClock
+          ? Math.max(0, nowWallMs! - (todayStartMs + TODAY_WAKE_AFTER_MIDNIGHT_MS))
+          : 0;
+
+        if (anchoredEvening && rawDelta <= EVENING_SPLIT_MAX_STEPS && activeTodayMs > 0) {
+          const totalActiveMs = activeYesterdayMs + activeTodayMs;
+          const estimatedToday =
+            totalActiveMs > 0
+              ? Math.round(rawDelta * (activeTodayMs / totalActiveMs))
+              : rawDelta;
+          const add = Math.min(Math.max(0, estimatedToday), maxPlausibleDelta(msSinceMidnight));
+          const existing = nextTotals[dateKey] ?? 0;
+          nextTotals[dateKey] = Math.min(MAX_DAILY_STEPS, existing + add);
+
+          const histAdd = Math.min(Math.max(0, rawDelta - add), MAX_SINGLE_DELTA);
+          if (prev.lastDateKey && histAdd > 0) {
+            nextTotals[prev.lastDateKey] = Math.min(
+              MAX_DAILY_STEPS,
+              (nextTotals[prev.lastDateKey] ?? 0) + histAdd
+            );
+          }
+        } else {
+          const histAdd = Math.min(rawDelta, MAX_SINGLE_DELTA);
+          if (prev.lastDateKey && histAdd > 0) {
+            nextTotals[prev.lastDateKey] = Math.min(
+              MAX_DAILY_STEPS,
+              (nextTotals[prev.lastDateKey] ?? 0) + histAdd
+            );
+          }
+          if (!(dateKey in nextTotals)) nextTotals[dateKey] = 0;
         }
-        if (!(dateKey in nextTotals)) nextTotals[dateKey] = 0;
       }
     } else {
       // 多日离线或系统时间倒拨：重锚基线，绝不把多日历史灌入今日

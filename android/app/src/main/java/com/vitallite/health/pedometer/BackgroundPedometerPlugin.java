@@ -3,8 +3,11 @@ package com.vitallite.health.pedometer;
 import android.Manifest;
 import android.content.Context;
 import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
+import android.os.SystemClock;
 import androidx.annotation.Nullable;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -18,10 +21,10 @@ import java.util.Map;
 
 /**
  * Capacitor 原生后台计步插件（Android）：
- * - 通过 Sensor.TYPE_STEP_COUNTER 硬件协处理器 + 健康前台服务 + 非 FGS 定时硬件快照实现退到后台/关闭应用持续计步；
- * - handleOnResume() 与 start()/sync() 均会触发一次全新硬件传感器即时快照读取并推送最新按日步数，
- *   同时在允许窗口自动恢复可能被厂商省电策略回收的前台服务；
- * - handleOnDestroy() 仅解绑前端事件监听，绝不停止后台计步服务；仅用户主动调用 stop() 时才停用。
+ * - 借鉴 j4velin/Pedometer 与 NikhilKain/stride 的双监听架构：
+ *   1. 前台常驻直连 Sensor.TYPE_STEP_COUNTER（不因单次快照超时而丢弃监听，只要硬件回吐即刻无损补齐离线步数）；
+ *   2. 后台通过健康前台服务 + Jetpack WorkManager 15 分钟周期检查点 + AlarmManager 跨日锚定持续记录；
+ * - handleOnDestroy() 仅解绑前台直连监听与前端回调，绝不停止后台服务与 WorkManager 检查点。
  */
 @CapacitorPlugin(
     name = "BackgroundPedometer",
@@ -38,6 +41,9 @@ import java.util.Map;
 )
 public class BackgroundPedometerPlugin extends Plugin {
 
+    private SensorManager directSensorManager;
+    private boolean directSensorRegistered = false;
+
     private final StepCounterForegroundService.StepUpdateListener stepUpdateListener =
         (delta, todaySteps, dateKey, cadenceSpm, activity) -> {
             JSObject payload = new JSObject();
@@ -49,10 +55,34 @@ public class BackgroundPedometerPlugin extends Plugin {
             notifyListeners("stepsUpdated", payload);
         };
 
+    private final SensorEventListener directLiveSensorListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (event == null || event.values == null || event.values.length == 0) return;
+            Context ctx = getContext();
+            if (ctx == null) return;
+            StepLedger.StepUpdateResult res = StepLedger.recordHardwareCounterDurable(
+                ctx,
+                event.values[0],
+                SystemClock.elapsedRealtime()
+            );
+            StepCounterForegroundService.refreshNotificationStepsSafely(res.todaySteps);
+            emitSnapshotToJs(ctx, res);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
+
     @Override
     public void load() {
         super.load();
         StepCounterForegroundService.setStepUpdateListener(stepUpdateListener);
+        Context ctx = getContext();
+        if (ctx != null && StepLedger.isEnabled(ctx) && StepCounterForegroundService.hasActivityPermission(ctx)) {
+            StepCheckpointWorker.schedule(ctx);
+            StepCounterForegroundService.scheduleAllCheckpoints(ctx);
+        }
     }
 
     @Override
@@ -71,7 +101,9 @@ public class BackgroundPedometerPlugin extends Plugin {
                 StepCounterForegroundService.ACTION_START
             );
         }
+        StepCheckpointWorker.schedule(ctx);
         StepCounterForegroundService.scheduleAllCheckpoints(ctx);
+        attachDirectLiveSensor(ctx);
         StepCounterForegroundService.captureHardwareSnapshot(
             ctx,
             true,
@@ -80,10 +112,54 @@ public class BackgroundPedometerPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnPause() {
+        detachDirectLiveSensor();
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
-        // 仅解绑前端桥接回调，保持 Android 硬件后台计步服务继续运行
+        // 仅解绑前台直连与前端桥接回调，保持 Android 硬件后台计步服务与 WorkManager 检查点继续运行
+        detachDirectLiveSensor();
         StepCounterForegroundService.setStepUpdateListener(null);
         super.handleOnDestroy();
+    }
+
+    private void attachDirectLiveSensor(Context ctx) {
+        if (directSensorRegistered || !StepCounterForegroundService.hasActivityPermission(ctx)) {
+            return;
+        }
+        try {
+            if (directSensorManager == null) {
+                directSensorManager =
+                    (SensorManager) ctx.getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
+            }
+            if (directSensorManager == null) return;
+            Sensor counter = directSensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+            if (counter == null) return;
+            boolean ok = directSensorManager.registerListener(
+                directLiveSensorListener,
+                counter,
+                SensorManager.SENSOR_DELAY_UI,
+                0
+            );
+            if (ok) {
+                directSensorRegistered = true;
+                directSensorManager.flush(directLiveSensorListener);
+            }
+        } catch (Exception ignored) {
+            directSensorRegistered = false;
+        }
+    }
+
+    private void detachDirectLiveSensor() {
+        if (!directSensorRegistered || directSensorManager == null) return;
+        try {
+            directSensorManager.unregisterListener(directLiveSensorListener);
+        } catch (Exception ignored) {
+            // ignore
+        }
+        directSensorRegistered = false;
     }
 
     @PluginMethod
@@ -125,6 +201,7 @@ public class BackgroundPedometerPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         Context ctx = getContext();
+        detachDirectLiveSensor();
         StepLedger.setEnabled(ctx, false);
         StepCounterForegroundService.stopServiceSafely(ctx);
         JSObject res = new JSObject();
@@ -140,7 +217,7 @@ public class BackgroundPedometerPlugin extends Plugin {
             call.resolve(buildSyncPayload(ctx, perm));
             return;
         }
-        // 若用户未关闭实时计步但后台服务曾被系统回收，顺带自动拉起服务并续约检查点
+        // 若用户未关闭实时计步但后台服务曾被系统回收，顺带自动拉起服务、续约 WorkManager 并确保直连监听在线
         if (StepLedger.isEnabled(ctx)) {
             if (!StepCounterForegroundService.isRunning()) {
                 StepCounterForegroundService.startServiceSafely(
@@ -148,7 +225,9 @@ public class BackgroundPedometerPlugin extends Plugin {
                     StepCounterForegroundService.ACTION_START
                 );
             }
+            StepCheckpointWorker.schedule(ctx);
             StepCounterForegroundService.scheduleAllCheckpoints(ctx);
+            attachDirectLiveSensor(ctx);
         }
         queryHardwareCounterOnce(ctx, () -> call.resolve(buildSyncPayload(ctx, "granted")));
     }
@@ -173,13 +252,14 @@ public class BackgroundPedometerPlugin extends Plugin {
             ctx,
             StepCounterForegroundService.ACTION_START
         );
+        StepCheckpointWorker.schedule(ctx);
         StepCounterForegroundService.scheduleAllCheckpoints(ctx);
+        attachDirectLiveSensor(ctx);
         queryHardwareCounterOnce(ctx, () -> call.resolve(buildSyncPayload(ctx, "granted")));
     }
 
     /**
-     * 触发一次全新硬件 TYPE_STEP_COUNTER 即时快照读取，不依赖固定延时盲等也不受服务监听停滞影响，
-     * 确保后台/关闭期间硬件芯片累计的步数立刻落盘并返回。
+     * 触发一次全新硬件 TYPE_STEP_COUNTER 即时快照读取，同时依托前台常驻直连监听兜底慢响应传感器芯片。
      */
     private void queryHardwareCounterOnce(Context ctx, Runnable onComplete) {
         StepCounterForegroundService.captureHardwareSnapshot(
