@@ -2,6 +2,12 @@
 
 个人轻量级日常饮食、饮水、睡眠与运动监控应用（适配 Android / iPhone / 桌面浏览器，支持 PWA 离线使用与 Capacitor 原生打包）。
 
+## 客户端下载（GitHub Release）
+
+- **Release 发布页**：https://github.com/akunzaizher/health/releases/latest
+- **Android APK（已签名，直接安装）**：https://github.com/akunzaizher/health/releases/latest/download/VitalLite-Health-Android.apk
+- **iOS IPA（未签名，支持 AltStore / SideStore / TrollStore 自签安装）**：https://github.com/akunzaizher/health/releases/latest/download/VitalLite-Health-iOS.ipa
+
 ## 核心功能
 - **维持健康 · 五国最新官方标准**：支持中国、美国、英国、日本、韩国；切换国家自动同步当地时区、用餐时段、官方 BMI 区间、每日参考热量/营养素/饮水与睡眠标准。
 - **9 套独立架构 × 12 套精选配色 × 6 种文字风格**：架构、配色（8 浅色 + 4 全新纯净深色）与字体（默认跟随手机系统 + 5 种可选）均可独立自由搭配。

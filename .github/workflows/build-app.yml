@@ -177,8 +177,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat <<'EOF' > release-notes.md
+          ## 应用下载链接
+
+          - **Android APK（已签名，下载直接安装）**：[VitalLite-Health-Android.apk](https://github.com/akunzaizher/health/releases/latest/download/VitalLite-Health-Android.apk)
+          - **iOS IPA（未签名，支持 AltStore / SideStore / TrollStore 安装）**：[VitalLite-Health-iOS.ipa](https://github.com/akunzaizher/health/releases/latest/download/VitalLite-Health-iOS.ipa)
+
+          ## 包含内容
+          - 全量 31,847 条官方食品库（436 家门店精选 / 1,000 个品牌好物 / 1,000 项常规食饮 / 29,082 条离线条码，32 分片按需离线可用）
+          - 原生硬件后台计步（Android `Sensor.TYPE_STEP_COUNTER` + 健康前台服务 / iOS CoreMotion `CMPedometer`）
+          - 五国官方健康标准（中 / 美 / 英 / 日 / 韩）、多模态 AI 识图与纯净本地数据
+          EOF
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist-release/* \
             --title "轻衡健康 VitalLite 最新客户端" \
-            --notes "自动构建的 Android APK（已签名，支持原生硬件后台计步）与 iOS IPA（支持 AltStore/SideStore/TrollStore 安装）。" \
+            --notes-file release-notes.md \
             --latest
