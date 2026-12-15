@@ -30,6 +30,7 @@ const MEAL_OPTIONS: Array<{ value: MealType; label: string }> = [
   { value: 'breakfast', label: '早餐' },
   { value: 'lunch', label: '午餐' },
   { value: 'dinner', label: '晚餐' },
+  { value: 'snack', label: '加餐' },
   { value: 'late_night', label: '宵夜' },
 ];
 
@@ -41,9 +42,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
   onSave,
   onDelete,
 }) => {
-  const [mealType, setMealType] = useState<MealType>(
-    entry.mealType === 'snack' ? 'lunch' : entry.mealType
-  );
+  const [mealType, setMealType] = useState<MealType>(entry.mealType);
   const [isSnack, setIsSnack] = useState<boolean>(
     Boolean(entry.isSnack || entry.mealType === 'snack' || entry.source === 'snack_photo')
   );
@@ -111,7 +110,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
     onClose();
   };
 
-  const initialMealType: MealType = entry.mealType === 'snack' ? 'lunch' : entry.mealType;
+  const initialMealType: MealType = entry.mealType;
   const initialIsSnack = Boolean(
     entry.isSnack || entry.mealType === 'snack' || entry.source === 'snack_photo'
   );

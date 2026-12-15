@@ -99,6 +99,8 @@ export interface DailyExerciseRecommendation {
   bmiStatus?: '偏瘦' | '正常' | '超重' | '肥胖';
   sleepHours?: number;
   sleepQuality?: string;
+  napTotalMin?: number;
+  napCount?: number;
   waterMl: number;
   giCautionActive: boolean;
   recentContext: RecentExerciseContext;
@@ -130,6 +132,7 @@ export function hasRecordedBodyMetric(metric?: DailyBodyMetric): boolean {
     (metric.steps ?? 0) > 0 ||
       metric.waterMl > 0 ||
       (metric.sleepHours ?? 0) > 0 ||
+      (metric.napLogs && metric.napLogs.length > 0) ||
       metric.weightKg !== undefined ||
       metric.bodyFatPct !== undefined ||
       metric.waistCm !== undefined ||
@@ -544,6 +547,8 @@ export function calculateDailyExerciseRecommendation(params: {
       bmiStatus: bmi?.status,
       sleepHours: dayMetric?.sleepHours,
       sleepQuality: dayMetric?.sleepQuality,
+      napTotalMin: (dayMetric?.napLogs ?? []).reduce((s, n) => s + n.durationMin, 0) || undefined,
+      napCount: dayMetric?.napLogs?.length || undefined,
       waterMl: dayMetric?.waterMl ?? 0,
       giCautionActive: false,
       recentContext,
@@ -588,13 +593,19 @@ export function calculateDailyExerciseRecommendation(params: {
     profile.countryCode === 'CN' ||
     profile.countryCode === 'JP' ||
     profile.countryCode === 'KR';
-  const highWaistThreshold = isAsianCriteria
-    ? profile.gender === 'male'
-      ? 90
-      : 85
-    : profile.gender === 'male'
-      ? 102
-      : 88;
+  // 日本 JASSO 腹囲标准独特为男 ≥85cm / 女 ≥90cm；中/韩为男 ≥90cm / 女 ≥85cm；美/英为男 ≥102cm / 女 ≥88cm
+  const highWaistThreshold =
+    profile.countryCode === 'JP'
+      ? profile.gender === 'male'
+        ? 85
+        : 90
+      : isAsianCriteria
+        ? profile.gender === 'male'
+          ? 90
+          : 85
+        : profile.gender === 'male'
+          ? 102
+          : 88;
   const hasCentralObesity =
     profile.waistCm !== undefined && profile.waistCm >= highWaistThreshold;
   const hasHighBodyFat =
@@ -998,6 +1009,8 @@ export function calculateDailyExerciseRecommendation(params: {
     bmiStatus: bmi?.status,
     sleepHours,
     sleepQuality,
+    napTotalMin: (dayMetric?.napLogs ?? []).reduce((s, n) => s + n.durationMin, 0) || undefined,
+    napCount: dayMetric?.napLogs?.length || undefined,
     waterMl: dayMetric?.waterMl ?? 0,
     giCautionActive,
     recentContext,

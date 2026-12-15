@@ -1,6 +1,7 @@
 import React from 'react';
 import { BookmarkPlus, Camera, Moon, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import type { DailyTargets, FoodLogEntry, MealTemplate, MealType } from '../types/health';
+import type { CountryCode, DailyTargets, FoodLogEntry, MealTemplate, MealType } from '../types/health';
+import { getMealEntryContextTag, MEAL_DISPLAY_LABELS } from '../data/countries';
 import {
   summarizeFoodLogs,
   type MealCarbSlotStatus,
@@ -8,6 +9,7 @@ import {
 } from '../utils/nutrition';
 
 interface DietSectionViewProps {
+  countryCode?: CountryCode;
   dayFoods: FoodLogEntry[];
   targets: DailyTargets;
   mealCarbStatuses: Record<MealType, MealCarbSlotStatus>;
@@ -19,15 +21,10 @@ interface DietSectionViewProps {
   onSaveMealAsTemplate: (tpl: MealTemplate) => void;
 }
 
-const MEAL_LABELS: Record<MealType, string> = {
-  breakfast: '早餐',
-  lunch: '午餐',
-  dinner: '晚餐',
-  late_night: '宵夜',
-  snack: '零食',
-};
+const MEAL_LABELS: Record<MealType, string> = MEAL_DISPLAY_LABELS;
 
 export const DietSectionView: React.FC<DietSectionViewProps> = ({
+  countryCode = 'CN',
   dayFoods,
   targets,
   mealCarbStatuses,
@@ -100,9 +97,9 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
         </div>
       </div>
 
-      {/* 四餐次列表（早/午/晚/宵夜，零食内联标注） */}
+      {/* 五餐次列表（早/午/晚/加餐/宵夜） */}
       <div className="t-card p-4 space-y-3">
-        {(['breakfast', 'lunch', 'dinner', 'late_night'] as MealType[]).map((mt) => {
+        {(['breakfast', 'lunch', 'dinner', 'snack', 'late_night'] as MealType[]).map((mt) => {
           const items = dayFoods.filter((f) => f.mealType === mt);
           const kcal = items.reduce((s, x) => s + x.calories, 0);
           const slotCarb = mealCarbStatuses[mt];
@@ -152,8 +149,9 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
                 <div className="space-y-1.5">
                   {items.map((item) => {
                     const markedSnack = Boolean(
-                      item.isSnack || item.mealType === 'snack' || item.source === 'snack_photo'
+                      mt !== 'snack' && (item.isSnack || item.source === 'snack_photo')
                     );
+                    const contextTag = getMealEntryContextTag(countryCode, mt, item.time);
                     return (
                       <div
                         key={item.id}
@@ -165,6 +163,17 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-xs font-semibold truncate">{item.name}</span>
+                            {contextTag && (
+                              <span
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: 'var(--t-accent-soft)',
+                                  color: 'var(--t-accent-soft-text)',
+                                }}
+                              >
+                                {contextTag}
+                              </span>
+                            )}
                             {markedSnack && (
                               <span
                                 className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
@@ -208,68 +217,6 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
             </div>
           );
         })}
-
-        {/* 兼容历史旧版单独记录的零食条目（只读展示可修改迁移，不再提供独立新增入口） */}
-        {(() => {
-          const legacySnacks = dayFoods.filter((f) => f.mealType === 'snack');
-          if (legacySnacks.length === 0) return null;
-          const legacyKcal = legacySnacks.reduce((s, x) => s + x.calories, 0);
-          return (
-            <div className="pt-2.5" style={{ borderTop: '1px solid var(--t-border)' }}>
-              <div className="flex items-center gap-2 mb-1.5">
-                <span className="text-xs font-bold">零食</span>
-                <span className="text-xs tabular-nums opacity-55">{legacyKcal} kcal</span>
-              </div>
-              <div className="space-y-1.5">
-                {legacySnacks.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between t-card-muted px-3 py-2"
-                  >
-                    <button
-                      onClick={() => onEditFood(item)}
-                      className="min-w-0 pr-2 text-left flex-1 active:opacity-75 transition"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-semibold truncate">{item.name}</span>
-                        <span
-                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: 'color-mix(in srgb, var(--t-carbs) 16%, transparent)',
-                            color: 'var(--t-carbs)',
-                          }}
-                        >
-                          零食
-                        </span>
-                      </div>
-                      <div className="text-[10px] tabular-nums opacity-60">
-                        {item.time} · {item.grams}g · 蛋白{item.protein} 碳水{item.carbs} 脂肪{item.fat}
-                      </div>
-                    </button>
-                    <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                      <span className="text-xs font-bold">{item.calories}</span>
-                      <button
-                        onClick={() => onEditFood(item)}
-                        className="p-0.5 opacity-50 hover:opacity-100"
-                        aria-label="修改食物"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => onDeleteFood(item.id)}
-                        className="p-0.5 opacity-45 hover:opacity-100"
-                        style={{ color: 'var(--t-danger)' }}
-                        aria-label="删除食物"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })()}
       </div>
     </div>
   );

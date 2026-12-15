@@ -178,6 +178,7 @@ export function collectDailyReviewCycleSnapshot(params: {
     (mergedStartMetric.steps ?? 0) > 0 ||
     (mergedStartMetric.sensorSteps ?? 0) > 0 ||
     (mergedStartMetric.sleepHours ?? 0) > 0 ||
+    (mergedStartMetric.napLogs?.length ?? 0) > 0 ||
     (mergedStartMetric.urinationCount ?? 0) > 0 ||
     mergedStartMetric.weightKg !== undefined ||
     mergedStartMetric.bodyFatPct !== undefined ||
@@ -265,6 +266,7 @@ export function buildCompressedHealthTrends(params: {
         ((m.waterMl ?? 0) > 0 ||
           (m.steps ?? 0) > 0 ||
           (m.sleepHours ?? 0) > 0 ||
+          (m.napLogs?.length ?? 0) > 0 ||
           (m.urinationCount ?? 0) > 0 ||
           (m.bowelLogs?.length ?? 0) > 0 ||
           m.weightKg !== undefined)
@@ -324,6 +326,7 @@ export function hasAnyUserHealthData(params: {
       (m.steps ?? 0) > 0 ||
       (m.sensorSteps ?? 0) > 0 ||
       (m.sleepHours ?? 0) > 0 ||
+      (m.napLogs?.length ?? 0) > 0 ||
       (m.urinationCount ?? 0) > 0 ||
       (m.bowelLogs?.length ?? 0) > 0 ||
       m.weightKg !== undefined ||

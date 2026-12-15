@@ -44,9 +44,13 @@ import {
   stripBrandPrefixFromName,
 } from '../data/foodDatabase';
 import {
+  MEAL_DISPLAY_LABELS,
   getCountryClockInfo,
   getCountryStandard,
-  resolveMealTypeForTimeStr,
+  getMealEntryContextTag,
+  parseTimeStrToMinutes,
+  resolveSmartMealClassification,
+  type EffectiveSleepSchedule,
 } from '../data/countries';
 import {
   calculateRecommendedServing,
@@ -62,6 +66,13 @@ import {
   lookupFoodByBarcode,
   searchFoodNutritionWithAI,
 } from '../services/visionService';
+import {
+  createLatestRequestGuard,
+  ensureCatalogManifest,
+  getCachedCatalogManifest,
+  searchCatalogAsync,
+} from '../services/foodCatalogLoader';
+import type { FoodCatalogManifest } from '../types/foodCatalog';
 import { TimePickerModal } from './TimePickerModal';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { SegmentedControl } from './SegmentedControl';
@@ -86,6 +97,8 @@ interface DietModalProps {
   mealCarbStatuses: Record<MealType, MealCarbSlotStatus>;
   lateNightAdvice: MonthlyLateNightAdvice;
   customFoods: FoodItem[];
+  dayFoods?: FoodLogEntry[];
+  sleepSchedule?: EffectiveSleepSchedule;
   allFoodLogs: FoodLogEntry[];
   yesterdayFoods: FoodLogEntry[];
   visionSettings: VisionApiSettings;
@@ -95,22 +108,36 @@ interface DietModalProps {
   onOpenSettings: () => void;
 }
 
-const MEAL_NAME_MAP: Record<MealType, string> = {
-  breakfast: '早餐',
-  lunch: '午餐',
-  dinner: '晚餐',
-  late_night: '宵夜',
-  snack: '零食',
-};
+const MEAL_NAME_MAP: Record<MealType, string> = MEAL_DISPLAY_LABELS;
 
-function normalizeActiveMealType(mt: MealType): MealType {
-  return mt === 'snack' ? 'lunch' : mt;
-}
+const DIET_MEAL_OPTIONS: Array<{ value: MealType; label: string }> = [
+  { value: 'breakfast', label: '早餐' },
+  { value: 'lunch', label: '午餐' },
+  { value: 'dinner', label: '晚餐' },
+  { value: 'snack', label: '加餐' },
+  { value: 'late_night', label: '宵夜' },
+];
 
-function getRepresentativeTimeForMeal(countryCode: CountryCode, mt: MealType): string {
-  const norm = normalizeActiveMealType(mt);
+function getRepresentativeTimeForMeal(
+  countryCode: CountryCode,
+  mt: MealType,
+  sleepSchedule?: EffectiveSleepSchedule
+): string {
   const std = getCountryStandard(countryCode);
-  const win = std.meals.find((w) => w.meal === norm);
+  if (mt === 'snack') {
+    const nowMin = getCountryClockInfo(countryCode, new Date()).minutesOfDay;
+    const lunch = std.meals.find((w) => w.meal === 'lunch');
+    if (lunch && nowMin < lunch.startMin) return '10:00';
+    return '15:30';
+  }
+  if (mt === 'breakfast') {
+    const wakeMin = parseTimeStrToMinutes(sleepSchedule?.wakeTimeStr);
+    if (wakeMin !== null && wakeMin >= 570 && wakeMin <= 960) {
+      const m = (wakeMin + 30) % 1440;
+      return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    }
+  }
+  const win = std.meals.find((w) => w.meal === mt);
   const mins = win ? Math.round((win.startMin + win.endMin) / 2) : 12 * 60;
   const hh = Math.floor(mins / 60) % 24;
   const mm = mins % 60;
@@ -120,15 +147,26 @@ function getRepresentativeTimeForMeal(countryCode: CountryCode, mt: MealType): s
 function resolveInitialDietTime(
   countryCode: CountryCode,
   initialMealType: MealType,
-  fallbackTime: string
-): { time: string; custom: boolean } {
+  fallbackTime: string,
+  dayFoods?: FoodLogEntry[],
+  sleepSchedule?: EffectiveSleepSchedule
+): { time: string; custom: boolean; manualMeal: MealType | null } {
   const liveTime = getCountryClockInfo(countryCode, new Date()).timeStr || fallbackTime;
-  const liveMeal = resolveMealTypeForTimeStr(countryCode, liveTime);
-  const targetMeal = normalizeActiveMealType(initialMealType);
-  if (targetMeal !== liveMeal) {
-    return { time: getRepresentativeTimeForMeal(countryCode, targetMeal), custom: true };
+  const liveSmart = resolveSmartMealClassification({
+    countryCode,
+    timeStr: liveTime,
+    dayFoods,
+    wakeTimeStr: sleepSchedule?.wakeTimeStr,
+    bedTimeStr: sleepSchedule?.bedTimeStr,
+  });
+  if (initialMealType !== liveSmart.mealType) {
+    return {
+      time: getRepresentativeTimeForMeal(countryCode, initialMealType, sleepSchedule),
+      custom: true,
+      manualMeal: initialMealType,
+    };
   }
-  return { time: liveTime, custom: false };
+  return { time: liveTime, custom: false, manualMeal: null };
 }
 
 type DietImeTarget =
@@ -164,6 +202,8 @@ export const DietModal: React.FC<DietModalProps> = ({
   mealCarbStatuses,
   lateNightAdvice,
   customFoods,
+  dayFoods = [],
+  sleepSchedule,
   allFoodLogs,
   yesterdayFoods,
   visionSettings,
@@ -176,26 +216,52 @@ export const DietModal: React.FC<DietModalProps> = ({
   const [refreshSeed, setRefreshSeed] = useState(0);
   const [addedCount, setAddedCount] = useState(0);
 
-  // 实时同步各国真实时间；若由“补记早餐/午餐”等指定餐次入口打开则定位至该餐次参考时间；餐次全程由录入时间自动推断
-  const initialClock = resolveInitialDietTime(countryCode, initialMealType, currentTimeStr);
+  // 实时同步各国真实时间；若由指定餐次入口打开则定位至对应餐次，支持自动推断与手动切换
+  const initialClock = resolveInitialDietTime(
+    countryCode,
+    initialMealType,
+    currentTimeStr,
+    dayFoods,
+    sleepSchedule
+  );
   const [logTime, setLogTime] = useState<string>(initialClock.time);
   const [isCustomTime, setIsCustomTime] = useState(initialClock.custom);
+  const [manualMealType, setManualMealType] = useState<MealType | null>(initialClock.manualMeal);
   const [timePickerOpen, setTimePickerOpen] = useState(false);
   const [frozenPickerTime, setFrozenPickerTime] = useState<string>(logTime);
 
-  const mealType = useMemo<MealType>(
-    () => resolveMealTypeForTimeStr(countryCode, logTime || currentTimeStr),
-    [countryCode, logTime, currentTimeStr]
+  const smartMeal = useMemo(
+    () =>
+      resolveSmartMealClassification({
+        countryCode,
+        timeStr: logTime || currentTimeStr,
+        dayFoods,
+        wakeTimeStr: sleepSchedule?.wakeTimeStr,
+        bedTimeStr: sleepSchedule?.bedTimeStr,
+      }),
+    [countryCode, logTime, currentTimeStr, dayFoods, sleepSchedule]
   );
+  const mealType: MealType = manualMealType ?? smartMeal.mealType;
+  const activeMealSubLabel =
+    manualMealType === null
+      ? smartMeal.subLabel
+      : getMealEntryContextTag(countryCode, mealType, logTime || currentTimeStr);
 
   // 打开/关闭时同步初始状态与录入时间（自动推断餐点，避免每分钟 currentTimeStr 跳变覆盖用户手动选定时间）
   useEffect(() => {
     if (isOpen) {
-      const nextClock = resolveInitialDietTime(countryCode, initialMealType, currentTimeStr);
+      const nextClock = resolveInitialDietTime(
+        countryCode,
+        initialMealType,
+        currentTimeStr,
+        dayFoods,
+        sleepSchedule
+      );
       setMode(initialTab);
       setRefreshSeed((s) => s + 1);
       setIsCustomTime(nextClock.custom);
       setLogTime(nextClock.time);
+      setManualMealType(nextClock.manualMeal);
       setVisionUnsupportedHit(false);
     } else {
       setImeTarget(null);
@@ -325,10 +391,41 @@ export const DietModal: React.FC<DietModalProps> = ({
   }, [activeModel?.id, activeModel?.model, activeModel?.endpoint]);
   const currentSlotCarb = mealCarbStatuses[mealType];
 
-  // 早/午/晚/宵夜共用全球餐食库，零食独立隔离
+  // 方案 A：异步分片全库检索状态与防乱序守卫
+  const [catalogManifest, setCatalogManifest] = useState<FoodCatalogManifest | null>(() =>
+    getCachedCatalogManifest()
+  );
+  const [shardSearchState, setShardSearchState] = useState<{
+    query: string;
+    items: FoodItem[];
+    loading: boolean;
+    offlineFallback: boolean;
+  }>({ query: '', items: [], loading: false, offlineFallback: false });
+  const searchGuardRef = useRef(createLatestRequestGuard());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const loadManifest = () => {
+      void ensureCatalogManifest().then((m) => {
+        if (active && m) setCatalogManifest(m);
+      });
+    };
+    loadManifest();
+    const handleOnline = () => {
+      if (!getCachedCatalogManifest()) loadManifest();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isOpen]);
+
+  // 五餐次搜索均开放全量全球食品库（含蔬果、奶蛋、坚果、零食等），默认推荐仍按餐次精选
   const scopedPool = useMemo(
-    () => getFoodPoolForMeal(mealType, customFoods),
-    [mealType, customFoods]
+    () => getFoodPoolForMeal('lunch', customFoods),
+    [customFoods]
   );
 
   // 每次打开弹窗或切换餐次动态刷新 5 项（第 1 项为用户该餐点最常食用的食品，其余从餐点精选池刷新）
@@ -343,14 +440,51 @@ export const DietModal: React.FC<DietModalProps> = ({
       const b = resolveFoodBrand(f);
       if (b) set.add(b);
     }
+    if (catalogManifest) {
+      for (const s of catalogManifest.stores) set.add(s[0]);
+      for (const b of catalogManifest.brands) set.add(b[0]);
+    }
     return set;
-  }, [scopedPool]);
+  }, [scopedPool, catalogManifest]);
+
+  useEffect(() => {
+    if (!isOpen || mode !== 'search') return;
+    const q = deferredQuery.trim();
+    const token = searchGuardRef.current.next();
+    if (!q) {
+      setShardSearchState({ query: '', items: [], loading: false, offlineFallback: false });
+      return;
+    }
+    setShardSearchState((prev) => ({
+      query: q,
+      items: prev.query === q ? prev.items : [],
+      loading: true,
+      offlineFallback: false,
+    }));
+    void searchCatalogAsync(q, {
+      customFoods,
+      coreFoods: scopedPool,
+    }).then((res) => {
+      if (!searchGuardRef.current.isCurrent(token)) return;
+      const latestManifest = getCachedCatalogManifest();
+      if (latestManifest && !catalogManifest) setCatalogManifest(latestManifest);
+      setShardSearchState({
+        query: q,
+        items: res.items,
+        loading: false,
+        offlineFallback: res.offlineFallback,
+      });
+    });
+  }, [isOpen, mode, deferredQuery, customFoods, scopedPool, catalogManifest]);
 
   const localMatches = useMemo(() => {
     const q = deferredQuery.trim();
     if (!q) return dynamicSuggestions.map((d) => d.item);
+    if (shardSearchState.query === q && shardSearchState.items.length > 0) {
+      return shardSearchState.items;
+    }
     return fuzzySearchFoods(q, scopedPool);
-  }, [dynamicSuggestions, scopedPool, deferredQuery]);
+  }, [dynamicSuggestions, scopedPool, deferredQuery, shardSearchState]);
 
   const frequentTopId =
     !deferredQuery.trim() && dynamicSuggestions[0]?.isFrequent ? dynamicSuggestions[0].item.id : null;
@@ -573,7 +707,7 @@ export const DietModal: React.FC<DietModalProps> = ({
     setAiQueryError(null);
     setEditingAiId(null);
     try {
-      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings);
+      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings, countryCode);
       if (res.length === 0) {
         setAiQueryError('未查到该食品数据');
       }
@@ -661,7 +795,9 @@ export const DietModal: React.FC<DietModalProps> = ({
         setBarcodeError('未查到该条码商品');
         return;
       }
-      persistFoodToLocalL1(hit, '条码库');
+      if (hit.id.startsWith('barcode-') || hit.origin === '条码库') {
+        persistFoodToLocalL1(hit, '条码库');
+      }
       stopBarcodeCamera();
       setBarcodePanelOpen(false);
       setBarcodeInput('');
@@ -742,7 +878,7 @@ export const DietModal: React.FC<DietModalProps> = ({
       // 端侧统一缩放至长边 <= 768px、JPEG 75%，并由 Canvas 自动剥离 EXIF 隐私信息
       const dataUrl = await compressImageToDataUrl(file, 768, 0.75);
       setPreviewUrl(dataUrl);
-      const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods);
+      const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods, countryCode);
       applyPhotoResult(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '识别失败';
@@ -909,7 +1045,7 @@ export const DietModal: React.FC<DietModalProps> = ({
         {/* 顶区：标题 + 录入时间（自动推断餐点）+ 碳水配额 + 2模式（搜索寻食 / 拍照识食） */}
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-3 space-y-2.5 shrink-0"
+          className="px-4 pt-1 pb-2 space-y-2 shrink-0"
           style={{ borderBottom: '1px solid var(--t-border)' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -924,7 +1060,11 @@ export const DietModal: React.FC<DietModalProps> = ({
                 <Clock className="w-3.5 h-3.5 opacity-65 shrink-0" />
                 <span>{logTime}</span>
                 <span className="opacity-35">·</span>
-                <span style={{ color: 'var(--t-accent)' }}>{MEAL_NAME_MAP[mealType]}</span>
+                <span style={{ color: 'var(--t-accent)' }}>
+                  {activeMealSubLabel && mealType !== 'late_night'
+                    ? activeMealSubLabel
+                    : MEAL_NAME_MAP[mealType]}
+                </span>
                 <ChevronDown className="w-3 h-3 opacity-50 shrink-0" />
               </button>
               {addedCount > 0 && (
@@ -938,6 +1078,16 @@ export const DietModal: React.FC<DietModalProps> = ({
               )}
             </div>
           </div>
+
+          <SegmentedControl<MealType>
+            itemClassName="py-1 text-[11px] font-bold"
+            options={DIET_MEAL_OPTIONS}
+            value={mealType}
+            onChange={(nextMeal) => {
+              setManualMealType(nextMeal);
+              setRefreshSeed((s) => s + 1);
+            }}
+          />
 
           {/* 本餐碳水额度 */}
           <div
@@ -1209,7 +1359,7 @@ export const DietModal: React.FC<DietModalProps> = ({
           scrollerRef={searchScrollRef}
           resetKey={`${mode}-${mealType}-${selectedFood?.id ?? (activeSearchBrandView ? `brand-${activeSearchBrandView.brand}` : 'list')}`}
           className="flex-1 min-h-0"
-          innerClassName="p-4 space-y-3"
+          innerClassName="px-4 pt-1.5 pb-4 space-y-2"
           onClick={() => {
             if (imeTarget?.kind === 'search' || imeTarget?.kind === 'brand_search') {
               setImeTarget(null);
@@ -1513,7 +1663,7 @@ export const DietModal: React.FC<DietModalProps> = ({
               ) : (
                 <>
                   {!query.trim() && (
-                    <div className="space-y-2.5">
+                    <div className="space-y-1.5">
                       {yesterdaySame.length > 0 && (
                         <button
                           type="button"
@@ -1536,7 +1686,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                         </button>
                       )}
 
-                      <div className="text-[11px] font-semibold opacity-65 pt-0.5 px-0.5">
+                      <div className="text-[11px] font-semibold opacity-65 leading-tight px-0.5">
                         {MEAL_NAME_MAP[mealType]}推荐
                       </div>
                     </div>
@@ -1867,9 +2017,20 @@ export const DietModal: React.FC<DietModalProps> = ({
                       {searchDisplayEntries.length === 0 ? (
                         aiSearchResults.length === 0 && (
                           <div className="py-6 text-center">
-                            <div className="text-xs font-semibold opacity-65">
-                              未在食品库找到“{query.trim()}”
-                            </div>
+                            {deferredQuery.trim() && shardSearchState.loading ? (
+                              <div className="inline-flex items-center gap-1.5 text-xs font-semibold opacity-65">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>检索中...</span>
+                              </div>
+                            ) : deferredQuery.trim() && shardSearchState.offlineFallback ? (
+                              <div className="text-xs font-semibold" style={{ color: 'var(--t-danger)' }}>
+                                离线状态下暂无法检索未缓存分片，请联网后重试
+                              </div>
+                            ) : (
+                              <div className="text-xs font-semibold opacity-65">
+                                未在食品库找到“{query.trim()}”
+                              </div>
+                            )}
                           </div>
                         )
                       ) : (
@@ -2510,10 +2671,17 @@ export const DietModal: React.FC<DietModalProps> = ({
         initialTime={frozenPickerTime}
         onConfirm={(next) => {
           const prevMeal = mealType;
-          const nextMeal = resolveMealTypeForTimeStr(countryCode, next);
+          const nextSmart = resolveSmartMealClassification({
+            countryCode,
+            timeStr: next,
+            dayFoods,
+            wakeTimeStr: sleepSchedule?.wakeTimeStr,
+            bedTimeStr: sleepSchedule?.bedTimeStr,
+          });
           setLogTime(next);
           setIsCustomTime(true);
-          if (nextMeal !== prevMeal) {
+          setManualMealType(null);
+          if (nextSmart.mealType !== prevMeal) {
             setRefreshSeed((s) => s + 1);
           }
           setTimePickerOpen(false);

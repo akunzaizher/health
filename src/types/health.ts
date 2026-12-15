@@ -202,6 +202,32 @@ export type MoodTag = '极佳' | '平稳' | '疲惫' | '熬夜' | '聚餐' | '�
 
 export type SleepQuality = '优' | '良' | '一般' | '较差';
 
+export type NapKind = 'noon_nap' | 'sporadic_nap';
+
+export interface NapLogEntry {
+  id: string;
+  /** 小睡开始时间 HH:mm */
+  startTime: string;
+  /** 小睡醒来时间 HH:mm */
+  endTime: string;
+  /** 时长（分钟，单次未超过 3 小时即 1-180 分钟归入零星小睡） */
+  durationMin: number;
+  /** 午睡（11:00-14:30）或零星小睡 */
+  kind?: NapKind;
+  quality?: SleepQuality;
+}
+
+export interface PendingSleepSession {
+  /** 入睡时的当地日期 YYYY-MM-DD */
+  bedDate: string;
+  /** 入睡时刻 HH:mm */
+  bedTime: string;
+  /** 发起快捷记录时的类型（主睡眠或午睡/小睡）；结算时未超过 3 小时均自动归入零星小睡 */
+  kind?: 'main' | 'nap';
+  /** 记录时间戳（毫秒） */
+  recordedAtMs?: number;
+}
+
 export type BristolType = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type StoolForm = 'hard_lumps' | 'ideal_smooth' | 'soft_mushy' | 'watery';
@@ -260,6 +286,8 @@ export interface DailyBodyMetric {
   sleepHours?: number;
   sleepQuality?: SleepQuality;
   sleepAwakenings?: number;
+  /** 当日午睡与零星小睡记录（单次未超过 3 小时均统计于此） */
+  napLogs?: NapLogEntry[];
   waterMl: number;
   /** 当日带时间戳的饮水明细 */
   waterLogs?: WaterLogEntry[];
@@ -382,4 +410,6 @@ export interface AppState {
   favoriteFoodIds?: string[];
   /** 食品库收藏的门店/品牌名称（门店精选与品牌好物通用） */
   favoriteBrands?: string[];
+  /** 已记录入睡、待记录起床的进行中睡眠会话 */
+  pendingSleep?: PendingSleepSession | null;
 }

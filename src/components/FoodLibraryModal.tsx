@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   BrandEntityKind,
+  CountryCode,
   FoodItem,
   FoodLibrarySection,
   VisionApiSettings,
@@ -38,6 +39,15 @@ import {
   getActiveVisionModel,
   searchFoodNutritionWithAI,
 } from '../services/visionService';
+import {
+  createLatestRequestGuard,
+  ensureBrandFoodsLoaded,
+  ensureCatalogManifest,
+  getCachedCatalogManifest,
+  mergeCatalogDirectory,
+  searchCatalogAsync,
+} from '../services/foodCatalogLoader';
+import type { FoodCatalogManifest } from '../types/foodCatalog';
 import { formatFoodSingleServing } from '../utils/servingCopy';
 import { AppImeKeyboard } from './AppImeKeyboard';
 import { AiConfigPromptModal } from './AiConfigPromptModal';
@@ -59,6 +69,7 @@ import {
 
 interface FoodLibraryModalProps {
   isOpen: boolean;
+  countryCode?: CountryCode;
   customFoods: FoodItem[];
   favoriteFoodIds: string[];
   favoriteBrands: string[];
@@ -88,11 +99,27 @@ type ImeTarget =
   | { kind: 'custom_brand'; itemId: string }
   | null;
 
+type LibraryMainEntry =
+  | {
+      kind: 'brand_group';
+      brand: string;
+      brandKind: BrandEntityKind;
+      count: number;
+      minKcal: number;
+      maxKcal: number;
+      items?: FoodItem[];
+    }
+  | {
+      kind: 'single';
+      item: FoodItem;
+    };
+
 const INITIAL_VISIBLE_COUNT = 30;
 const LOAD_MORE_STEP = 30;
 
 export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   isOpen,
+  countryCode = 'CN',
   customFoods,
   favoriteFoodIds,
   favoriteBrands,
@@ -120,6 +147,25 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   const [activeIndexKey, setActiveIndexKey] = useState<string>('A');
   const [scrubberBubbleKey, setScrubberBubbleKey] = useState<string | null>(null);
   const [railSpaceSufficient, setRailSpaceSufficient] = useState(true);
+
+  // 方案 A：分片清单、单店懒加载与异步全库搜索状态
+  const [catalogManifest, setCatalogManifest] = useState<FoodCatalogManifest | null>(() =>
+    getCachedCatalogManifest()
+  );
+  const [shardSearchState, setShardSearchState] = useState<{
+    query: string;
+    items: FoodItem[];
+    loading: boolean;
+    offlineFallback: boolean;
+  }>({ query: '', items: [], loading: false, offlineFallback: false });
+  const [loadedBrandState, setLoadedBrandState] = useState<{
+    brand: string;
+    items: FoodItem[];
+    loading: boolean;
+    error: string | null;
+  }>({ brand: '', items: [], loading: false, error: null });
+  const searchGuardRef = useRef(createLatestRequestGuard());
+  const brandLoadGuardRef = useRef(createLatestRequestGuard());
 
   // AI 查询候选状态（预览确认后入库，绝不静默写入）
   const [aiResults, setAiResults] = useState<FoodItem[]>([]);
@@ -190,7 +236,23 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     if (!isOpen) {
       setImeTarget(null);
       setShowAiConfigPrompt(false);
+      return;
     }
+    let active = true;
+    const loadManifest = () => {
+      void ensureCatalogManifest().then((m) => {
+        if (active && m) setCatalogManifest(m);
+      });
+    };
+    loadManifest();
+    const handleOnline = () => {
+      if (!getCachedCatalogManifest()) loadManifest();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+    };
   }, [isOpen]);
 
   const customIdSet = useMemo(() => new Set(customFoods.map((f) => f.id)), [customFoods]);
@@ -201,69 +263,152 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     [customFoods]
   );
 
+  // 合并内置核心库与 manifest.json（零解包秒显全部 440 家门店 / 1,000 个品牌 / 1,000 项常规食饮）
+  const catalogDirectory = useMemo(
+    () => mergeCatalogDirectory(allFoods, catalogManifest),
+    [allFoods, catalogManifest]
+  );
+
   // 库内已有门店/品牌集合（用于 AI 候选标记「新增门店 / 新增品牌」）
   const existingBrandMap = useMemo(() => {
     const map = new Map<string, BrandEntityKind>();
-    for (const f of allFoods) {
-      const b = resolveFoodBrand(f);
-      const ek = resolveFoodEntityKind(f);
-      if (b && ek && !map.has(b)) {
-        map.set(b, ek);
-      }
+    for (const s of catalogDirectory.stores) map.set(s.brand, 'store');
+    for (const b of catalogDirectory.brands) {
+      if (!map.has(b.brand)) map.set(b.brand, 'brand');
     }
     return map;
-  }, [allFoods]);
+  }, [catalogDirectory]);
 
   const standaloneAllItems = useMemo(
-    () => allFoods.filter((f) => getFoodLibrarySection(f) === '常规食饮'),
-    [allFoods]
+    () => sortFoodsByPinyinInitial(catalogDirectory.regulars),
+    [catalogDirectory.regulars]
   );
 
   const isGlobalSearching = Boolean(deferredQuery.trim());
 
-  // 主列表条目：搜索时跨全库检索；未搜索时按 3 项一级分组展示
-  const mainDisplayEntries = useMemo(() => {
+  // 异步位掩码全库分片搜索（使用请求序号守卫彻底防乱序覆盖）
+  useEffect(() => {
+    if (!isOpen) return;
+    const q = deferredQuery.trim();
+    const token = searchGuardRef.current.next();
+    if (!q) {
+      setShardSearchState({ query: '', items: [], loading: false, offlineFallback: false });
+      return;
+    }
+    setShardSearchState((prev) => ({
+      query: q,
+      items: prev.query === q ? prev.items : [],
+      loading: true,
+      offlineFallback: false,
+    }));
+    void searchCatalogAsync(q, {
+      customFoods,
+      coreFoods: BUILTIN_FOOD_DB,
+    }).then((res) => {
+      if (!searchGuardRef.current.isCurrent(token)) return;
+      const latestManifest = getCachedCatalogManifest();
+      if (latestManifest && !catalogManifest) setCatalogManifest(latestManifest);
+      setShardSearchState({
+        query: q,
+        items: res.items,
+        loading: false,
+        offlineFallback: res.offlineFallback,
+      });
+    });
+  }, [isOpen, deferredQuery, customFoods, catalogManifest]);
+
+  // 进入二级门店/品牌页时按需拉取单个对应分片
+  useEffect(() => {
+    if (!isOpen || !activeBrandView || activeBrandView.matchedItems) {
+      setLoadedBrandState({ brand: '', items: [], loading: false, error: null });
+      return;
+    }
+    const target = activeBrandView.brand;
+    const token = brandLoadGuardRef.current.next();
+    const coreSeed = allFoods.filter((f) => resolveFoodBrand(f) === target);
+    setLoadedBrandState({ brand: target, items: coreSeed, loading: true, error: null });
+
+    void ensureBrandFoodsLoaded(target, allFoods).then((res) => {
+      if (!brandLoadGuardRef.current.isCurrent(token)) return;
+      setLoadedBrandState({
+        brand: target,
+        items: res.items,
+        loading: false,
+        error:
+          res.offlineFallback && res.items.length === 0
+            ? '离线状态下暂无法加载该分片，请联网后重试'
+            : null,
+      });
+    });
+  }, [isOpen, activeBrandView, allFoods]);
+
+  // 主列表条目：搜索时跨全库分片检索；未搜索时按 3 项一级分组展示轻量目录摘要
+  const mainDisplayEntries: LibraryMainEntry[] = useMemo(() => {
     if (isGlobalSearching) {
-      const local = fuzzySearchFoods(deferredQuery.trim(), allFoods);
-      return groupFoodsByBrand(local, {
+      const q = deferredQuery.trim();
+      const baseItems =
+        shardSearchState.query === q && shardSearchState.items.length > 0
+          ? shardSearchState.items
+          : fuzzySearchFoods(q, [...allFoods, ...standaloneAllItems]);
+      return groupFoodsByBrand(baseItems, {
         minGroupSize: 1,
         preserveOrder: true,
+      }).map((entry): LibraryMainEntry => {
+        if (entry.kind === 'single') return entry;
+        return {
+          kind: 'brand_group',
+          brand: entry.brand,
+          brandKind: entry.brandKind,
+          count: entry.items.length,
+          minKcal: entry.minKcal,
+          maxKcal: entry.maxKcal,
+          items: entry.items,
+        };
       });
     }
 
     if (activeSection === '门店精选') {
-      const stores = allFoods.filter((f) => getFoodLibrarySection(f) === '门店精选');
-      return groupFoodsByBrand(stores, {
-        minGroupSize: 1,
-        preserveOrder: false,
-        brandOnly: true,
-      });
+      return catalogDirectory.stores.map((s) => ({
+        kind: 'brand_group',
+        brand: s.brand,
+        brandKind: 'store',
+        count: s.count,
+        minKcal: s.minKcal,
+        maxKcal: s.maxKcal,
+      }));
     }
 
     if (activeSection === '品牌好物') {
-      const brands = allFoods.filter((f) => getFoodLibrarySection(f) === '品牌好物');
-      return groupFoodsByBrand(brands, {
-        minGroupSize: 1,
-        preserveOrder: false,
-        brandOnly: true,
-      });
+      return catalogDirectory.brands.map((b) => ({
+        kind: 'brand_group',
+        brand: b.brand,
+        brandKind: 'brand',
+        count: b.count,
+        minKcal: b.minKcal,
+        maxKcal: b.maxKcal,
+      }));
     }
 
     return standaloneAllItems.map((item) => ({ kind: 'single' as const, item }));
   }, [
     allFoods,
     activeSection,
+    catalogDirectory,
     standaloneAllItems,
     deferredQuery,
     isGlobalSearching,
+    shardSearchState,
   ]);
 
-  // 二级门店/品牌页数据：若从搜索进入则严格展示搜索命中的相关商品
+  // 二级门店/品牌页数据：若从搜索进入则严格展示搜索命中的相关商品；否则展示合并后的单分片全量商品
   const activeBrandAllItems = useMemo(() => {
     if (!activeBrandView) return [];
     const target = activeBrandView.brand;
     if (activeBrandView.matchedItems) {
       return activeBrandView.matchedItems;
+    }
+    if (loadedBrandState.brand === target && loadedBrandState.items.length > 0) {
+      return loadedBrandState.items;
     }
     const list = allFoods.filter((f) => resolveFoodBrand(f) === target);
     return [...list].sort((a, b) =>
@@ -272,7 +417,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
         stripBrandPrefixFromName(b.name, target)
       )
     );
-  }, [allFoods, activeBrandView]);
+  }, [allFoods, activeBrandView, loadedBrandState]);
 
   const activeBrandFilteredItems = useMemo(() => {
     if (!activeBrandView) return [];
@@ -342,20 +487,20 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     if (isGlobalSearching) {
       let total = 0;
       for (const e of mainDisplayEntries) {
-        total += e.kind === 'brand_group' ? e.items.length : 1;
+        total += e.kind === 'brand_group' ? e.count : 1;
       }
       return `${total} 项`;
     }
     if (activeSection === '门店精选') {
       const totalItems = mainDisplayEntries.reduce(
-        (s, e) => s + (e.kind === 'brand_group' ? e.items.length : 1),
+        (s, e) => s + (e.kind === 'brand_group' ? e.count : 1),
         0
       );
       return `${mainDisplayEntries.length} 家 · ${totalItems} 款`;
     }
     if (activeSection === '品牌好物') {
       const totalItems = mainDisplayEntries.reduce(
-        (s, e) => s + (e.kind === 'brand_group' ? e.items.length : 1),
+        (s, e) => s + (e.kind === 'brand_group' ? e.count : 1),
         0
       );
       return `${mainDisplayEntries.length} 个 · ${totalItems} 款`;
@@ -648,7 +793,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     setAiQueryError(null);
     setEditingAiId(null);
     try {
-      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings);
+      const res = await searchFoodNutritionWithAI(q, 'all', visionSettings, countryCode);
       if (res.length === 0) {
         setAiQueryError('未查到该食品数据');
       }
@@ -1453,9 +1598,23 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
             {activeBrandView ? (
               <div key={`sub-${activeBrandView.brand}`} className="vl-subpage-enter space-y-2">
                 {activeBrandFilteredItems.length === 0 ? (
-                  <div className="py-10 text-center text-xs" style={{ color: 'var(--t-text-secondary)' }}>
-                    {brandQuery.trim() ? `未在「${activeBrandView.brand}」找到“${brandQuery.trim()}”` : '暂无商品'}
-                  </div>
+                  loadedBrandState.loading && loadedBrandState.brand === activeBrandView.brand ? (
+                    <div
+                      className="py-10 flex items-center justify-center gap-1.5 text-xs"
+                      style={{ color: 'var(--t-text-secondary)' }}
+                    >
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>加载中...</span>
+                    </div>
+                  ) : loadedBrandState.error && loadedBrandState.brand === activeBrandView.brand ? (
+                    <div className="py-10 text-center text-xs" style={{ color: 'var(--t-danger)' }}>
+                      {loadedBrandState.error}
+                    </div>
+                  ) : (
+                    <div className="py-10 text-center text-xs" style={{ color: 'var(--t-text-secondary)' }}>
+                      {brandQuery.trim() ? `未在「${activeBrandView.brand}」找到“${brandQuery.trim()}”` : '暂无商品'}
+                    </div>
+                  )
                 ) : (
                   <>
                     <div className="space-y-2">
@@ -1499,9 +1658,23 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                 {mainDisplayEntries.length === 0 ? (
                   aiResults.length === 0 && (
                     <div className="py-10 text-center">
-                      <div className="text-xs" style={{ color: 'var(--t-text-secondary)' }}>
-                        {query.trim() ? `未找到“${query.trim()}”` : '当前分组下暂无条目'}
-                      </div>
+                      {isGlobalSearching && shardSearchState.loading ? (
+                        <div
+                          className="inline-flex items-center gap-1.5 text-xs"
+                          style={{ color: 'var(--t-text-secondary)' }}
+                        >
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>检索中...</span>
+                        </div>
+                      ) : isGlobalSearching && shardSearchState.offlineFallback ? (
+                        <div className="text-xs" style={{ color: 'var(--t-danger)' }}>
+                          离线状态下暂无法检索未缓存分片，请联网后重试
+                        </div>
+                      ) : (
+                        <div className="text-xs" style={{ color: 'var(--t-text-secondary)' }}>
+                          {query.trim() ? `未找到“${query.trim()}”` : '当前分组下暂无条目'}
+                        </div>
+                      )}
                     </div>
                   )
                 ) : (
@@ -1544,7 +1717,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                                         {entry.brand}
                                       </span>
                                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
-                                        {entry.items.length} 款
+                                        {entry.count} 款
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
@@ -1628,7 +1801,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                                       {entry.brand}
                                     </span>
                                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0 tabular-nums">
-                                      {entry.items.length} 款
+                                      {entry.count} 款
                                     </span>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0 tabular-nums">

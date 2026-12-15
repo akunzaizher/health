@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Settings } from 'lucide-react';
+import { Moon, Settings } from 'lucide-react';
 import type {
   AppState,
   DailyBodyMetric,
@@ -8,6 +8,9 @@ import type {
   FoodLogEntry,
   MealTemplate,
   MealType,
+  NapLogEntry,
+  PendingSleepSession,
+  SleepQuality,
   UserProfile,
 } from './types/health';
 import { clearAllAppStorage, DEFAULT_WATER_CUPS, loadAppState, saveAppState } from './services/storage';
@@ -20,6 +23,11 @@ import {
   type AddWaterEntryInput,
 } from './utils/hydration';
 import {
+  appendNapLogEntry,
+  calcSleepMinutesAcrossDates,
+  completePendingSleepSession,
+} from './utils/sleepTracking';
+import {
   calculateAgeFromBirthDate,
   calculateBmiAssessment,
   getDailyMealCarbStatuses,
@@ -28,7 +36,12 @@ import {
   shiftDateStr,
   summarizeFoodLogs,
 } from './utils/nutrition';
-import { getCountryClockInfo, getCountryStandard } from './data/countries';
+import {
+  getCountryClockInfo,
+  getCountryStandard,
+  resolveEffectiveSleepSchedule,
+  resolveSmartMealClassification,
+} from './data/countries';
 import { getColorTheme, getFontStyle } from './config/uiSchemes';
 import {
   AuraRingLayout,
@@ -52,7 +65,7 @@ import { FoodLibraryModal } from './components/FoodLibraryModal';
 import { ExerciseModal } from './components/ExerciseModal';
 import { DateJumpModal, type DateRecordLevel } from './components/DateJumpModal';
 import { HydrationModal } from './components/HydrationModal';
-import { SleepModal } from './components/SleepModal';
+import { SleepModal, type SleepPanelTab } from './components/SleepModal';
 import { StepsModal } from './components/StepsModal';
 import { ToiletModal } from './components/ToiletModal';
 import {
@@ -190,6 +203,16 @@ export const App: React.FC = () => {
   const [dateJumpOpen, setDateJumpOpen] = useState(false);
   const [waterModalOpen, setWaterModalOpen] = useState(false);
   const [sleepModalOpen, setSleepModalOpen] = useState(false);
+  const [sleepModalInitialTab, setSleepModalInitialTab] = useState<SleepPanelTab | undefined>(
+    undefined
+  );
+  const [sleepToast, setSleepToast] = useState<{
+    id: number;
+    message: string;
+    editTab: SleepPanelTab;
+    undo: () => void;
+  } | null>(null);
+  const sleepToastTimerRef = useRef<number | null>(null);
   const [stepsModalOpen, setStepsModalOpen] = useState(false);
   const [toiletModalOpen, setToiletModalOpen] = useState(false);
   const [exerciseRecModalOpen, setExerciseRecModalOpen] = useState(false);
@@ -217,6 +240,165 @@ export const App: React.FC = () => {
 
   const flushStateImmediately = () => {
     saveAppState(latestStateRef.current);
+  };
+
+  const dismissSleepToast = () => {
+    if (sleepToastTimerRef.current !== null) {
+      window.clearTimeout(sleepToastTimerRef.current);
+      sleepToastTimerRef.current = null;
+    }
+    setSleepToast(null);
+  };
+
+  const showSleepToast = (message: string, editTab: SleepPanelTab, undo: () => void) => {
+    if (sleepToastTimerRef.current !== null) {
+      window.clearTimeout(sleepToastTimerRef.current);
+    }
+    const id = Date.now();
+    setSleepToast({ id, message, editTab, undo });
+    sleepToastTimerRef.current = window.setTimeout(() => {
+      sleepToastTimerRef.current = null;
+      setSleepToast((cur) => (cur?.id === id ? null : cur));
+    }, 3600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (sleepToastTimerRef.current !== null) {
+        window.clearTimeout(sleepToastTimerRef.current);
+        sleepToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const openSleepModal = (initialTab?: SleepPanelTab) => {
+    dismissSleepToast();
+    setSleepModalInitialTab(initialTab);
+    setSleepModalOpen(true);
+  };
+
+  const handleRecordBedtime = (session: PendingSleepSession) => {
+    const prevPending = latestStateRef.current.pendingSleep ?? null;
+    setState((prev) => ({ ...prev, pendingSleep: session }));
+    const msg =
+      session.kind === 'nap'
+        ? `已开始小睡 ${session.bedTime}`
+        : `已记入睡 ${session.bedTime}`;
+    showSleepToast(msg, 'quick', () => {
+      setState((prev) => ({ ...prev, pendingSleep: prevPending }));
+    });
+  };
+
+  const handleQuickStartSleep = (kind: 'main' | 'nap') => {
+    const live = getCountryClockInfo(latestStateRef.current.profile.countryCode, new Date());
+    handleRecordBedtime({
+      bedDate: live.dateStr,
+      bedTime: live.timeStr,
+      kind,
+      recordedAtMs: Date.now(),
+    });
+  };
+
+  const handleCompletePendingSleep = (params: {
+    bedDate: string;
+    bedTime: string;
+    wakeTime: string;
+    kind?: 'main' | 'nap';
+    quality: SleepQuality;
+    awakenings: number;
+    wakeDateOverride?: string;
+  }) => {
+    const targetWakeDate = params.wakeDateOverride ?? selectedDate;
+    const prevPending = latestStateRef.current.pendingSleep ?? null;
+    const prevMetric = latestStateRef.current.bodyMetrics[targetWakeDate];
+    const completed = completePendingSleepSession({
+      pending: { bedDate: params.bedDate, bedTime: params.bedTime, kind: params.kind },
+      wakeDate: targetWakeDate,
+      wakeTime: params.wakeTime,
+      quality: params.quality,
+      awakenings: params.awakenings,
+      existingMetric: prevMetric,
+    });
+    setState((prev) => ({
+      ...prev,
+      pendingSleep: null,
+      bodyMetrics: {
+        ...prev.bodyMetrics,
+        [completed.targetDate]: completed.updatedMetric,
+      },
+    }));
+    const msg =
+      completed.classifiedAs === 'nap'
+        ? `已记${completed.napEntry?.kind === 'noon_nap' ? '午睡' : '小睡'} ${completed.durationMin}分钟`
+        : `已记睡眠 ${completed.updatedMetric.sleepHours ?? 0}h`;
+    showSleepToast(msg, 'full', () => {
+      setState((prev) => {
+        const nextMetrics = { ...prev.bodyMetrics };
+        if (prevMetric) {
+          nextMetrics[completed.targetDate] = prevMetric;
+        } else {
+          delete nextMetrics[completed.targetDate];
+        }
+        return {
+          ...prev,
+          pendingSleep: prevPending,
+          bodyMetrics: nextMetrics,
+        };
+      });
+    });
+  };
+
+  const handleQuickCompletePendingSleep = () => {
+    const pending = latestStateRef.current.pendingSleep;
+    if (!pending) {
+      openSleepModal();
+      return;
+    }
+    const live = getCountryClockInfo(latestStateRef.current.profile.countryCode, new Date());
+    const elapsedMin = calcSleepMinutesAcrossDates(
+      pending.bedDate,
+      pending.bedTime,
+      live.dateStr,
+      live.timeStr
+    );
+    if (elapsedMin <= 0) {
+      openSleepModal('quick');
+      return;
+    }
+    handleCompletePendingSleep({
+      bedDate: pending.bedDate,
+      bedTime: pending.bedTime,
+      wakeTime: live.timeStr,
+      kind: pending.kind,
+      quality: '优',
+      awakenings: 0,
+      wakeDateOverride: live.dateStr,
+    });
+  };
+
+  const handleQuickAddNap = (entry: NapLogEntry) => {
+    const targetDate = selectedDate;
+    const prevMetric = latestStateRef.current.bodyMetrics[targetDate];
+    const updated = appendNapLogEntry(prevMetric ?? { date: targetDate, waterMl: 0 }, entry);
+    setState((prev) => ({
+      ...prev,
+      bodyMetrics: {
+        ...prev.bodyMetrics,
+        [targetDate]: updated,
+      },
+    }));
+    const kindLabel = entry.kind === 'noon_nap' ? '午睡' : '小睡';
+    showSleepToast(`已记${kindLabel} ${entry.durationMin}分钟`, 'full', () => {
+      setState((prev) => {
+        const nextMetrics = { ...prev.bodyMetrics };
+        if (prevMetric) {
+          nextMetrics[targetDate] = prevMetric;
+        } else {
+          delete nextMetrics[targetDate];
+        }
+        return { ...prev, bodyMetrics: nextMetrics };
+      });
+    });
   };
 
   useEffect(() => {
@@ -356,6 +538,7 @@ export const App: React.FC = () => {
       if (
         (m.waterMl ?? 0) > 0 ||
         (m.sleepHours ?? 0) > 0 ||
+        (m.napLogs?.length ?? 0) > 0 ||
         (m.steps ?? 0) > 0 ||
         (m.sensorSteps ?? 0) > 0 ||
         (m.urinationCount ?? 0) > 0 ||
@@ -590,6 +773,23 @@ export const App: React.FC = () => {
     [state.bodyMetrics, selectedDate]
   );
 
+  const sleepSchedule = useMemo(
+    () => resolveEffectiveSleepSchedule(selectedDate, state.bodyMetrics),
+    [selectedDate, state.bodyMetrics]
+  );
+
+  const smartCurrentMeal = useMemo(
+    () =>
+      resolveSmartMealClassification({
+        countryCode: state.profile.countryCode,
+        minutesOfDay: clock.minutesOfDay,
+        dayFoods,
+        wakeTimeStr: sleepSchedule.wakeTimeStr,
+        bedTimeStr: sleepSchedule.bedTimeStr,
+      }),
+    [state.profile.countryCode, clock.minutesOfDay, dayFoods, sleepSchedule]
+  );
+
   const remainingBudget = useMemo(() => {
     const sum = summarizeFoodLogs(dayFoods);
     const burned = dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
@@ -614,7 +814,7 @@ export const App: React.FC = () => {
 
   const openDietModal = (tab: 'scan' | 'search' = 'search', mealType?: MealType) => {
     setDietModalTab(tab);
-    setDietModalMeal(mealType ?? clock.recommendedMealType);
+    setDietModalMeal(mealType ?? smartCurrentMeal.mealType);
     setDietModalOpen(true);
   };
 
@@ -950,9 +1150,10 @@ export const App: React.FC = () => {
     dayFoods,
     dayExercises,
     dayMetric: { ...dayMetric, steps: effectiveDaySteps },
+    pendingSleep: state.pendingSleep,
     onChangeWaterDelta: handleChangeWaterDelta,
     onOpenWaterModal: () => setWaterModalOpen(true),
-    onOpenSleepModal: () => setSleepModalOpen(true),
+    onOpenSleepModal: () => openSleepModal(),
     onOpenStepsModal: () => setStepsModalOpen(true),
     onOpenToiletModal: () => setToiletModalOpen(true),
     onEditFood: (entry: FoodLogEntry) => setEditingFood(entry),
@@ -996,8 +1197,14 @@ export const App: React.FC = () => {
           clock={clock}
           selectedDate={selectedDate}
           dayFoods={dayFoods}
-          currentSlotCarb={mealCarbStatuses[clock.recommendedMealType]}
+          dayMetric={dayMetric}
+          pendingSleep={state.pendingSleep}
+          sleepSchedule={sleepSchedule}
+          currentSlotCarb={mealCarbStatuses[smartCurrentMeal.mealType]}
           onQuickLogMeal={(meal) => openDietModal('search', meal)}
+          onQuickStartSleep={handleQuickStartSleep}
+          onQuickCompletePendingSleep={handleQuickCompletePendingSleep}
+          onOpenSleepModal={() => openSleepModal()}
         />
         {view}
         <DailyExerciseSummaryBar
@@ -1014,6 +1221,7 @@ export const App: React.FC = () => {
     if (tab === 'diet') {
       return (
         <DietSectionView
+          countryCode={state.profile.countryCode}
           dayFoods={dayFoods}
           targets={targets}
           mealCarbStatuses={mealCarbStatuses}
@@ -1063,7 +1271,7 @@ export const App: React.FC = () => {
           bodyMetrics={state.bodyMetrics}
           targets={targets}
           lateNightAdvice={lateNightAdvice}
-          onOpenSleepModal={() => setSleepModalOpen(true)}
+          onOpenSleepModal={() => openSleepModal()}
           onOpenStepsModal={() => setStepsModalOpen(true)}
           onOpenToiletModal={() => setToiletModalOpen(true)}
           onSaveBodyMetric={handleSaveBodyMetric}
@@ -1118,6 +1326,8 @@ export const App: React.FC = () => {
           mealCarbStatuses={mealCarbStatuses}
           lateNightAdvice={lateNightAdvice}
           customFoods={state.customFoods}
+          dayFoods={dayFoods}
+          sleepSchedule={sleepSchedule}
           allFoodLogs={state.foodLogs}
           yesterdayFoods={yesterdayFoods}
           visionSettings={state.profile.visionSettings}
@@ -1142,6 +1352,7 @@ export const App: React.FC = () => {
       {foodLibraryOpen && (
         <FoodLibraryModal
           isOpen={foodLibraryOpen}
+          countryCode={state.profile.countryCode}
           customFoods={state.customFoods}
           favoriteFoodIds={state.favoriteFoodIds ?? []}
           favoriteBrands={state.favoriteBrands ?? []}
@@ -1274,12 +1485,55 @@ export const App: React.FC = () => {
       {sleepModalOpen && (
         <SleepModal
           isOpen={sleepModalOpen}
+          initialTab={sleepModalInitialTab}
           metric={dayMetric}
+          countryCode={state.profile.countryCode}
           countryName={countryStd.name}
+          todayStr={clock.dateStr}
+          currentTimeStr={clock.timeStr}
           sleepRangeH={[targets.sleepMinH, targets.sleepMaxH]}
-          onClose={() => setSleepModalOpen(false)}
+          pendingSleep={state.pendingSleep}
+          onClose={() => {
+            setSleepModalOpen(false);
+            setSleepModalInitialTab(undefined);
+          }}
           onSave={handleSaveBodyMetric}
+          onQuickAddNap={handleQuickAddNap}
+          onRecordBedtime={handleRecordBedtime}
+          onCancelPendingSleep={() =>
+            setState((prev) => ({ ...prev, pendingSleep: null }))
+          }
+          onCompletePendingSleep={handleCompletePendingSleep}
         />
+      )}
+      {sleepToast && (
+        <div
+          className="fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5.25rem)' }}
+        >
+          <div className="pointer-events-auto t-modal-glass rounded-full px-3.5 py-2 shadow-lg flex items-center gap-2.5 text-xs font-bold tabular-nums max-w-full">
+            <Moon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-sleep)' }} />
+            <span className="truncate">{sleepToast.message}</span>
+            <button
+              type="button"
+              onClick={() => openSleepModal(sleepToast.editTab)}
+              className="px-2 py-0.5 rounded-full t-pill-soft text-[11px] font-bold shrink-0 active:scale-95 transition"
+            >
+              调整
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const fn = sleepToast.undo;
+                dismissSleepToast();
+                fn();
+              }}
+              className="px-2 py-0.5 rounded-full t-card-muted text-[11px] font-bold shrink-0 active:scale-95 transition"
+            >
+              撤销
+            </button>
+          </div>
+        </div>
       )}
       {stepsModalOpen && (
         <StepsModal

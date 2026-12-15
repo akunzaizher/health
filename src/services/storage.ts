@@ -13,6 +13,7 @@ import { detectModelVisionSupport } from './visionService';
 import { clearImeCandidateCache } from './imeFreqStore';
 import { resetKeyboardPrefs } from './keyboardPrefs';
 import { normalizeWaterLogs } from '../utils/hydration';
+import { normalizeNapLogs, normalizePendingSleep } from '../utils/sleepTracking';
 
 const STORAGE_KEY = 'vital_lite_health_v1';
 
@@ -145,6 +146,7 @@ export function createInitialState(): AppState {
     customFoods: [],
     favoriteFoodIds: [],
     favoriteBrands: [],
+    pendingSleep: null,
   };
 }
 
@@ -232,11 +234,13 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
         typeof rest.steps === 'number' ||
         typeof rest.sensorSteps === 'number';
       const normalizedWaterLogs = normalizeWaterLogs(rest.waterLogs);
+      const normalizedNapLogs = normalizeNapLogs(rest.napLogs);
       normalizedBodyMetrics[dateKey] = {
         ...rest,
         date: rest.date || dateKey,
         waterMl: typeof rest.waterMl === 'number' && Number.isFinite(rest.waterMl) ? rest.waterMl : 0,
         ...(normalizedWaterLogs ? { waterLogs: normalizedWaterLogs } : { waterLogs: undefined }),
+        ...(normalizedNapLogs ? { napLogs: normalizedNapLogs } : { napLogs: undefined }),
         ...(hasSteps
           ? {
               steps: mergedSteps,
@@ -335,6 +339,7 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
       : [],
     favoriteFoodIds: normalizeUniqueStringList(parsed.favoriteFoodIds),
     favoriteBrands: normalizeUniqueStringList(parsed.favoriteBrands),
+    pendingSleep: normalizePendingSleep(parsed.pendingSleep),
   };
 }
 

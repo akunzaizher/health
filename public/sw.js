@@ -1,10 +1,12 @@
-const CACHE_NAME = 'vitallite-v17';
+const CACHE_NAME = 'vitallite-v21';
 const CORE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/icon.svg',
   '/ime/pinyin-dict.json',
+  '/food-data/manifest.json',
+  '/food-data/search-index.json',
 ];
 
 self.addEventListener('install', (event) => {
@@ -44,21 +46,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   const isImmutableAsset =
-    url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ime/');
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/ime/') ||
+    (url.pathname.startsWith('/food-data/') && url.pathname !== '/food-data/manifest.json');
 
   if (isImmutableAsset) {
-    // 静态构建包与离线词库/手写模型：缓存优先，无网络秒开
+    // 静态构建包、离线词库与带版本号的分片数据：缓存优先，断网无缓存时返回 503 由上层优雅降级
     event.respondWith(
       caches.match(req).then(
         (cached) =>
           cached ||
-          fetch(req).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-            }
-            return res;
-          })
+          fetch(req)
+            .then((res) => {
+              if (res.ok) {
+                const copy = res.clone();
+                caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+              }
+              return res;
+            })
+            .catch(() => new Response('', { status: 503, statusText: 'Offline' }))
       )
     );
     return;

@@ -4,6 +4,7 @@ import type {
   ExerciseLogEntry,
   FoodLogEntry,
   MealType,
+  PendingSleepSession,
 } from '../../types/health';
 import type { MonthlyLateNightAdvice } from '../../utils/nutrition';
 
@@ -20,6 +21,7 @@ export interface LayoutHomeProps {
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
   dayMetric: DailyBodyMetric;
+  pendingSleep?: PendingSleepSession | null;
   onChangeWaterDelta: (delta: number) => void;
   onOpenWaterModal: () => void;
   onOpenSleepModal: () => void;

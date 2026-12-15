@@ -3,6 +3,11 @@ import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { GestureSheet } from './GestureSheet';
 import { useModalBackLayer } from '../utils/modalBackStack';
 import { dampElasticPull } from '../utils/elasticScrollMath';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../utils/touchTracking';
 
 export type DateRecordLevel = 1 | 2 | 3;
 
@@ -174,6 +179,7 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
     let lastX = 0;
     let lastTs = 0;
     let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let activeTouchId: number | null = null;
     let offsetX = 0;
     let rafId: number | null = null;
     let settleTimer: number | null = null;
@@ -197,9 +203,11 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      if (activeTouchId !== null) return;
       if (e.touches.length !== 1) return;
       clearPending();
       const t = e.touches[0];
+      activeTouchId = t.identifier;
       startX = t.clientX;
       startY = t.clientY;
       startTs = performance.now();
@@ -210,8 +218,12 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode === 'idle' || mode === 'vertical' || e.touches.length !== 1) return;
-      const t = e.touches[0];
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
+      const t = findTouchById(e.touches, activeTouchId);
+      if (!t) {
+        if (e.touches.length === 0) finishSwipe(true);
+        return;
+      }
       const curX = t.clientX;
       const curY = t.clientY;
       const dx = curX - startX;
@@ -250,7 +262,8 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
       }
     };
 
-    const onTouchEnd = () => {
+    const finishSwipe = (cancelled: boolean) => {
+      activeTouchId = null;
       if (mode !== 'horizontal') {
         mode = 'idle';
         return;
@@ -260,8 +273,8 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
 
       const dt = Math.max(16, lastTs - startTs);
       const velX = (lastX - startX) / dt;
-      const wantsPrev = offsetX > 48 || (offsetX > 22 && velX > 0.35);
-      const wantsNext = offsetX < -48 || (offsetX < -22 && velX < -0.35);
+      const wantsPrev = !cancelled && (offsetX > 48 || (offsetX > 22 && velX > 0.35));
+      const wantsNext = !cancelled && (offsetX < -48 || (offsetX < -22 && velX < -0.35));
 
       if (wantsPrev && !boundsRef.current.prevDisabled) {
         stepPageRef.current(-1);
@@ -294,18 +307,30 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
       }, 210);
     };
 
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      finishSwipe(false);
+    };
+    const onTouchCancel = () => finishSwipe(true);
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'horizontal') {
+        finishSwipe(true);
+      }
+    });
+
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      detachInterrupt();
       clearPending();
       resetTransform();
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
     };
   }, [isOpen]);
 

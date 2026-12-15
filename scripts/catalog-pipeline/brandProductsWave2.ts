@@ -4,7 +4,7 @@ import type {
   FoodLibraryCategory,
   GlycemicLevel,
   MealType,
-} from '../types/health';
+} from '../../src/types/health';
 
 function makeItem(
   id: string,

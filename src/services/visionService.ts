@@ -1,5 +1,6 @@
 import type {
   BrandEntityKind,
+  CountryCode,
   FoodCategory,
   FoodDataSource,
   FoodItem,
@@ -14,6 +15,7 @@ import type {
   VisionModelItem,
   WaterPhotoResult,
 } from '../types/health';
+import { normalizeSkillCountryCode } from '../config/vitalliteAiSkill';
 import {
   BUILTIN_FOOD_DB,
   fuzzySearchFoods,
@@ -26,6 +28,10 @@ import {
   resolveBrandEntityKind,
   resolveFoodBrand,
 } from '../data/foodDatabase';
+import {
+  lookupCatalogBarcodeAsync,
+  searchCatalogAsync,
+} from './foodCatalogLoader';
 import { kcalToKj, kjToKcal, round1 } from '../utils/nutrition';
 import {
   applyCompatFallbackFromError,
@@ -250,6 +256,22 @@ export function searchLocalNutritionTable(query: string, customFoods: FoodItem[]
   return hits[0] ?? null;
 }
 
+/** 异步本地营养表检索（覆盖核心内置库 + public/food-data/ 全量 32 分片） */
+export async function searchLocalNutritionTableAsync(
+  query: string,
+  customFoods: FoodItem[]
+): Promise<FoodItem | null> {
+  try {
+    const res = await searchCatalogAsync(query, {
+      customFoods,
+      coreFoods: BUILTIN_FOOD_DB,
+    });
+    return res.items[0] ?? null;
+  } catch {
+    return searchLocalNutritionTable(query, customFoods);
+  }
+}
+
 const SNACK_BLOCK_KEYWORDS =
   /cola|coke|pepsi|soda|fanta|sprite|candy|chocolate|chips|crisps|cookie|biscuit|oreo|pocky|gummy|lollipop|可乐|雪碧|芬达|汽水|薯片|辣条|糖果|巧克力|饼干|奶茶|棒棒糖|软糖|泡面|方便面/i;
 
@@ -452,12 +474,20 @@ export async function lookupFoodByBarcode(
   const clean = (rawBarcode || '').replace(/\D/g, '').trim();
   if (clean.length < 6 || clean.length > 14) return null;
 
-  // L1 本地库 0 Token 命中
+  // L1a 内置核心与自建库 0 Token 命中
   const localPool = [...customFoods, ...BUILTIN_FOOD_DB];
   const localHit = localPool.find(
     (item) => item.barcode === clean || item.aliases?.includes(clean)
   );
   if (localHit) return localHit;
+
+  // L1b 本地静态分片条码桶 O(1) 离线直查（0 Token，未命中静默回退 L2）
+  try {
+    const shardedHit = await lookupCatalogBarcodeAsync(clean);
+    if (shardedHit) return shardedHit;
+  } catch {
+    // 静默回退 L2 Open Food Facts
+  }
 
   // L2 Open Food Facts 条形码 API（0 Token）
   try {
@@ -732,7 +762,8 @@ export function isRelevantGlobalFoodHit(item: FoodItem, query: string): boolean 
 export async function searchFoodNutritionWithAI(
   query: string,
   scope: MealType | 'all',
-  settings: VisionApiSettings
+  settings: VisionApiSettings,
+  countryCode?: CountryCode
 ): Promise<FoodItem[]> {
   const q = query.trim();
   if (!q) return [];
@@ -742,7 +773,8 @@ export async function searchFoodNutritionWithAI(
     throw new Error('NO_API_KEY');
   }
 
-  const cacheKey = `${model.id}|${model.model}|${scope}|${q.toLowerCase()}`;
+  const activeCountry = normalizeSkillCountryCode(countryCode);
+  const cacheKey = `${model.id}|${model.model}|${activeCountry}|${scope}|${q.toLowerCase()}`;
   const cached = readAiPersistentCache<FoodItem[]>('food_search', cacheKey);
   if (cached && cached.length > 0) {
     return cached;
@@ -797,9 +829,10 @@ export async function searchFoodNutritionWithAI(
     // 第 1 轮：low (max_tokens=150) 决定检索关键词
     let searchQuery = q;
     try {
-      const planText = await callMultimodalModel(`T:WS\nq=${q}`, model, undefined, {
+      const planText = await callMultimodalModel(`T:WS\nc=${activeCountry}|q=${q}`, model, undefined, {
         task: 'WEB_SEARCH_PLAN',
         thinkingLevel: 'low',
+        countryCode: activeCountry,
         maxTokensOverride: 150,
         enableWebSearch: true,
       });
@@ -839,17 +872,19 @@ export async function searchFoodNutritionWithAI(
       }
 
       const ctxSeg = snippet ? `\nctx=${snippet}` : '';
-      text = await callMultimodalModel(`T:FS\nq=${q}\ns=${scope}${ctxSeg}`, model, undefined, {
+      text = await callMultimodalModel(`T:FS\nc=${activeCountry}|q=${q}|s=${scope}${ctxSeg}`, model, undefined, {
         task: 'WEB_SEARCH_SYNTH',
         thinkingLevel: 'high',
+        countryCode: activeCountry,
         maxTokensOverride: 450,
         enableWebSearch: true,
       });
     }
   } else {
-    const prompt = `T:FS\nq=${q}\ns=${scope}`;
+    const prompt = `T:FS\nc=${activeCountry}|q=${q}|s=${scope}`;
     text = await callMultimodalModel(prompt, model, undefined, {
       task: 'FOOD_SEARCH',
+      countryCode: activeCountry,
       thinkingContext: { query: q },
       enableWebSearch: true,
     });
@@ -910,9 +945,10 @@ export async function searchFoodNutritionWithAI(
   // 若因思考链占满预算或输出非标准 JSON 导致解析失败，自动关闭思考模式补发一次精简结构化请求
   if (rawArr.length === 0) {
     try {
-      const fallbackText = await callMultimodalModel(`T:FS\nq=${q}\ns=${scope}`, model, undefined, {
+      const fallbackText = await callMultimodalModel(`T:FS\nc=${activeCountry}|q=${q}|s=${scope}`, model, undefined, {
         task: 'FOOD_SEARCH',
         thinkingLevel: 'low',
+        countryCode: activeCountry,
         disableThinking: true,
         maxTokensOverride: 600,
         enableWebSearch: false,
@@ -1063,6 +1099,7 @@ export function compressImageToDataUrl(
 export interface MultimodalCallOptions {
   task?: AiSkillTaskType;
   thinkingLevel?: AiThinkingLevel;
+  countryCode?: CountryCode;
   thinkingContext?: Omit<AiThinkingContext, 'task'>;
   maxTokensOverride?: number;
   enableWebSearch?: boolean;
@@ -1158,6 +1195,7 @@ export async function callMultimodalModel(
     ? `${prompt}${budget.userPromptSuffix}`
     : prompt;
 
+  const activeCountry = normalizeSkillCountryCode(options?.countryCode);
   for (let attempt = 0; attempt < 6; attempt++) {
     const req = buildSkillProviderRequest({
       model,
@@ -1165,6 +1203,7 @@ export async function callMultimodalModel(
       dataUrl,
       task,
       thinkingLevel,
+      countryCode: activeCountry,
       maxTokensOverride: dynamicMaxTokensOverride,
       isPeak: budget.isPeak,
       enableWebSearch: options?.enableWebSearch,
@@ -1189,7 +1228,7 @@ export async function callMultimodalModel(
     }
 
     const json = (await res.json()) as Record<string, unknown>;
-    recordProviderUsage(json, thinkingLevel, task, options?.now);
+    recordProviderUsage(json, thinkingLevel, task, options?.now, activeCountry);
 
     let resultText = '';
     let truncatedByLength = false;
@@ -1372,13 +1411,16 @@ export async function analyzeFoodPhoto(
   dataUrl: string,
   mode: PhotoScanMode,
   settings: VisionApiSettings,
-  customFoods: FoodItem[]
+  customFoods: FoodItem[],
+  countryCode?: CountryCode
 ): Promise<PhotoRecognitionResult> {
   const model = getActiveVisionModel(settings);
   if (!model || !model.apiKey.trim()) throw new Error('NO_API_KEY');
 
-  const text = await callMultimodalModel(`T:FP\nm=${mode}`, model, dataUrl, {
+  const activeCountry = normalizeSkillCountryCode(countryCode);
+  const text = await callMultimodalModel(`T:FP\nc=${activeCountry}|m=${mode}`, model, dataUrl, {
     task: 'FOOD_PHOTO',
+    countryCode: activeCountry,
     thinkingContext: { photoMode: mode },
   });
   const raw = extractJson<RawAiFoodPayload>(text);
@@ -1525,13 +1567,15 @@ export function buildDemoRecognitionResult(
 export async function analyzeWaterPhoto(
   dataUrl: string,
   settings: VisionApiSettings,
-  selectedCup?: { name: string; capacityMl: number }
+  selectedCup?: { name: string; capacityMl: number },
+  countryCode?: CountryCode
 ): Promise<WaterPhotoResult> {
   const model = getActiveVisionModel(settings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
 
+  const activeCountry = normalizeSkillCountryCode(countryCode);
   const hasCup = Boolean(selectedCup && selectedCup.capacityMl >= 50);
   const prompt = hasCup
     ? `T:WP\ncup=${selectedCup!.name}|cap=${selectedCup!.capacityMl}`
@@ -1540,6 +1584,7 @@ export async function analyzeWaterPhoto(
   const text = await callMultimodalModel(prompt, model, dataUrl, {
     task: 'WATER_PHOTO',
     thinkingLevel: 'low',
+    countryCode: activeCountry,
   });
   const parsed = extractJson<{
     c?: string;
@@ -1574,15 +1619,18 @@ export async function analyzeWaterPhoto(
 
 export async function recognizeHandwritingImageWithAI(
   dataUrl: string,
-  settings: VisionApiSettings
+  settings: VisionApiSettings,
+  countryCode?: CountryCode
 ): Promise<string[]> {
   const model = getActiveVisionModel(settings);
   if (!model || !model.apiKey.trim()) {
     throw new Error('NO_API_KEY');
   }
+  const activeCountry = normalizeSkillCountryCode(countryCode);
   const text = await callMultimodalModel('T:HW', model, dataUrl, {
     task: 'HANDWRITING_OCR',
     thinkingLevel: 'low',
+    countryCode: activeCountry,
   });
   const extracted = extractJson<{ r?: string[] } | string[]>(text);
   const parsed = Array.isArray(extracted)
@@ -1608,16 +1656,19 @@ export async function parseQuickFoodSentence(
   sentence: string,
   mealType: MealType,
   settings: VisionApiSettings,
-  customFoods: FoodItem[]
+  customFoods: FoodItem[],
+  countryCode?: CountryCode
 ): Promise<ParsedQuickFood[]> {
   const clean = sentence.trim();
   if (!clean) return [];
 
+  const activeCountry = normalizeSkillCountryCode(countryCode);
   const model = getActiveVisionModel(settings);
   if (model && model.apiKey.trim()) {
     try {
-      const text = await callMultimodalModel(`T:QF\nt=${clean}`, model, undefined, {
+      const text = await callMultimodalModel(`T:QF\nc=${activeCountry}|t=${clean}`, model, undefined, {
         task: 'QUICK_FOOD_PARSE',
+        countryCode: activeCountry,
         thinkingContext: { query: clean },
       });
       type RawQuickItem = {

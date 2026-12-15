@@ -6,6 +6,11 @@ import {
   resolveSwipePageTarget,
   type SwipePageDecisionInput,
 } from '../utils/swipePagerMath';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../utils/touchTracking';
 
 export { computePagerSnapDurationMs, resolveSwipePageTarget, type SwipePageDecisionInput };
 
@@ -230,6 +235,7 @@ export function SwipeablePager<T extends string>({
     if (!container || !track) return;
 
     let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let activeTouchId: number | null = null;
     let startX = 0;
     let startY = 0;
     let startTs = 0;
@@ -262,26 +268,24 @@ export function SwipeablePager<T extends string>({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      // 已在追踪主触点时，忽略中途落屏的副指，绝不打断或抹掉进行中的拖拽态
+      if (activeTouchId !== null) return;
       if (e.touches.length !== 1 || hasOpenOverlay()) {
-        mode = 'idle';
         return;
       }
       const target = e.target as HTMLElement | null;
       if (!target || target.closest('input, textarea, select, [role="slider"]')) {
-        mode = 'idle';
         return;
       }
       const touch = e.touches[0];
       const winW = window.innerWidth || 390;
       // 预留手机全面屏左右最外侧 18px 边缘给系统返回手势
       if (touch.clientX < SYSTEM_EDGE_GUARD_PX || touch.clientX > winW - SYSTEM_EDGE_GUARD_PX) {
-        mode = 'idle';
         return;
       }
 
       innerHScroller = findHorizontalScrollableChild(target, container);
       if (innerHScroller?.dataset?.noPageSwipe === 'true') {
-        mode = 'idle';
         return;
       }
 
@@ -305,6 +309,7 @@ export function SwipeablePager<T extends string>({
       }
 
       cancelRaf();
+      activeTouchId = touch.identifier;
       startX = touch.clientX;
       startY = touch.clientY;
       startTs = performance.now();
@@ -316,14 +321,17 @@ export function SwipeablePager<T extends string>({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode === 'idle' || mode === 'vertical' || e.touches.length !== 1) return;
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
       if (hasOpenOverlay()) {
-        mode = 'idle';
-        delete container.dataset.pagerDragging;
+        finishSwipe(true);
         return;
       }
 
-      const touch = e.touches[0];
+      const touch = findTouchById(e.touches, activeTouchId);
+      if (!touch) {
+        if (e.touches.length === 0) finishSwipe(true);
+        return;
+      }
       const curX = touch.clientX;
       const curY = touch.clientY;
       const dx = curX - startX;
@@ -394,6 +402,7 @@ export function SwipeablePager<T extends string>({
     };
 
     const finishSwipe = (cancelled: boolean) => {
+      activeTouchId = null;
       if (mode !== 'horizontal') {
         mode = 'idle';
         delete container.dataset.pagerDragging;
@@ -459,8 +468,16 @@ export function SwipeablePager<T extends string>({
       }, durMs + 20);
     };
 
-    const onTouchEnd = () => finishSwipe(false);
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      finishSwipe(false);
+    };
     const onTouchCancel = () => finishSwipe(true);
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'horizontal') {
+        finishSwipe(true);
+      }
+    });
 
     const onClickCapture = (e: MouseEvent) => {
       if (performance.now() < suppressClickUntil) {
@@ -476,6 +493,7 @@ export function SwipeablePager<T extends string>({
     container.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      detachInterrupt();
       cancelRaf();
       delete container.dataset.pagerDragging;
       container.removeEventListener('click', onClickCapture, true);

@@ -2,7 +2,7 @@
  * 抽样联网核对 catalogOnline10k 中带条码条目与 Open Food Facts 官方记录的一致性。
  * 运行：node --import ./scripts/register-ts-loader.mjs scripts/verify-off-sample.ts [样本数] [输出json]
  */
-import { CATALOG_ONLINE_10K } from '../src/data/catalogOnline10k.ts';
+import { CATALOG_ONLINE_10K } from './catalog-pipeline/legacyOnlineSeeds.ts';
 import { writeFileSync } from 'node:fs';
 
 const N = Number(process.argv[2] ?? 300);

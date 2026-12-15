@@ -4,6 +4,11 @@ import {
   ELASTIC_EDGE_EPS,
   stepElasticGesture,
 } from '../utils/elasticScrollMath';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  resolveVerticalTouchEnd,
+} from '../utils/touchTracking';
 
 interface ElasticScrollViewProps {
   as?: 'main' | 'div';
@@ -102,6 +107,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     let manualScrollActive = false;
     let lockedHorizontal = false;
     let ignoreTouch = false;
+    let activeTouchId: number | null = null;
 
     const stopAnimations = () => {
       if (dragRafId !== null) {
@@ -230,21 +236,26 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      // 主触点仍在滑动时忽略后续副指落屏，保持单指连续跟手
+      if (activeTouchId !== null) return;
       if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
       const target = e.target as HTMLElement | null;
       if (target && target.closest('input, textarea, select, [data-no-sheet-drag="true"]')) {
+        activeTouchId = touch.identifier;
         ignoreTouch = true;
         return;
       }
       stopAnimations();
+      activeTouchId = touch.identifier;
       ignoreTouch = false;
       lockedHorizontal = false;
       manualScrollActive = false;
       rawOverscroll = 0;
       pullY = 0;
       fingerVelocityY = 0;
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
+      startX = touch.clientX;
+      startY = touch.clientY;
       lastY = startY;
       lastMoveTs = performance.now();
 
@@ -255,7 +266,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (ignoreTouch || e.touches.length !== 1) return;
+      if (ignoreTouch || activeTouchId === null) return;
       // 外层底部抽屉或主页横向翻页正在跟手拖拽时，内部列表停止弹性接管，保证单一跟手位移
       if (scroller.closest('[data-sheet-dragging="true"], [data-pager-dragging="true"]')) {
         manualScrollActive = false;
@@ -267,8 +278,13 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         }
         return;
       }
-      const curX = e.touches[0].clientX;
-      const curY = e.touches[0].clientY;
+      const touch = findTouchById(e.touches, activeTouchId);
+      if (!touch) {
+        if (e.touches.length === 0) finishVerticalTouch(true);
+        return;
+      }
+      const curX = touch.clientX;
+      const curY = touch.clientY;
       const dx = curX - startX;
       const dy = curY - startY;
       const stepY = curY - lastY;
@@ -352,13 +368,14 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       }
     };
 
-    const onTouchEnd = () => {
+    const finishVerticalTouch = (cancelled: boolean) => {
+      activeTouchId = null;
       if (ignoreTouch) {
         ignoreTouch = false;
         return;
       }
       const wasManual = manualScrollActive;
-      const releaseVelY = performance.now() - lastMoveTs < 95 ? fingerVelocityY : 0;
+      const releaseVelY = !cancelled && performance.now() - lastMoveTs < 95 ? fingerVelocityY : 0;
       manualScrollActive = false;
       rawOverscroll = 0;
       fingerVelocityY = 0;
@@ -379,17 +396,45 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       }
     };
 
+    const onTouchEnd = (e: TouchEvent) => {
+      const decision = resolveVerticalTouchEnd(e, activeTouchId);
+      if (decision.kind === 'ignore') return;
+      if (decision.kind === 'relay') {
+        activeTouchId = decision.nextTouch.identifier;
+        if (!ignoreTouch) {
+          startX = decision.nextTouch.clientX;
+          startY = decision.nextTouch.clientY;
+          lastY = decision.nextTouch.clientY;
+          lastMoveTs = performance.now();
+          fingerVelocityY = 0;
+        }
+        return;
+      }
+      finishVerticalTouch(false);
+    };
+
+    const onTouchCancel = () => {
+      finishVerticalTouch(true);
+    };
+
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || Math.abs(pullY) >= 0.5) {
+        finishVerticalTouch(true);
+      }
+    });
+
     scroller.addEventListener('touchstart', onTouchStart, { passive: true });
     scroller.addEventListener('touchmove', onTouchMove, { passive: false });
     scroller.addEventListener('touchend', onTouchEnd, { passive: true });
-    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    scroller.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      detachInterrupt();
       stopAnimations();
       scroller.removeEventListener('touchstart', onTouchStart);
       scroller.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('touchend', onTouchEnd);
-      scroller.removeEventListener('touchcancel', onTouchEnd);
+      scroller.removeEventListener('touchcancel', onTouchCancel);
     };
   }, []);
 

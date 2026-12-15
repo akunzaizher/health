@@ -29,6 +29,7 @@ import {
   round1,
 } from '../../utils/nutrition';
 import { SegmentedControl } from '../SegmentedControl';
+import { summarizeDayNaps } from '../../utils/sleepTracking';
 
 /* ==================== 共享聚合数据结构 ==================== */
 
@@ -47,6 +48,8 @@ export interface DayAggregate {
   sleepWakeTime?: string;
   sleepQuality?: SleepQuality;
   sleepAwakenings: number;
+  napTotalMin: number;
+  napCount: number;
   weightKg?: number;
   bodyFatPct?: number;
   waistCm?: number;
@@ -141,6 +144,7 @@ export function buildTrendsAnalytics(
     const water = m?.waterMl ?? 0;
     const steps = m?.steps ?? 0;
     const sleepHours = m?.sleepHours ?? 0;
+    const napSum = summarizeDayNaps(m?.napLogs);
 
     const hasFood = df.length > 0;
     const hasExercise = de.length > 0 || steps >= 1500;
@@ -155,7 +159,13 @@ export function buildTrendsAnalytics(
     const hitCount =
       (dietHit ? 1 : 0) + (waterHit ? 1 : 0) + (stepsHit ? 1 : 0) + (sleepHit ? 1 : 0);
     const anyRecord =
-      hasFood || de.length > 0 || water > 0 || steps > 0 || sleepHours > 0 || m?.weightKg !== undefined;
+      hasFood ||
+      de.length > 0 ||
+      water > 0 ||
+      steps > 0 ||
+      sleepHours > 0 ||
+      napSum.count > 0 ||
+      m?.weightKg !== undefined;
     const overallLevel = (!anyRecord ? 0 : Math.max(1, hitCount)) as 0 | 1 | 2 | 3 | 4;
 
     const agg: DayAggregate = {
@@ -173,6 +183,8 @@ export function buildTrendsAnalytics(
       sleepWakeTime: m?.sleepWakeTime,
       sleepQuality: m?.sleepQuality,
       sleepAwakenings: m?.sleepAwakenings ?? 0,
+      napTotalMin: napSum.totalMin,
+      napCount: napSum.count,
       weightKg: m?.weightKg,
       bodyFatPct: m?.bodyFatPct,
       waistCm: m?.waistCm,
@@ -1101,7 +1113,7 @@ export const SleepVisualPanel: React.FC<{
                     ) : null}
                   </div>
                   <span className="w-8 text-right text-[10px] font-bold opacity-75 shrink-0">
-                    {d.sleepHours > 0 ? `${d.sleepHours}h` : '--'}
+                    {d.sleepHours > 0 ? `${d.sleepHours}h` : d.napTotalMin > 0 ? `${d.napTotalMin}m` : '--'}
                   </span>
                 </button>
               );
@@ -1136,7 +1148,7 @@ export const SleepVisualPanel: React.FC<{
                 }`}
               >
                 <span className="text-[9px] tabular-nums opacity-70">
-                  {d.sleepHours > 0 ? `${d.sleepHours}h` : ''}
+                  {d.sleepHours > 0 ? `${d.sleepHours}h` : d.napTotalMin > 0 ? `${d.napTotalMin}m` : ''}
                 </span>
                 <div className="w-full max-w-[24px] t-card-muted rounded-t-md h-20 flex items-end overflow-hidden">
                   <div
@@ -1165,8 +1177,10 @@ export const SleepVisualPanel: React.FC<{
       <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums">
         <span className="opacity-70 truncate">
           {activeDay && activeDay.sleepHours > 0
-            ? `${formatShortDate(activeDay.date)}：${activeDay.sleepBedTime ?? '--'}→${activeDay.sleepWakeTime ?? '--'} · ${activeDay.sleepHours}h · 质量${activeDay.sleepQuality ?? '优'}${activeDay.sleepAwakenings > 0 ? ` · 夜醒${activeDay.sleepAwakenings}次` : ''}`
-            : `${countryName}推荐 ${targets.sleepMinH}-${targets.sleepMaxH}h · 本周达标 ${analytics.sleepGoodDays7} 天`}
+            ? `${formatShortDate(activeDay.date)}：${activeDay.sleepBedTime ?? '--'}→${activeDay.sleepWakeTime ?? '--'} · ${activeDay.sleepHours}h · 质量${activeDay.sleepQuality ?? '优'}${activeDay.sleepAwakenings > 0 ? ` · 夜醒${activeDay.sleepAwakenings}次` : ''}${activeDay.napTotalMin > 0 ? ` · 小睡${activeDay.napTotalMin}分` : ''}`
+            : activeDay && activeDay.napTotalMin > 0
+              ? `${formatShortDate(activeDay.date)}：零星小睡 ${activeDay.napTotalMin}分（${activeDay.napCount}次）`
+              : `${countryName}推荐 ${targets.sleepMinH}-${targets.sleepMaxH}h · 本周达标 ${analytics.sleepGoodDays7} 天`}
         </span>
         <div className="flex items-center gap-1 shrink-0">
           {(['优', '良', '一般', '较差'] as SleepQuality[])

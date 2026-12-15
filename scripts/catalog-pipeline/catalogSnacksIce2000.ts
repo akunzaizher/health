@@ -4,7 +4,7 @@ import type {
   FoodLibraryCategory,
   GlycemicLevel,
   MealType,
-} from '../types/health';
+} from '../../src/types/health';
 
 type PackRow = [
   id: string,

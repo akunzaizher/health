@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import {
+  BARCODE_BUCKET_COUNT,
+  FOOD_SHARD_COUNT,
+  ensureCatalogManifest,
+  loadAllShardedFoods,
+  mergeCoreAndShardBrandFoods,
+} from '../src/services/foodCatalogLoader';
 import {
   calculateDynamicMetabolicEstimate,
   calculateRecommendedServing,
@@ -77,8 +86,13 @@ import { DEFAULT_PROFILE } from '../src/services/storage';
 import { COLOR_THEMES, FONT_STYLES, UI_LAYOUTS } from '../src/config/uiSchemes';
 import {
   COUNTRY_STANDARDS,
+  getCountryMealCarbBudgets,
   getCountryStandard,
+  getMealEntryContextTag,
+  isBreakfastBrunchCoveringLunch,
+  resolveEffectiveSleepSchedule,
   resolveMealTypeForTimeStr,
+  resolveSmartMealClassification,
 } from '../src/data/countries';
 import type { DailyBodyMetric, UserProfile, VisionApiSettings } from '../src/types/health';
 
@@ -376,15 +390,21 @@ test('L2 front-loaded food funnel serves Open Food Facts at 0 DeepSeek tokens an
   }
 });
 
-test('consolidated 5-category food library has 10000+ unique items, zero cross-brand bundles, distinct store vs brand icons, and unified 4-meal snack search with snack tagging', () => {
+test('consolidated 5-category food library has 30000+ sharded items, slimmed core, zero cross-brand bundles, distinct store vs brand icons, and unified 4-meal snack search with snack tagging', async () => {
   assert.ok(
-    BUILTIN_FOOD_DB.length >= 10000,
-    `expected >= 10000 builtin foods, got ${BUILTIN_FOOD_DB.length}`
+    BUILTIN_FOOD_DB.length >= 1800 && BUILTIN_FOOD_DB.length <= 2500,
+    `expected slimmed core BUILTIN_FOOD_DB (1800..2500), got ${BUILTIN_FOOD_DB.length}`
+  );
+  const shardedFoods = await loadAllShardedFoods();
+  const fullCatalog = mergeCoreAndShardBrandFoods(BUILTIN_FOOD_DB, shardedFoods);
+  assert.ok(
+    fullCatalog.length >= 30000,
+    `expected >= 30000 total sharded foods, got ${fullCatalog.length}`
   );
 
   const ids = new Set<string>();
   const names = new Set<string>();
-  for (const item of BUILTIN_FOOD_DB) {
+  for (const item of fullCatalog) {
     assert.equal(ids.has(item.id), false, `duplicate food id detected: ${item.id}`);
     ids.add(item.id);
     const normName = item.name.trim().toLowerCase();
@@ -666,8 +686,8 @@ test('consolidated 5-category food library has 10000+ unique items, zero cross-b
   );
   assert.ok(eggSingleRow);
 
-  // Rich depth across expanded stores & brands
-  const allGrouped = groupFoodsByBrand(BUILTIN_FOOD_DB, { minGroupSize: 1 });
+  // Rich depth across expanded stores & brands (full merged core + 32 shards)
+  const allGrouped = groupFoodsByBrand(fullCatalog, { minGroupSize: 1 });
   const getCount = (b: string) => {
     const g = allGrouped.find((e) => e.kind === 'brand_group' && e.brand === b);
     return g && g.kind === 'brand_group' ? g.items.length : 0;
@@ -700,16 +720,32 @@ test('consolidated 5-category food library has 10000+ unique items, zero cross-b
   assert.ok(getCount('可口可乐') >= 100);
   assert.ok(getCount('雀巢') >= 100);
 
-  // Every ice cream item is grouped inside its own store/brand card (zero stray ungrouped ice cream bundles)
+  // Expanded section scale assertions (real-data expansion targets)
+  const storeGroups = allGrouped.filter((e) => e.kind === 'brand_group' && e.brandKind === 'store');
+  const brandGroups = allGrouped.filter((e) => e.kind === 'brand_group' && e.brandKind === 'brand');
+  const regularEntries = allGrouped.filter((e) => e.kind === 'single');
+  assert.equal(regularEntries.length, 1000, `expected 1000 regular items, got ${regularEntries.length}`);
+  assert.equal(brandGroups.length, 1000, `expected 1000 brands, got ${brandGroups.length}`);
+  assert.ok(storeGroups.length >= 400, `expected >= 400 real stores, got ${storeGroups.length}`);
+  assert.ok(
+    brandGroups.filter((e) => e.kind === 'brand_group' && e.items.length >= 20).length >= 800,
+    'expected >= 800 brands with >= 20 SKUs'
+  );
+  assert.ok(
+    storeGroups.filter((e) => e.kind === 'brand_group' && e.items.length >= 20).length >= 120,
+    'expected >= 120 stores with >= 20 SKUs'
+  );
+
+  // Every ice cream item in core DB is grouped inside its own store/brand card
   const iceItems = BUILTIN_FOOD_DB.filter((x) =>
     /冰淇淋|雪糕|冰棍|棒冰|冰棒|冰砖|甜筒|圣代|花筒|暴风雪|麦旋风|三色杯|碎冰冰/.test(x.name)
   );
-  assert.ok(iceItems.length >= 80, `expected >= 80 ice cream items, got ${iceItems.length}`);
+  assert.ok(iceItems.length >= 50, `expected >= 50 core ice cream items, got ${iceItems.length}`);
   const iceGrouped = groupFoodsByBrand(iceItems, { minGroupSize: 1 });
   assert.equal(
     iceGrouped.some((e) => e.kind === 'single'),
     false,
-    'every ice cream SKU must belong to its own store/brand group'
+    'every core ice cream SKU must belong to its own store/brand group'
   );
   const magnumCard = iceGrouped.find((g) => g.kind === 'brand_group' && g.brand === '梦龙');
   const kfcIceCard = iceGrouped.find((g) => g.kind === 'brand_group' && g.brand === '肯德基');
@@ -726,14 +762,19 @@ test('consolidated 5-category food library has 10000+ unique items, zero cross-b
       kfcIceCard.items.length >= 1
   );
 
-  // Every store/brand in the full 2000+ catalog has >= 2 products
-  const singleBrandsInFullDb = allGrouped.filter(
-    (e) => e.kind === 'brand_group' && e.items.length < 2
+  // Every curated store/brand present in core BUILTIN_FOOD_DB has >= 2 products in the full merged catalog
+  const coreBrandNames = new Set(
+    groupFoodsByBrand(BUILTIN_FOOD_DB, { minGroupSize: 1 })
+      .filter((e): e is Extract<typeof e, { kind: 'brand_group' }> => e.kind === 'brand_group')
+      .map((e) => e.brand)
+  );
+  const singleCoreBrandsInFull = allGrouped.filter(
+    (e) => e.kind === 'brand_group' && coreBrandNames.has(e.brand) && e.items.length < 2
   );
   assert.deepEqual(
-    singleBrandsInFullDb.map((e) => (e.kind === 'brand_group' ? e.brand : '')),
+    singleCoreBrandsInFull.map((e) => (e.kind === 'brand_group' ? e.brand : '')),
     [],
-    'every store/brand in BUILTIN_FOOD_DB should have >= 2 products'
+    'every curated core store/brand should have >= 2 products across the full catalog'
   );
 
   // Ordering invariant: stores first (A-Z), then packaged brands (A-Z), then standalone products (A-Z),
@@ -786,25 +827,46 @@ test('consolidated 5-category food library has 10000+ unique items, zero cross-b
   }
 });
 
-test('country order is CN -> JP -> KR -> US -> GB (default CN) and between-meal times roll back to the previous meal', () => {
+test('country order is CN -> JP -> KR -> US -> GB (default CN), CN aligns to DG2022 clock windows, and other 4 use official relative rhythm', () => {
   assert.deepEqual(
     COUNTRY_STANDARDS.map((c) => c.code),
     ['CN', 'JP', 'KR', 'US', 'GB']
   );
   assert.equal(getCountryStandard().code, 'CN');
+  assert.equal(getCountryStandard('CN').mealRhythm.mode, 'clock_official');
+  for (const code of ['JP', 'KR', 'US', 'GB'] as const) {
+    assert.equal(getCountryStandard(code).mealRhythm.mode, 'relative_rhythm');
+  }
 
-  // China: breakfast 06:30-09:00, lunch 11:30-13:30, dinner 17:30-19:30, late_night 21:00-23:30
+  // China DG2022 official windows: breakfast 06:30-08:30, lunch 11:30-13:30, dinner 18:00-20:00, late_night 21:00+
+  const cnBudgets = getCountryMealCarbBudgets('CN', 'male', 28);
+  assert.deepEqual(
+    cnBudgets.map((b) => [b.meal, b.label, b.timeRange]),
+    [
+      ['breakfast', '早餐', '06:30-08:30'],
+      ['lunch', '午餐', '11:30-13:30'],
+      ['dinner', '晚餐', '18:00-20:00'],
+      ['snack', '加餐', '两餐间'],
+      ['late_night', '宵夜', '21:00后/睡前2h'],
+    ]
+  );
+  const jpBudgets = getCountryMealCarbBudgets('JP', 'male', 28);
+  assert.equal(jpBudgets[0].timeRange, '起床后1h内');
+  assert.equal(jpBudgets[1].timeRange, '早餐后约5h');
+  assert.equal(jpBudgets[2].timeRange, '早餐10-12h内');
+  assert.equal(jpBudgets[3].label, '加餐');
+
   assert.equal(resolveMealTypeForTimeStr('CN', '06:30'), 'breakfast');
-  assert.equal(resolveMealTypeForTimeStr('CN', '10:00'), 'breakfast'); // 两餐之间算上一餐（早餐）
+  assert.equal(resolveMealTypeForTimeStr('CN', '10:00'), 'breakfast');
   assert.equal(resolveMealTypeForTimeStr('CN', '11:29'), 'breakfast');
   assert.equal(resolveMealTypeForTimeStr('CN', '11:30'), 'lunch');
-  assert.equal(resolveMealTypeForTimeStr('CN', '15:00'), 'lunch'); // 两餐之间算上一餐（午餐）
-  assert.equal(resolveMealTypeForTimeStr('CN', '17:29'), 'lunch');
-  assert.equal(resolveMealTypeForTimeStr('CN', '17:30'), 'dinner');
-  assert.equal(resolveMealTypeForTimeStr('CN', '20:15'), 'dinner'); // 两餐之间算上一餐（晚餐）
+  assert.equal(resolveMealTypeForTimeStr('CN', '15:00'), 'lunch');
+  assert.equal(resolveMealTypeForTimeStr('CN', '17:59'), 'lunch');
+  assert.equal(resolveMealTypeForTimeStr('CN', '18:00'), 'dinner');
+  assert.equal(resolveMealTypeForTimeStr('CN', '20:15'), 'dinner');
   assert.equal(resolveMealTypeForTimeStr('CN', '21:00'), 'late_night');
   assert.equal(resolveMealTypeForTimeStr('CN', '00:30'), 'late_night');
-  assert.equal(resolveMealTypeForTimeStr('CN', '04:00'), 'late_night'); // 凌晨 4 点算宵夜
+  assert.equal(resolveMealTypeForTimeStr('CN', '04:00'), 'late_night');
   assert.equal(resolveMealTypeForTimeStr('CN', '06:29'), 'late_night');
 
   // Japan / Korea / US / UK boundary sanity checks
@@ -817,6 +879,116 @@ test('country order is CN -> JP -> KR -> US -> GB (default CN) and between-meal 
   assert.equal(resolveMealTypeForTimeStr('US', '07:00'), 'breakfast');
   assert.equal(resolveMealTypeForTimeStr('GB', '17:59'), 'lunch');
   assert.equal(resolveMealTypeForTimeStr('GB', '18:00'), 'dinner');
+
+  // Option A (physiological first meal + natural rhythm hybrid):
+  // Wake 11:00 -> 11:30 meal = breakfast (早午餐) -> 18:00 meal = dinner -> 00:00 meal = late_night (bed 02:00)
+  const lateFirst = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '11:30',
+    dayFoods: [],
+    wakeTimeStr: '11:00',
+    bedTimeStr: '02:00',
+  });
+  assert.equal(lateFirst.mealType, 'breakfast');
+  assert.equal(lateFirst.label, '早餐');
+  assert.equal(lateFirst.subLabel, '早午餐');
+
+  const afterLateFirst = [{ mealType: 'breakfast' as const, time: '11:30' }];
+  assert.equal(isBreakfastBrunchCoveringLunch('CN', afterLateFirst), true);
+
+  const lateSecond = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '18:00',
+    dayFoods: afterLateFirst,
+    wakeTimeStr: '11:00',
+    bedTimeStr: '02:00',
+  });
+  assert.equal(lateSecond.mealType, 'dinner');
+  assert.equal(lateSecond.label, '晚餐');
+
+  const lateThird = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '00:00',
+    dayFoods: [...afterLateFirst, { mealType: 'dinner' as const, time: '18:00' }],
+    wakeTimeStr: '11:00',
+    bedTimeStr: '02:00',
+  });
+  assert.equal(lateThird.mealType, 'late_night');
+  assert.equal(lateThird.label, '宵夜');
+
+  // Between-meal classification: distinguishes delayed main meals vs morning/afternoon/evening snacks
+  const morningSnack = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '10:15',
+    dayFoods: [{ mealType: 'breakfast', time: '07:30' }],
+  });
+  assert.equal(morningSnack.mealType, 'snack');
+  assert.equal(morningSnack.subLabel, '上午加餐');
+
+  const lateBreakfast = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '09:30',
+    dayFoods: [],
+  });
+  assert.equal(lateBreakfast.mealType, 'breakfast');
+  assert.equal(lateBreakfast.subLabel, '晚早餐');
+
+  const afternoonSnack = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '15:30',
+    dayFoods: [
+      { mealType: 'breakfast', time: '07:30' },
+      { mealType: 'lunch', time: '12:15' },
+    ],
+  });
+  assert.equal(afternoonSnack.mealType, 'snack');
+  assert.equal(afternoonSnack.subLabel, '下午加餐');
+
+  const lateLunch = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '14:30',
+    dayFoods: [{ mealType: 'breakfast', time: '07:30' }],
+  });
+  assert.equal(lateLunch.mealType, 'lunch');
+  assert.equal(lateLunch.subLabel, '晚午餐');
+
+  const overtimeDinner = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '20:30',
+    dayFoods: [
+      { mealType: 'breakfast', time: '07:30' },
+      { mealType: 'lunch', time: '12:30' },
+    ],
+  });
+  assert.equal(overtimeDinner.mealType, 'dinner');
+  assert.equal(overtimeDinner.subLabel, '晚晚餐');
+
+  const postDinnerSnack = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '20:30',
+    dayFoods: [
+      { mealType: 'breakfast', time: '07:30' },
+      { mealType: 'lunch', time: '12:30' },
+      { mealType: 'dinner', time: '18:15' },
+    ],
+    bedTimeStr: '23:30',
+  });
+  assert.equal(postDinnerSnack.mealType, 'snack');
+  assert.equal(postDinnerSnack.subLabel, '晚间加餐');
+
+  // Context tags & midnight-safe recent sleep schedule averaging
+  assert.equal(getMealEntryContextTag('CN', 'snack', '10:00'), '上午加餐');
+  assert.equal(getMealEntryContextTag('CN', 'snack', '15:30'), '下午加餐');
+  assert.equal(getMealEntryContextTag('CN', 'snack', '20:30'), '晚间加餐');
+  assert.equal(getMealEntryContextTag('CN', 'breakfast', '11:30'), '早午餐');
+
+  const avgSleep = resolveEffectiveSleepSchedule('2026-12-11', {
+    '2026-12-09': { date: '2026-12-09', waterMl: 0, sleepBedTime: '23:30', sleepWakeTime: '07:30' },
+    '2026-12-10': { date: '2026-12-10', waterMl: 0, sleepBedTime: '00:30', sleepWakeTime: '08:30' },
+  });
+  assert.equal(avgSleep.source, 'recent');
+  assert.equal(avgSleep.bedTimeStr, '00:00');
+  assert.equal(avgSleep.wakeTimeStr, '08:00');
 });
 
 function hexToRelativeLuminance(hex: string): number {
@@ -882,7 +1054,8 @@ test('all 12 color themes satisfy WCAG AA contrast across surfaces/buttons/heatm
   }
 });
 
-test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, custom stores/brands, and serving copy helpers work cleanly', () => {
+test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, custom stores/brands, and serving copy helpers work cleanly', async () => {
+  const fullCatalog = mergeCoreAndShardBrandFoods(BUILTIN_FOOD_DB, await loadAllShardedFoods());
   assert.deepEqual(FOOD_LIBRARY_SECTIONS, ['门店精选', '品牌好物', '常规食饮']);
   assert.deepEqual(FOOD_SUB_CATEGORIES, [
     '主食',
@@ -901,8 +1074,8 @@ test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, c
   ]);
   assert.equal((FOOD_SUB_CATEGORIES as string[]).includes('快餐'), false);
 
-  // Every item in BUILTIN_FOOD_DB resolves cleanly to one of 3 sections and 13 subcategories
-  for (const item of BUILTIN_FOOD_DB) {
+  // Every item in full catalog resolves cleanly to one of 3 sections and 13 subcategories
+  for (const item of fullCatalog) {
     const sec = getFoodLibrarySection(item);
     const sub = getFoodSubCategory(item);
     assert.ok(FOOD_LIBRARY_SECTIONS.includes(sec), `invalid section ${sec} for ${item.id}`);
@@ -910,12 +1083,12 @@ test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, c
   }
 
   // Supermarkets, convenience stores, and newly added physical stores stay under 门店精选
-  for (const store of ['山姆', '盒马', '开市客', '全家', '罗森', '7-11', '玛莎百货', '无印良品', '胖东来', '吾饮良品']) {
+  for (const store of ['山姆', '盒马', '开市客', '全家', '罗森', '7-11', '玛莎百货', '无印良品', '胖东来', '吾饮良品', '沃尔玛', '奥乐齐', 'Target', 'Kroger']) {
     assert.equal(resolveBrandEntityKind(store), 'store', `${store} must be store`);
   }
 
-  // Former leaky branded items from catalogOnline10k now group cleanly under their store/brand
-  const grouped = groupFoodsByBrand(BUILTIN_FOOD_DB, { minGroupSize: 1 });
+  // Former leaky branded items from legacyOnlineSeeds now group cleanly under their store/brand in sharded full catalog
+  const grouped = groupFoodsByBrand(fullCatalog, { minGroupSize: 1 });
   const findGroup = (name: string) =>
     grouped.find((e) => e.kind === 'brand_group' && e.brand === name);
   const pdl = findGroup('胖东来');
@@ -1025,7 +1198,7 @@ test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, c
 
   // Search precision: searching "米线" returns actual 米线 items without false pinyin hits like 大米先生/迷迭香,
   // while preserving genuine homophone search like 西蓝花 -> 西兰花 and 蓝梅 -> 蓝莓
-  const mixianHits = fuzzySearchFoods('米线', BUILTIN_FOOD_DB);
+  const mixianHits = fuzzySearchFoods('米线', fullCatalog);
   assert.ok(mixianHits.length > 0);
   assert.equal(
     mixianHits.some((f) => f.brand === '大米先生' || f.name.includes('迷迭香')),
@@ -1038,8 +1211,8 @@ test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, c
     nissinMixian && nissinMixian.kind === 'brand_group' && nissinMixian.items.length === 1,
     '日清 group under 米线 search must only include 米线-related SKUs'
   );
-  assert.ok(fuzzySearchFoods('西蓝花', BUILTIN_FOOD_DB).some((f) => f.name.includes('西兰花')));
-  assert.ok(fuzzySearchFoods('蓝梅', BUILTIN_FOOD_DB).some((f) => f.name.includes('蓝莓')));
+  assert.ok(fuzzySearchFoods('西蓝花', fullCatalog).some((f) => f.name.includes('西兰花')));
+  assert.ok(fuzzySearchFoods('蓝梅', fullCatalog).some((f) => f.name.includes('蓝莓')));
 });
 
 test('ModalBackStackController pops layers LIFO via system back, batches multi-layer UI closes, and swipe-right thresholds trigger accurately', () => {
@@ -1205,9 +1378,12 @@ test('foodLibraryIndex places favorites before A, buckets A~#, and resolves inde
   assert.equal(getIndexKeyFromClientY(500, 100, 280), '#');
 });
 
-test('global food catalog maintains accurate categories, g/ml units, official nutrition invariants, and clean empty-search UI', () => {
+test('global sharded food catalog maintains accurate categories, g/ml units, official nutrition invariants, gzip budgets, offline barcode lookup, and clean empty-search UI', async () => {
+  const shardedFoods = await loadAllShardedFoods();
+  const fullCatalog = mergeCoreAndShardBrandFoods(BUILTIN_FOOD_DB, shardedFoods);
+
   // 1. 阿尔卑斯硬糖：去重后仅保留 3 款官方标签硬糖，全部归为零食 / 零食冰品 / g
-  const alpenItems = BUILTIN_FOOD_DB.filter((f) => resolveFoodBrand(f) === '阿尔卑斯');
+  const alpenItems = fullCatalog.filter((f) => resolveFoodBrand(f) === '阿尔卑斯');
   assert.equal(alpenItems.length, 3, `expected 3 Alpenliebe SKUs, got ${alpenItems.length}`);
   for (const item of alpenItems) {
     assert.equal(getFoodSubCategory(item), '零食', `${item.name} must be 零食`);
@@ -1222,8 +1398,8 @@ test('global food catalog maintains accurate categories, g/ml units, official nu
   // 2. 重点回归品类与单位校验
   const expectSubUnit = (idOrName: string, expectedSub: string, expectedUnit: 'g' | 'ml') => {
     const item =
-      BUILTIN_FOOD_DB.find((f) => f.id === idOrName) ??
-      BUILTIN_FOOD_DB.find((f) => f.name === idOrName);
+      fullCatalog.find((f) => f.id === idOrName) ??
+      fullCatalog.find((f) => f.name === idOrName);
     assert.ok(item, `missing food item: ${idOrName}`);
     assert.equal(getFoodSubCategory(item), expectedSub, `${item.name} subCategory mismatch`);
     assert.equal(resolveServingUnit(item), expectedUnit, `${item.name} unit mismatch`);
@@ -1253,28 +1429,35 @@ test('global food catalog maintains accurate categories, g/ml units, official nu
   expectSubUnit('维特罗斯 粉红佳人苹果', '水果', 'g');
 
   // 3. 官方营养表核对项回归
-  const wzBarcode = BUILTIN_FOOD_DB.find((f) => f.barcode === '6920584471017')!;
+  const wzBarcode = fullCatalog.find((f) => f.barcode === '6920584471017')!;
+  assert.ok(wzBarcode, 'missing 旺仔牛奶 barcode 6920584471017');
   assert.equal(wzBarcode.per100g.kcal, 78);
   assert.equal(wzBarcode.per100g.protein, 2.4);
   assert.equal(wzBarcode.per100g.carbs, 10.0);
   assert.equal(wzBarcode.per100g.fat, 2.6);
   assert.equal(wzBarcode.per100g.sodiumMg, 50);
 
-  const gqBarcode = BUILTIN_FOOD_DB.find((f) => f.barcode === '4710105044026')!;
+  const gqBarcode = fullCatalog.find((f) => f.barcode === '4710105044026')!;
+  assert.ok(gqBarcode, 'missing 光泉 barcode 4710105044026');
   assert.equal(gqBarcode.per100g.kcal, 58);
   assert.equal(gqBarcode.per100g.sodiumMg, 42);
 
-  const dbt = BUILTIN_FOOD_DB.find((f) => f.id === 'bp-snk-rabbit-candy')!;
+  const dbt = fullCatalog.find((f) => f.id === 'bp-snk-rabbit-candy')!;
   assert.equal(dbt.per100g.kcal, 430);
   assert.equal(dbt.per100g.sodiumMg, 59);
-  assert.equal(BUILTIN_FOOD_DB.some((f) => f.id === 'e2-dbt-orig'), false);
+  assert.equal(fullCatalog.some((f) => f.id === 'e2-dbt-orig'), false);
 
-  // 4. 全库 10,000+ 条目分类/单位/物理营养自洽性全局不变量
+  // 4. 全库 32,000+ 条目分类/单位/物理营养自洽性全局不变量
   const normNameSet = new Set<string>();
-  for (const item of BUILTIN_FOOD_DB) {
-    const norm = item.name.replace(/[\s·・\-（）()]/g, '').toLowerCase();
+  const barcodeSet = new Set<string>();
+  for (const item of fullCatalog) {
+    const norm = item.name.replace(/[\s·・\-_/()（）\[\]【】'",，。.:：]/g, '').toLowerCase();
     assert.equal(normNameSet.has(norm), false, `duplicate normalized name: ${item.name} (${item.id})`);
     normNameSet.add(norm);
+    if (item.barcode) {
+      assert.equal(barcodeSet.has(item.barcode), false, `duplicate barcode: ${item.barcode} (${item.id})`);
+      barcodeSet.add(item.barcode);
+    }
 
     const sub = getFoodSubCategory(item);
     const lib = getFoodLibraryCategory(item);
@@ -1300,11 +1483,113 @@ test('global food catalog maintains accurate categories, g/ml units, official nu
     }
   }
 
-  // 5. 空搜索结果下不再渲染重复的底部「AI 查询“xxx”」按钮（顶部搜索栏右侧已有 AI 按钮）
+  // 5. public/food-data/ 静态包体体积硬预算校验
+  const dataDir = path.resolve(process.cwd(), 'public', 'food-data');
+  const gzBytes = (rel: string) => gzipSync(readFileSync(path.join(dataDir, rel)), { level: 9 }).byteLength;
+  const manifestGz = gzBytes('manifest.json');
+  const indexGz = gzBytes('search-index.json');
+  let totalGz = manifestGz + indexGz;
+  let maxShardGz = 0;
+  for (let i = 0; i < FOOD_SHARD_COUNT; i++) {
+    const gz = gzBytes(`shards/s-${String(i).padStart(2, '0')}.json`);
+    totalGz += gz;
+    if (gz > maxShardGz) maxShardGz = gz;
+  }
+  for (let b = 0; b < BARCODE_BUCKET_COUNT; b++) {
+    totalGz += gzBytes(`barcodes/b-${String(b).padStart(2, '0')}.json`);
+  }
+  assert.ok(manifestGz <= 120 * 1024, `manifest.json gzip ${(manifestGz / 1024).toFixed(1)}KB > 120KB`);
+  assert.ok(maxShardGz <= 90 * 1024, `max shard gzip ${(maxShardGz / 1024).toFixed(1)}KB > 90KB`);
+  assert.ok(totalGz <= 3.5 * 1024 * 1024, `total food-data gzip ${(totalGz / (1024 * 1024)).toFixed(2)}MB > 3.5MB`);
+  const manifest = await ensureCatalogManifest();
+  assert.ok(manifest && manifest.stats.regularCount === 1000 && manifest.stats.brandCount === 1000);
+
+  // 6. 端到端离线条码查库（0 外部网络请求命中旺仔牛奶与新增 USDA 条码，未命中静默回退不抛错）
+  const origFetch = globalThis.fetch;
+  let externalFetchCalls = 0;
+  globalThis.fetch = (async () => {
+    externalFetchCalls += 1;
+    throw new Error('offline in test');
+  }) as typeof fetch;
+  try {
+    const hitWz = await lookupFoodByBarcode('6920584471017', []);
+    assert.ok(hitWz && hitWz.barcode === '6920584471017' && hitWz.per100g.kcal === 78);
+    assert.equal(externalFetchCalls, 0, 'Known local/sharded barcode must not trigger network fetch');
+
+    const sampleFdc = shardedFoods.find((x) => x.id.startsWith('fdc-') && x.barcode);
+    assert.ok(sampleFdc?.barcode, 'Expected expanded USDA item with barcode');
+    const hitFdc = await lookupFoodByBarcode(sampleFdc!.barcode!, []);
+    assert.ok(hitFdc && hitFdc.id === sampleFdc!.id);
+    assert.equal(externalFetchCalls, 0, 'Expanded USDA shard barcode must resolve offline');
+
+    const miss = await lookupFoodByBarcode('6901234567890', []);
+    assert.equal(miss, null);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 7. 空搜索结果下不再渲染重复的底部「AI 查询“xxx”」按钮（顶部搜索栏右侧已有 AI 按钮）
   const foodLibSrc = readFileSync(new URL('../src/components/FoodLibraryModal.tsx', import.meta.url), 'utf8');
   const dietModalSrc = readFileSync(new URL('../src/components/DietModal.tsx', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   assert.equal(foodLibSrc.includes('AI 查询“'), false, 'FoodLibraryModal should not render bottom AI 查询“xxx” button');
   assert.equal(dietModalSrc.includes('AI 查询“'), false, 'DietModal should not render bottom AI 查询“xxx” button');
+
+  // 8. 终审 Important 回归防线：
+  // 8a. 非首字单字召回（如「汁」不再漏掉 94% 分片商品）
+  const { searchCatalogAsync } = await import('../src/services/foodCatalogLoader');
+  const zhiRes = await searchCatalogAsync('汁', { coreFoods: BUILTIN_FOOD_DB });
+  assert.ok(zhiRes.items.length >= 150, `Expected >= 150 hits for single suffix char "汁", got ${zhiRes.items.length}`);
+
+  // 8b. 核心库与分片零碰撞 & manifest.stats.totalItems 精确等于全量去重条目数
+  assert.equal(
+    BUILTIN_FOOD_DB.length + shardedFoods.length,
+    fullCatalog.length,
+    `Expected zero overlap between core (${BUILTIN_FOOD_DB.length}) and shards (${shardedFoods.length}), merged=${fullCatalog.length}`
+  );
+  assert.equal(manifest!.stats.totalItems, fullCatalog.length, 'manifest.stats.totalItems must match exact deduplicated total');
+
+  // 8c. SW 绝不把无版本号的 manifest.json 当永久不可变缓存，且捕获离线 fetch 异常
+  assert.equal(
+    swSrc.includes("url.pathname !== '/food-data/manifest.json'") || swSrc.includes("manifest.json'"),
+    true
+  );
+  assert.ok(
+    swSrc.includes("url.pathname !== '/food-data/manifest.json'"),
+    'sw.js must exclude /food-data/manifest.json from immutable cache-first'
+  );
+  assert.ok(
+    swSrc.includes('.catch('),
+    'sw.js must handle offline fetch errors cleanly'
+  );
+
+  // 8d. DietModal 条码命中已入本地/分片库时不得重复克隆写入 customFoods；两弹窗搜索均透传 offlineFallback 与 online 重试
+  assert.ok(
+    dietModalSrc.includes("hit.id.startsWith('barcode-')") || dietModalSrc.includes("hit.origin === '条码库'"),
+    'DietModal must only persist new L2 online barcode hits to customFoods'
+  );
+  assert.ok(foodLibSrc.includes('offlineFallback'), 'FoodLibraryModal must propagate search offlineFallback');
+  assert.ok(dietModalSrc.includes('offlineFallback'), 'DietModal must propagate search offlineFallback');
+  assert.ok(foodLibSrc.includes("'online'"), 'FoodLibraryModal must retry manifest on network online recovery');
+  assert.ok(dietModalSrc.includes("'online'"), 'DietModal must retry manifest on network online recovery');
+
+  // 8e. 实体清洗与调味分类回归
+  assert.equal(manifest!.brands.some((b) => b[0] === 'Not A Branded Item' || b[0] === 'marks-spencer'), false);
+  const sampleSubCheck = (name: string, expectedSub: string) => {
+    const fake = {
+      id: 'chk',
+      name,
+      origin: '美国',
+      category: '主食' as const,
+      mealScopes: ['lunch' as const],
+      per100g: { kcal: 120, protein: 2, carbs: 20, fat: 2 },
+      defaultServingG: 100,
+    };
+    assert.equal(getFoodSubCategory(fake), expectedSub, `${name} should classify as ${expectedSub}`);
+  };
+  sampleSubCheck('奥乐齐 鸡尾酒海鲜酱', '调味');
+  sampleSubCheck('奥乐齐 番茄沙司', '调味');
+  sampleSubCheck('奥乐齐 意式番茄酱肉丸意大利直面', '主食');
 });
 
 test('SwipeablePager page target math, snap durations, and refreshed fonts/themes/layouts invariants hold', () => {
@@ -1354,7 +1639,7 @@ test('SwipeablePager page target math, snap durations, and refreshed fonts/theme
   assert.equal(FONT_STYLES.length, 6);
   assert.deepEqual(
     FONT_STYLES.map((f) => f.name),
-    ['系统默认', '小薇雅体', '趣墨圆体', '龙藏手书', '霞鹜漫黑', '锐数现代']
+    ['系统默认', '小薇雅体', '趣墨圆体', '汇文古印', '霞鹜漫黑', '锐数现代']
   );
 
   // 键盘大小 100% 对应旧版 125%，键位大小 100% 对应旧版 105%
@@ -1369,7 +1654,7 @@ test('SwipeablePager page target math, snap durations, and refreshed fonts/theme
   assert.ok(COLOR_THEMES.some((t) => t.id === 'pure_alabaster' && t.name === '杏仁奶霜'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'warm_sand' && t.name === '蜜桃奶昔'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'washi_ivory' && t.name === '云母灰影'));
-  assert.ok(COLOR_THEMES.some((t) => t.id === 'apple_graphite' && t.name === '星海蓝曜'));
+  assert.ok(COLOR_THEMES.some((t) => t.id === 'apple_graphite' && t.name === '烟橄暗幕'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'midnight_ink' && t.name === '瑰金暮影'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'slate_aurora' && t.name === '霜银夜幕'));
 

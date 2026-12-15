@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import {
   APP_BUNDLED_RULES,
   APP_BUNDLED_SKILLS,
+  COUNTRY_COMPILED_SKILL_PROMPTS,
+  COUNTRY_GUIDELINE_SKILLS,
   VITALLITE_AI_SKILL_VERSION,
+  VITALLITE_BASE_SKILL_PROMPT,
   VITALLITE_EXPERT_SKILL_PROMPT,
+  compileCountrySkillPrompt,
+  getCountryGuidelineSkill,
 } from '../src/config/vitalliteAiSkill';
 import {
   buildSkillProviderRequest,
@@ -33,11 +38,18 @@ import {
   extractJson,
   extractJsonObjectsSalvage,
   isRelevantGlobalFoodHit,
+  parseQuickFoodSentence,
   sanitizeAndVerifyAiNutrition,
   searchFoodNutritionWithAI,
 } from '../src/services/visionService';
-import { verifyCountryStandardsWithAI } from '../src/services/standardVerifierService';
-import type { VisionApiSettings, VisionModelItem } from '../src/types/health';
+import {
+  getAiExerciseRecommendation,
+  verifyCountryStandardsWithAI,
+  verifyToiletHealthWithAI,
+} from '../src/services/standardVerifierService';
+import { calculateDailyExerciseRecommendation } from '../src/utils/exerciseRecommendation';
+import { getNationalDailyTargets } from '../src/data/countries';
+import type { CountryCode, UserProfile, VisionApiSettings, VisionModelItem } from '../src/types/health';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -149,7 +161,7 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   assert.equal(dsMax.body.reasoning_effort, 'max');
   assert.equal(dsMax.body.max_tokens, getTaskMaxTokens('COUNTRY_STD', 'max'));
 
-  // Verify all 7 GitHub skills & 5 rules are bundled cleanly without YAML frontmatter
+  // Verify all 8 GitHub skills (including national-health-guidelines) & 5 rules are bundled cleanly without YAML frontmatter
   assert.deepEqual(
     APP_BUNDLED_SKILLS.map((s) => s.id),
     [
@@ -160,6 +172,7 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
       'weightloss-analyzer',
       'ai-analyzer',
       'prompt-caching-strategy',
+      'national-health-guidelines',
     ]
   );
   assert.deepEqual(
@@ -176,9 +189,12 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('sickn33/agentic-awesome-skills'));
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('huifer/WellAlly-health'));
   assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('affaan-m/ECC'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('OpenClaw-Medical-Skills'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('ToolUniverse'));
+  assert.ok(VITALLITE_EXPERT_SKILL_PROMPT.includes('awslabs/hcls-agent-skills'));
   assert.ok(!VITALLITE_EXPERT_SKILL_PROMPT.includes('\n---\nname:'), 'YAML frontmatter should be stripped');
 
-  // Non-DeepSeek OpenAI-compatible sends prompt_cache_key + response_format
+  // Non-DeepSeek OpenAI-compatible sends country-scoped prompt_cache_key + response_format
   const openAiReq = buildSkillProviderRequest({
     model: {
       ...DEEPSEEK_MODEL,
@@ -190,19 +206,23 @@ test('all tasks across OpenAI/DeepSeek, Anthropic, and Gemini share a 100% byte-
     task: 'WATER_PHOTO',
     thinkingLevel: 'low',
   });
-  assert.equal(openAiReq.body.prompt_cache_key, VITALLITE_AI_SKILL_VERSION);
+  assert.equal(openAiReq.body.prompt_cache_key, `${VITALLITE_AI_SKILL_VERSION}-CN`);
   assert.deepEqual(openAiReq.body.response_format, { type: 'json_object' });
 
-  // Anthropic explicit cache_control + adaptive effort
+  // Anthropic dual-breakpoint explicit cache_control (shared base + active country guidelines) + adaptive effort
   const claudeMax = buildSkillProviderRequest({
     model: CLAUDE_MODEL,
     userPrompt: 'T:ER\nc=CN',
     task: 'EXERCISE_REC',
     thinkingLevel: 'max',
+    countryCode: 'CN',
   });
   const claudeSys = claudeMax.body.system as Array<{ type: string; text: string; cache_control?: { type: string } }>;
-  assert.equal(claudeSys[0].text, VITALLITE_EXPERT_SKILL_PROMPT);
+  assert.equal(claudeSys.length, 2);
+  assert.equal(claudeSys[0].text, VITALLITE_BASE_SKILL_PROMPT);
   assert.deepEqual(claudeSys[0].cache_control, { type: 'ephemeral' });
+  assert.equal(claudeSys[1].text, COUNTRY_GUIDELINE_SKILLS.CN.body);
+  assert.deepEqual(claudeSys[1].cache_control, { type: 'ephemeral' });
   assert.deepEqual(claudeMax.body.thinking, { type: 'adaptive' });
   assert.deepEqual(claudeMax.body.output_config, { effort: 'max' });
 
@@ -437,11 +457,19 @@ test('compact minified JSON outputs parse cleanly and persistent cache eliminate
 });
 
 test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (warm peak & 03:00 cold off-peak) and minimize cache-miss input tokens', () => {
-  // Deduplicated 7 GitHub Skills + 5 Rules stays compact (~1,300 tokens): >1,024 cache floor yet 43% leaner on cold-start cache misses
+  // Shared 8 GitHub Skills + 5 Rules + Active Country Official Guidelines Skill stays compact (~2,180-2,250 tokens):
+  // >1,024 cache floor yet strictly < ¥0.01 even on cold-start off-peak max & cold-start peak low/high
   assert.ok(
-    VITALLITE_EXPERT_SKILL_PROMPT.length >= 4000 && VITALLITE_EXPERT_SKILL_PROMPT.length <= 5400,
-    `unexpected compiled Skill length: ${VITALLITE_EXPERT_SKILL_PROMPT.length}`
+    VITALLITE_BASE_SKILL_PROMPT.length >= 4800 && VITALLITE_BASE_SKILL_PROMPT.length <= 6200,
+    `unexpected shared base Skill length: ${VITALLITE_BASE_SKILL_PROMPT.length}`
   );
+  for (const code of ['CN', 'US', 'JP', 'KR', 'GB'] as const) {
+    const compiled = compileCountrySkillPrompt(code);
+    assert.ok(
+      compiled.length >= 6800 && compiled.length <= 8200,
+      `unexpected compiled Skill length for ${code}: ${compiled.length}`
+    );
+  }
 
   // Vision detail optimization: WATER_PHOTO uses detail='low' to slash uncacheable image input tokens
   const wpReq = buildSkillProviderRequest({
@@ -480,15 +508,13 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
     ['EXERCISE_REC', 'max'],
   ];
 
+  // Worst-case active country prompt (~2,250 cached prefix tokens + 150 dynamic user tokens = 2,400 total input)
   for (const [task, level] of cases) {
     const peakCap = getTaskMaxTokens(task, level, { isPeak: true });
     const offPeakCap = getTaskMaxTokens(task, level, { isPeak: false });
-    // Warm-cache Peak: ~1,300 cached prefix + 150 dynamic input + peak max_tokens output
-    const warmPeakRmb = estimatePeakCostRmb(1450, 1300, peakCap);
-    // Cold-start Off-Peak (0% cache hit, e.g. 06:30 review): all 1,450 input tokens miss + off-peak max_tokens output
-    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 0, offPeakCap);
-    // Warm-cache Off-Peak
-    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(1450, 1300, offPeakCap);
+    const warmPeakRmb = estimatePeakCostRmb(2400, 2250, peakCap);
+    const coldOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2400, 0, offPeakCap);
+    const warmOffPeakRmb = estimateDeepSeekFlashOffPeakCostRmb(2400, 2250, offPeakCap);
 
     assert.ok(
       warmPeakRmb < 0.01,
@@ -507,14 +533,14 @@ test('all tasks stay strictly below 0.01 RMB per call on DeepSeek V4.1 Flash (wa
   assert.ok(Math.abs(estimatePeakCostRmb(31000, 30000, 800) - 0.00960) < 1e-6);
   assert.ok(Math.abs(estimateDeepSeekFlashOffPeakCostRmb(42000, 40000, 1600) - 0.00920) < 1e-6);
 
-  // Cold-start Peak for all low & high tasks ALSO stays strictly < ¥0.01 thanks to deduplicated ~1,300-token prefix
-  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_PHOTO', 'high', { isPeak: true })) < 0.01);
-  assert.ok(estimatePeakCostRmb(1450, 0, getTaskMaxTokens('FOOD_SEARCH', 'low', { isPeak: true })) < 0.006);
+  // Cold-start Peak for all low & high tasks ALSO stays strictly < ¥0.01 with active single-country skill (~2,250 tok)
+  assert.ok(estimatePeakCostRmb(2400, 0, getTaskMaxTokens('FOOD_PHOTO', 'high', { isPeak: true })) < 0.01);
+  assert.ok(estimatePeakCostRmb(2400, 0, getTaskMaxTokens('FOOD_SEARCH', 'low', { isPeak: true })) < 0.008);
 
   // Same token count converted to higher-priced flagship models (e.g. Claude Sonnet / GPT-4o) naturally exceeds ¥0.01
-  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 1450, 1300, 500);
-  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 1450, 1300, 500);
-  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 1450, 1300, 500);
+  const dsFlashRmb = estimateModelCostRmb('deepseek-flash', 2400, 2250, 500);
+  const claudeSonnetRmb = estimateModelCostRmb('claude-sonnet-4-5', 2400, 2250, 500);
+  const gpt4oRmb = estimateModelCostRmb('gpt-4o', 2400, 2250, 500);
   assert.ok(dsFlashRmb < 0.005, `expected deepseek-flash < ¥0.005, got ¥${dsFlashRmb.toFixed(5)}`);
   assert.ok(claudeSonnetRmb > 0.01, `expected claude-sonnet > ¥0.01, got ¥${claudeSonnetRmb.toFixed(5)}`);
   assert.ok(gpt4oRmb > 0.01, `expected gpt-4o > ¥0.01, got ¥${gpt4oRmb.toFixed(5)}`);
@@ -860,6 +886,367 @@ test('AI query handles HTTP 422 fallback, truncated JSON salvage, low-tier disab
       ),
       false
     );
+  } finally {
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+    resetAiUsageTelemetryForTests();
+  }
+});
+
+
+test('5-country official health guideline & medical knowledge skill switches in real time with shared prefix caching and zero cross-country leakage', () => {
+  resetModelParamCompatForTests();
+
+  const expectedSignatures: Record<CountryCode, { mustInclude: string[]; mustExclude: string[] }> = {
+    CN: {
+      mustInclude: [
+        'Active Country Guidelines & Medical Standard [CN · 中国]',
+        'GB 28050-2025',
+        '18.5-23.9',
+        'WS/T 801-2022',
+        '中国高血压防治指南2024',
+        '中国糖尿病防治指南2024',
+        'M>=90/F>=85cm',
+      ],
+      mustExclude: ['JSH2025', 'NICE NG246', 'KDRIs 2025', 'DGA 2025-2030'],
+    },
+    US: {
+      mustInclude: [
+        'Active Country Guidelines & Medical Standard [US · 美国]',
+        'DGA 2025-2030',
+        '1.2-1.6g/kg/d',
+        'Added sugars<10g/meal',
+        'ADA Standards of Care 2025-2026',
+        '2025 AHA/ACC High Blood Pressure',
+        'M>102cm(40in)/F>88cm(35in)',
+      ],
+      mustExclude: ['GB 28050-2025', 'JSH2025', 'KDRIs 2025', 'NICE NG246'],
+    },
+    JP: {
+      mustInclude: [
+        'Active Country Guidelines & Medical Standard [JP · 日本]',
+        '日本人の食事摂取基準2025年版',
+        'JSH2025',
+        'M>=85cm / F>=90cm',
+        'Vege-first',
+        '睡眠休養感',
+        '21.5-24.9',
+      ],
+      mustExclude: ['GB 28050-2025', 'DGA 2025-2030', 'KDRIs 2025', 'NICE NG246'],
+    },
+    KR: {
+      mustInclude: [
+        'Active Country Guidelines & Medical Standard [KR · 韩国]',
+        'Legal adult>=19y',
+        'KDRIs 2025',
+        '18.5-22.9',
+        'KSSO',
+        'KDA',
+        'Choline',
+      ],
+      mustExclude: ['GB 28050-2025', 'DGA 2025-2030', 'JSH2025', 'NICE NG246'],
+    },
+    GB: {
+      mustInclude: [
+        'Active Country Guidelines & Medical Standard [GB · 英国]',
+        'Eatwell Guide',
+        'SACN',
+        'Free Sugars<=5%',
+        'NICE NG246',
+        'Waist-to-Height Ratio',
+        'NICE NG28',
+        'NICE NG136',
+      ],
+      mustExclude: ['GB 28050-2025', 'DGA 2025-2030', 'JSH2025', 'KDRIs 2025'],
+    },
+  };
+
+  for (const code of ['CN', 'US', 'JP', 'KR', 'GB'] as const) {
+    const asset = getCountryGuidelineSkill(code);
+    assert.equal(asset.countryCode, code);
+    const compiled = compileCountrySkillPrompt(code);
+    assert.equal(compiled, COUNTRY_COMPILED_SKILL_PROMPTS[code]);
+
+    // 1. Every country starts with the 100% byte-identical shared base prefix (Layer 1 KV cache)
+    assert.ok(
+      compiled.startsWith(VITALLITE_BASE_SKILL_PROMPT),
+      `${code} prompt must start with identical shared base prefix`
+    );
+
+    // 2. Active country content matches latest official guidelines & medical knowledge with zero foreign leakage
+    for (const token of expectedSignatures[code].mustInclude) {
+      assert.ok(compiled.includes(token), `${code} guideline skill missing expected fact: ${token}`);
+    }
+    for (const forbidden of expectedSignatures[code].mustExclude) {
+      assert.equal(
+        compiled.includes(forbidden),
+        false,
+        `${code} guideline skill leaked foreign standard: ${forbidden}`
+      );
+    }
+
+    // 3. Same country across different tasks shares 100% byte-identical system prompt on all 3 protocols
+    const ds1 = buildSkillProviderRequest({
+      model: DEEPSEEK_MODEL,
+      userPrompt: 'T:WP',
+      task: 'WATER_PHOTO',
+      thinkingLevel: 'low',
+      countryCode: code,
+    });
+    const ds2 = buildSkillProviderRequest({
+      model: DEEPSEEK_MODEL,
+      userPrompt: `T:CS\nc=${code}`,
+      task: 'COUNTRY_STD',
+      thinkingLevel: 'max',
+      countryCode: code,
+    });
+    const ds1Sys = (ds1.body.messages as Array<{ content: string }>)[0].content;
+    const ds2Sys = (ds2.body.messages as Array<{ content: string }>)[0].content;
+    assert.equal(ds1Sys, compiled);
+    assert.equal(ds2Sys, ds1Sys);
+
+    const openAi = buildSkillProviderRequest({
+      model: {
+        ...DEEPSEEK_MODEL,
+        id: 'm-oa',
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        model: 'gpt-5-mini',
+      },
+      userPrompt: 'T:WP',
+      task: 'WATER_PHOTO',
+      thinkingLevel: 'low',
+      countryCode: code,
+    });
+    assert.equal(openAi.body.prompt_cache_key, `${VITALLITE_AI_SKILL_VERSION}-${code}`);
+
+    const claude = buildSkillProviderRequest({
+      model: CLAUDE_MODEL,
+      userPrompt: `T:ER\nc=${code}`,
+      task: 'EXERCISE_REC',
+      thinkingLevel: 'max',
+      countryCode: code,
+    });
+    const claudeSys = claude.body.system as Array<{ text: string; cache_control?: { type: string } }>;
+    assert.equal(claudeSys.length, 2);
+    assert.equal(claudeSys[0].text, VITALLITE_BASE_SKILL_PROMPT);
+    assert.equal(claudeSys[1].text, COUNTRY_GUIDELINE_SKILLS[code].body);
+    assert.deepEqual(claudeSys[0].cache_control, { type: 'ephemeral' });
+    assert.deepEqual(claudeSys[1].cache_control, { type: 'ephemeral' });
+
+    const gem = buildSkillProviderRequest({
+      model: GEMINI_MODEL,
+      userPrompt: 'T:WP',
+      task: 'WATER_PHOTO',
+      thinkingLevel: 'low',
+      countryCode: code,
+    });
+    const gemSys = gem.body.system_instruction as { parts: Array<{ text: string }> };
+    assert.equal(gemSys.parts[0].text, compiled);
+  }
+});
+
+test('all AI service calls switch active country guideline prompt in real time and isolate food search cache per country', async () => {
+  resetModelParamCompatForTests();
+  resetAiUsageTelemetryForTests();
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+  const settings: VisionApiSettings = {
+    activeModelId: DEEPSEEK_MODEL.id,
+    models: [DEEPSEEK_MODEL],
+    enableOpenFoodFacts: false,
+  };
+
+  const seenSystemPrompts: string[] = [];
+  const seenUserPrompts: string[] = [];
+
+  try {
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string | Array<{ text?: string }> }>;
+      };
+      const sys = String(body.messages[0].content);
+      const userRaw = body.messages[1].content;
+      const user = typeof userRaw === 'string' ? userRaw : userRaw[0]?.text ?? '';
+      seenSystemPrompts.push(sys);
+      seenUserPrompts.push(user);
+
+      if (user.startsWith('T:WS')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"sq":"ramen nutrition","n":"拉面"}' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (user.startsWith('T:FS')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '{"r":[{"n":"拉面","b":"","ek":"n","sc":"主食","src":"食物成分表","gi":"h","k":135,"p":5.2,"c":22,"f":2.8,"na":480,"g":350,"hg":300,"h":"1碗"}]}',
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (user.startsWith('T:FP')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '{"k":"l","n":"Oat Bar","b":"UK","q":"oat bar","u":"k","v":410,"p":8,"c":60,"f":14,"na":180,"g":45}',
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (user.startsWith('T:QF')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"r":[{"n":"Bibimbap","g":350,"k":145,"p":6,"c":22,"f":3.5}]}' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (user.startsWith('T:TR')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"v":"符合","sn":"ok","cs":"ok","dl":"ok","ga":"ok"}' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (user.startsWith('T:ER')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"v":"符合","s":8000,"m":40,"k":320,"w":1500,"il":"中等","h":"ok","r":"ok"}' } }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"s":"c","h":"ok","sm":"ok","it":[["BMI区间","符合","ok"]]}' } }],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    // 1. Two-stage food search ('拉面' -> T:WS + T:FS) under CN vs JP switches active guideline skill & isolates cache per country
+    await searchFoodNutritionWithAI('拉面', 'all', settings, 'CN');
+    assert.equal(seenSystemPrompts.length, 2);
+    assert.ok(seenSystemPrompts[0].includes('[CN · 中国]'));
+    assert.ok(seenSystemPrompts[1].includes('[CN · 中国]'));
+    assert.ok(seenUserPrompts[0].includes('c=CN'));
+    assert.ok(seenUserPrompts[1].includes('c=CN'));
+
+    await searchFoodNutritionWithAI('拉面', 'all', settings, 'JP');
+    assert.equal(seenSystemPrompts.length, 4, 'switching country must bypass previous country food_search cache');
+    assert.ok(seenSystemPrompts[2].includes('[JP · 日本]'));
+    assert.ok(seenSystemPrompts[3].includes('[JP · 日本]'));
+    assert.ok(seenUserPrompts[2].includes('c=JP'));
+    assert.ok(seenUserPrompts[3].includes('c=JP'));
+
+    // Repeating same country+query hits persistent cache (0 additional API calls)
+    await searchFoodNutritionWithAI('拉面', 'all', settings, 'JP');
+    assert.equal(seenSystemPrompts.length, 4);
+
+    // 2. Food photo under GB loads UK NICE/SACN/Traffic Light skill
+    await analyzeFoodPhoto('data:image/jpeg;base64,AA==', 'nutrition_label', settings, [], 'GB');
+    assert.ok(seenSystemPrompts[4].includes('[GB · 英国]'));
+    assert.ok(seenUserPrompts[4].includes('c=GB'));
+
+    // 3. Quick food parse under KR loads Korea KDRIs 2025 skill
+    await parseQuickFoodSentence('拌饭一碗', 'lunch', settings, [], 'KR');
+    assert.ok(seenSystemPrompts[5].includes('[KR · 韩国]'));
+    assert.ok(seenUserPrompts[5].includes('c=KR'));
+
+    // 4. Country standards audit under US loads DGA 2025-2030 & ADA/AHA-ACC skill
+    await verifyCountryStandardsWithAI({
+      countryCode: 'US',
+      gender: 'male',
+      age: 30,
+      visionSettings: settings,
+      forceRefresh: true,
+    });
+    assert.ok(seenSystemPrompts[6].includes('[US · 美国]'));
+
+    // 5. Toilet review under GB loads NICE NG12/BSG/NHS skill
+    await verifyToiletHealthWithAI({
+      countryCode: 'GB',
+      gender: 'female',
+      age: 32,
+      selectedDate: '2026-12-08',
+      bodyMetrics: { '2026-12-08': { date: '2026-12-08', waterMl: 1600, urinationCount: 6 } },
+      dayFoods: [],
+      prevDayFoods: [],
+      visionSettings: settings,
+      forceRefresh: true,
+    });
+    assert.ok(seenSystemPrompts[7].includes('[GB · 英国]'));
+
+    // 6. Exercise recommendation under JP loads MHLW 2023/DRIs 2025/JASSO skill, AND local engine uses JP waist M>=85cm
+    const jpProfile: UserProfile = {
+      name: 'Ken',
+      countryCode: 'JP',
+      customWaterCupMl: 300,
+      gender: 'male',
+      age: 35,
+      heightCm: 175,
+      weightKg: 68, // BMI 22.2 (normal)
+      waistCm: 86, // >= 85cm triggers JASSO central obesity in JP, but < 90cm in CN
+      visionSettings: settings,
+      layoutId: 'aura_ring',
+      colorThemeId: 'pure_alabaster',
+      fontStyleId: 'system',
+    };
+    const jpTargets = getNationalDailyTargets('JP', 'male', 35);
+    const jpRec = calculateDailyExerciseRecommendation({
+      profile: jpProfile,
+      targets: jpTargets,
+      selectedDate: '2026-12-08',
+      foodLogs: [],
+      exerciseLogs: [],
+      bodyMetrics: { '2026-12-08': { date: '2026-12-08', waterMl: 1200, steps: 4000 } },
+    });
+    assert.ok(
+      jpRec.adjustmentFactors.some((f) => f.detail.includes('腰围')),
+      'JP male waist 86cm should trigger JASSO central obesity adjustment (>=85cm)'
+    );
+
+    const cnRec = calculateDailyExerciseRecommendation({
+      profile: { ...jpProfile, countryCode: 'CN' },
+      targets: getNationalDailyTargets('CN', 'male', 35),
+      selectedDate: '2026-12-08',
+      foodLogs: [],
+      exerciseLogs: [],
+      bodyMetrics: { '2026-12-08': { date: '2026-12-08', waterMl: 1200, steps: 4000 } },
+    });
+    assert.equal(
+      cnRec.adjustmentFactors.some((f) => f.detail.includes('腰围')),
+      false,
+      'CN male waist 86cm is below 90cm central obesity cutoff'
+    );
+
+    await getAiExerciseRecommendation({
+      profile: jpProfile,
+      targets: jpTargets,
+      scientificRec: jpRec,
+      dayFoods: [],
+      dayExercises: [],
+      forceRefresh: true,
+    });
+    assert.ok(seenSystemPrompts[8].includes('[JP · 日本]'));
   } finally {
     globalThis.fetch = prevFetch;
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });

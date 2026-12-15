@@ -16,6 +16,22 @@ import {
   subtractWaterMl,
   updateWaterLogTime,
 } from '../src/utils/hydration';
+import {
+  appendNapLogEntry,
+  assessNapEntry,
+  buildQuickNapByDuration,
+  calcSleepHoursAcrossDates,
+  completePendingSleepSession,
+  deleteNapLogEntry,
+  getSleepBedDayPrefix,
+  inferNapKind,
+  isPendingSleepActiveForDate,
+  normalizePendingSleep,
+  resolveTopSleepPillState,
+  summarizeDayNaps,
+} from '../src/utils/sleepTracking';
+import { hasAnyAppStateHealthData } from '../src/services/aiDailyScheduler';
+import { resolveEffectiveSleepSchedule, resolveSmartMealClassification } from '../src/data/countries';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -438,4 +454,291 @@ test('timestamped waterLogs stay sorted, support time edits, single deletes, sub
   assert.deepEqual(withFavs.favoriteBrands, ['山姆', '星巴克']);
   assert.deepEqual(createInitialState().favoriteFoodIds, []);
   assert.deepEqual(createInitialState().favoriteBrands, []);
+});
+
+
+test('two-step quick sleep (bedtime -> wake) handles cross-midnight & late-night onset, persists in storage, and feeds smart meal classification', () => {
+  // 1. Cross-midnight: record bedtime 2026-12-10 23:30 -> wake 2026-12-11 07:30 -> saved to wake day 2026-12-11 (8.0h)
+  const crossPending = normalizePendingSleep({
+    bedDate: '2026-12-10',
+    bedTime: '23:30',
+    recordedAtMs: 1_700_000_000_000,
+  });
+  assert.ok(crossPending);
+  assert.equal(isPendingSleepActiveForDate(crossPending, '2026-12-10', 1_700_000_600_000), true);
+  assert.equal(isPendingSleepActiveForDate(crossPending, '2026-12-11', 1_700_028_800_000), true);
+  assert.equal(isPendingSleepActiveForDate(crossPending, '2026-12-12', 1_700_028_800_000), false);
+  assert.equal(
+    isPendingSleepActiveForDate(crossPending, '2026-12-11', 1_700_000_000_000 + 40 * 3600_000),
+    false,
+    'pending session older than 36h should expire'
+  );
+  assert.equal(getSleepBedDayPrefix('23:30', '07:30', '2026-12-11', '2026-12-10'), '昨晚');
+  assert.equal(calcSleepHoursAcrossDates('2026-12-10', '23:30', '2026-12-11', '07:30'), 8);
+  assert.equal(calcSleepHoursAcrossDates('2026-12-10', '23:30', '2026-12-10', '23:36'), 0.1);
+
+  const completedCross = completePendingSleepSession({
+    pending: crossPending,
+    wakeDate: '2026-12-11',
+    wakeTime: '07:30',
+    quality: '优',
+    awakenings: 0,
+  });
+  assert.equal(completedCross.targetDate, '2026-12-11');
+  assert.equal(completedCross.updatedMetric.sleepBedTime, '23:30');
+  assert.equal(completedCross.updatedMetric.sleepWakeTime, '07:30');
+  assert.equal(completedCross.updatedMetric.sleepHours, 8);
+  assert.equal(completedCross.updatedMetric.sleepQuality, '优');
+
+  // 2. Late-night same-day onset: 2026-12-11 02:00 bedtime -> 2026-12-11 11:00 wake -> 9.0h
+  //    Immediately drives 11:30 first meal to be classified as 早餐 (早午餐)!
+  const latePending = { bedDate: '2026-12-11', bedTime: '02:00' };
+  assert.equal(getSleepBedDayPrefix('02:00', '11:00', '2026-12-11', '2026-12-11'), '今日');
+  const completedLate = completePendingSleepSession({
+    pending: latePending,
+    wakeDate: '2026-12-11',
+    wakeTime: '11:00',
+    quality: '良',
+    awakenings: 1,
+  });
+  assert.equal(completedLate.updatedMetric.sleepHours, 9);
+  assert.equal(completedLate.updatedMetric.sleepWakeTime, '11:00');
+
+  const bodyMetrics = { '2026-12-11': completedLate.updatedMetric };
+  const sched = resolveEffectiveSleepSchedule('2026-12-11', bodyMetrics);
+  assert.equal(sched.source, 'today');
+  assert.equal(sched.wakeTimeStr, '11:00');
+  assert.equal(sched.bedTimeStr, '02:00');
+
+  const mealAt1130 = resolveSmartMealClassification({
+    countryCode: 'CN',
+    timeStr: '11:30',
+    dayFoods: [],
+    wakeTimeStr: sched.wakeTimeStr,
+    bedTimeStr: sched.bedTimeStr,
+  });
+  assert.equal(mealAt1130.mealType, 'breakfast');
+  assert.equal(mealAt1130.subLabel, '早午餐');
+
+  // 3. Storage normalization preserves valid pendingSleep and strips malformed entries
+  const normalizedValid = normalizeAppState({
+    version: 10,
+    pendingSleep: { bedDate: '2026-12-11', bedTime: '23:15', recordedAtMs: 1_700_000_000_000 },
+  });
+  assert.equal(normalizedValid.pendingSleep?.bedDate, '2026-12-11');
+  assert.equal(normalizedValid.pendingSleep?.bedTime, '23:15');
+
+  const normalizedInvalid = normalizeAppState({
+    version: 10,
+    pendingSleep: { bedDate: 'bad', bedTime: '99:99' },
+  });
+  assert.equal(normalizedInvalid.pendingSleep, null);
+});
+
+test('noon naps and sporadic naps enforce <=3h classification, 15-30m/<=40m/<13:00 standards, quick-add, and main-sleep isolation', () => {
+  // 1. Clinical assessment thresholds
+  const idealNoon = assessNapEntry({ startTime: '12:15', endTime: '12:40', durationMin: 25 });
+  assert.equal(inferNapKind('12:15'), 'noon_nap');
+  assert.equal(idealNoon.kindLabel, '午睡');
+  assert.equal(idealNoon.status, '理想');
+  assert.equal(idealNoon.tone, 'good');
+  assert.equal(idealNoon.isOver40Min, false);
+  assert.equal(idealNoon.isLate, false);
+
+  const ok35 = assessNapEntry({ startTime: '12:00', endTime: '12:35', durationMin: 35 });
+  assert.equal(ok35.status, '适宜');
+  assert.equal(ok35.isOver40Min, false);
+
+  const short10 = assessNapEntry({ startTime: '12:10', endTime: '12:20', durationMin: 10 });
+  assert.equal(short10.status, '偏短');
+
+  const over40 = assessNapEntry({ startTime: '12:00', endTime: '12:45', durationMin: 45 });
+  assert.equal(over40.status, '偏长');
+  assert.equal(over40.isOver40Min, true);
+  assert.equal(over40.tone, 'danger');
+
+  const lateAfternoon = assessNapEntry({ startTime: '14:10', endTime: '14:30', durationMin: 20 });
+  assert.equal(lateAfternoon.status, '偏晚');
+  assert.equal(lateAfternoon.isLate, true);
+  assert.equal(lateAfternoon.tone, 'warn');
+
+  const morningSporadic = assessNapEntry({ startTime: '09:30', endTime: '09:50', durationMin: 20 });
+  assert.equal(inferNapKind('09:30'), 'sporadic_nap');
+  assert.equal(morningSporadic.kindLabel, '零星小睡');
+  assert.equal(morningSporadic.status, '理想');
+
+  // 2. Single sleep <= 180 min (3h) auto-classifies into napLogs and preserves morning main sleep & wakeTime
+  const morningMainMetric = {
+    date: '2026-12-11',
+    waterMl: 500,
+    sleepHours: 8,
+    sleepBedTime: '23:30',
+    sleepWakeTime: '07:30',
+    sleepQuality: '优' as const,
+  };
+  const napComplete = completePendingSleepSession({
+    pending: { bedDate: '2026-12-11', bedTime: '12:15', kind: 'nap' },
+    wakeDate: '2026-12-11',
+    wakeTime: '12:40',
+    quality: '优',
+    awakenings: 0,
+    existingMetric: morningMainMetric,
+  });
+  assert.equal(napComplete.classifiedAs, 'nap');
+  assert.equal(napComplete.durationMin, 25);
+  assert.equal(napComplete.updatedMetric.sleepHours, 8);
+  assert.equal(napComplete.updatedMetric.sleepWakeTime, '07:30');
+  assert.equal(napComplete.updatedMetric.napLogs?.length, 1);
+  assert.equal(napComplete.updatedMetric.napLogs?.[0].durationMin, 25);
+
+  // Exact 3-hour (180 min) boundary stays in sporadic naps
+  const exact3h = completePendingSleepSession({
+    pending: { bedDate: '2026-12-11', bedTime: '14:00', kind: 'main' },
+    wakeDate: '2026-12-11',
+    wakeTime: '17:00',
+    quality: '一般',
+    awakenings: 0,
+    existingMetric: napComplete.updatedMetric,
+  });
+  assert.equal(exact3h.classifiedAs, 'nap');
+  assert.equal(exact3h.durationMin, 180);
+  assert.equal(exact3h.updatedMetric.napLogs?.length, 2);
+  assert.equal(exact3h.updatedMetric.sleepHours, 8);
+
+  // 181 min (> 3h) classifies as main sleep
+  const over3h = completePendingSleepSession({
+    pending: { bedDate: '2026-12-10', bedTime: '23:30', kind: 'main' },
+    wakeDate: '2026-12-11',
+    wakeTime: '02:31',
+    quality: '较差',
+    awakenings: 1,
+  });
+  assert.equal(over3h.classifiedAs, 'main');
+  assert.equal(over3h.durationMin, 181);
+  assert.equal(over3h.updatedMetric.sleepHours, 3);
+  assert.equal(over3h.updatedMetric.napLogs, undefined);
+
+  // 3. Quick nap shortcuts, sorting, summary, delete, and storage normalization
+  const q1 = buildQuickNapByDuration({ endTime: '12:50', durationMin: 20, id: 'nap-noon' });
+  assert.equal(q1.startTime, '12:30');
+  assert.equal(q1.endTime, '12:50');
+  assert.equal(q1.durationMin, 20);
+  assert.equal(q1.kind, 'noon_nap');
+
+  let day = { date: '2026-12-12', waterMl: 0 } as ReturnType<typeof appendNapLogEntry>;
+  day = appendNapLogEntry(day, q1);
+  day = appendNapLogEntry(day, {
+    id: 'nap-morning',
+    startTime: '09:40',
+    endTime: '10:00',
+    durationMin: 20,
+    kind: 'sporadic_nap',
+  });
+  assert.deepEqual(
+    day.napLogs?.map((n) => n.id),
+    ['nap-morning', 'nap-noon']
+  );
+
+  const summary = summarizeDayNaps(day.napLogs);
+  assert.equal(summary.count, 2);
+  assert.equal(summary.totalMin, 40);
+  assert.equal(summary.hasOver40Min, false);
+  assert.equal(summary.hasLateNap, false);
+
+  day = deleteNapLogEntry(day, 'nap-morning');
+  assert.equal(day.napLogs?.length, 1);
+  assert.equal(day.napLogs?.[0].id, 'nap-noon');
+
+  const normalized = normalizeAppState({
+    version: 10,
+    pendingSleep: { bedDate: '2026-12-12', bedTime: '12:20', kind: 'nap' },
+    bodyMetrics: {
+      '2026-12-12': {
+        ...day,
+        napLogs: [
+          ...(day.napLogs ?? []),
+          { id: 'bad-over3h', startTime: '13:00', endTime: '16:30', durationMin: 210 },
+          { id: 'bad-zero', startTime: '13:00', endTime: '13:00', durationMin: 0 },
+        ],
+      },
+    },
+  });
+  assert.equal(normalized.pendingSleep?.kind, 'nap');
+  assert.equal(normalized.bodyMetrics['2026-12-12'].napLogs?.length, 1);
+  assert.equal(normalized.bodyMetrics['2026-12-12'].napLogs?.[0].id, 'nap-noon');
+  assert.equal(hasAnyAppStateHealthData(normalized), true);
+});
+
+test('resolveTopSleepPillState selects 1-tap wake/end-nap/bedtime actions and daytime summaries across scenarios', () => {
+  // 1. Active main sleep -> 1-tap wake up
+  const activeMain = resolveTopSleepPillState({
+    isToday: true,
+    selectedDate: '2026-12-11',
+    clockDateStr: '2026-12-11',
+    clockTimeStr: '07:30',
+    minutesOfDay: 7 * 60 + 30,
+    dayMetric: {},
+    pendingSleep: { bedDate: '2026-12-10', bedTime: '23:30', kind: 'main' },
+  });
+  assert.equal(activeMain.action, 'complete_pending');
+  assert.equal(activeMain.tone, 'active');
+  assert.equal(activeMain.label, '已睡 8h · 起床');
+
+  // 2. Active nap -> 1-tap end nap
+  const activeNap = resolveTopSleepPillState({
+    isToday: true,
+    selectedDate: '2026-12-11',
+    clockDateStr: '2026-12-11',
+    clockTimeStr: '12:44',
+    minutesOfDay: 12 * 60 + 44,
+    dayMetric: { sleepHours: 8 },
+    pendingSleep: { bedDate: '2026-12-11', bedTime: '12:20', kind: 'nap' },
+  });
+  assert.equal(activeNap.action, 'complete_pending');
+  assert.equal(activeNap.isNapActive, true);
+  assert.equal(activeNap.label, '小睡 24分 · 结束');
+
+  // 3. Bedtime window (>=21:30) -> 1-tap bedtime
+  const bedtime = resolveTopSleepPillState({
+    isToday: true,
+    selectedDate: '2026-12-11',
+    clockDateStr: '2026-12-11',
+    clockTimeStr: '22:15',
+    minutesOfDay: 22 * 60 + 15,
+    dayMetric: { sleepHours: 7.5 },
+    pendingSleep: null,
+  });
+  assert.equal(bedtime.action, 'start_main');
+  assert.equal(bedtime.tone, 'bedtime');
+  assert.equal(bedtime.label, '入睡');
+
+  // 4. Midday idle without sleep -> opens modal with 午睡/小睡
+  const noonIdle = resolveTopSleepPillState({
+    isToday: true,
+    selectedDate: '2026-12-11',
+    clockDateStr: '2026-12-11',
+    clockTimeStr: '12:30',
+    minutesOfDay: 12 * 60 + 30,
+    dayMetric: {},
+    pendingSleep: null,
+  });
+  assert.equal(noonIdle.action, 'open_modal');
+  assert.equal(noonIdle.label, '午睡/小睡');
+
+  // 5. Recorded main sleep + nap during daytime -> compact summary opening modal
+  const recordedBoth = resolveTopSleepPillState({
+    isToday: true,
+    selectedDate: '2026-12-11',
+    clockDateStr: '2026-12-11',
+    clockTimeStr: '17:30',
+    minutesOfDay: 17 * 60 + 30,
+    dayMetric: {
+      sleepHours: 7.5,
+      napLogs: [{ id: 'n1', startTime: '12:15', endTime: '12:35', durationMin: 20, kind: 'noon_nap' }],
+    },
+    pendingSleep: null,
+  });
+  assert.equal(recordedBoth.action, 'open_modal');
+  assert.equal(recordedBoth.tone, 'recorded');
+  assert.equal(recordedBoth.label, '7.5h·小睡20分');
 });

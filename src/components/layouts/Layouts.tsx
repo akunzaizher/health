@@ -25,6 +25,36 @@ import {
 } from '../../utils/nutrition';
 import type { LayoutHomeProps } from './types';
 import { HydrationWidget } from '../HydrationWidget';
+import { isPendingSleepActiveForDate, summarizeDayNaps } from '../../utils/sleepTracking';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../../utils/touchTracking';
+
+function formatSleepCardValue(
+  p: Pick<LayoutHomeProps, 'dayMetric' | 'pendingSleep' | 'selectedDate' | 'todayStr'>,
+  spacedUnit = false
+): string {
+  const hasActivePending =
+    p.selectedDate === p.todayStr &&
+    Boolean(p.pendingSleep) &&
+    isPendingSleepActiveForDate(p.pendingSleep, p.selectedDate);
+  if (hasActivePending && p.pendingSleep?.kind === 'nap') {
+    return `小睡 ${p.pendingSleep.bedTime}`;
+  }
+  if (p.dayMetric.sleepHours) {
+    return spacedUnit ? `${p.dayMetric.sleepHours} h` : `${p.dayMetric.sleepHours}h`;
+  }
+  if (hasActivePending && p.pendingSleep) {
+    return `睡 ${p.pendingSleep.bedTime}`;
+  }
+  const napSum = summarizeDayNaps(p.dayMetric.napLogs);
+  if (napSum.count > 0) {
+    return `小睡${napSum.totalMin}分`;
+  }
+  return '--';
+}
 
 type DateSelectorVariant =
   | 'aura_pill'
@@ -478,13 +508,15 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
       }
     };
 
+    let activeTouchId: number | null = null;
+
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) {
-        mode = 'idle';
-        return;
-      }
+      // 主指拖拽进行中时忽略副指落屏，避免抹掉 mode 导致卡片悬停定格
+      if (activeTouchId !== null) return;
+      if (e.touches.length !== 1) return;
       cancelTimers();
       const t = e.touches[0];
+      activeTouchId = t.identifier;
       startX = t.clientX;
       startY = t.clientY;
       lastX = startX;
@@ -495,8 +527,12 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode === 'idle' || mode === 'vertical' || e.touches.length !== 1) return;
-      const t = e.touches[0];
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
+      const t = findTouchById(e.touches, activeTouchId);
+      if (!t) {
+        if (e.touches.length === 0) finishDrag(true);
+        return;
+      }
       const curX = t.clientX;
       const curY = t.clientY;
       const dx = curX - startX;
@@ -552,6 +588,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
     };
 
     const finishDrag = (cancelled: boolean) => {
+      activeTouchId = null;
       if (mode !== 'horizontal') {
         mode = 'idle';
         return;
@@ -585,8 +622,16 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
       }, 135);
     };
 
-    const onTouchEnd = () => finishDrag(false);
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      finishDrag(false);
+    };
     const onTouchCancel = () => finishDrag(true);
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'horizontal') {
+        finishDrag(true);
+      }
+    });
     const onClickCapture = (e: MouseEvent) => {
       if (performance.now() < suppressClickUntil) {
         e.preventDefault();
@@ -601,6 +646,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
     deck.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      detachInterrupt();
       cancelTimers();
       deck.removeEventListener('click', onClickCapture, true);
       deck.removeEventListener('touchstart', onTouchStart);
@@ -759,7 +805,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
               >
                 <Moon className="w-4 h-4" style={{ color: 'var(--t-sleep)' }} />
                 <div className="text-sm font-black leading-tight">
-                  {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+                  {formatSleepCardValue(p)}
                 </div>
                 <div className="text-[10px] opacity-55">睡眠</div>
               </button>
@@ -967,7 +1013,7 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
             <span className="text-[10px] opacity-55">睡眠 · 运动</span>
             <div className="tabular-nums">
               <div className="text-sm font-extrabold">
-                {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+                {formatSleepCardValue(p)}
               </div>
               <div className="text-[10px] mt-0.5" style={{ color: 'var(--t-protein)' }}>
                 消耗 {burned} kcal
@@ -1093,12 +1139,13 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </section>
 
-      <div className="grid grid-cols-4 gap-1.5">
+      <div className="grid grid-cols-5 gap-1.5">
         {(
           [
             ['breakfast', '早餐'],
             ['lunch', '午餐'],
             ['dinner', '晚餐'],
+            ['snack', '加餐'],
             ['late_night', '宵夜'],
           ] as Array<[MealType, string]>
         ).map(([mt, label]) => {
@@ -1139,7 +1186,7 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
         <button onClick={p.onOpenSleepModal} className="t-card p-3 text-left tabular-nums">
           <div className="text-[11px] opacity-55">睡眠</div>
           <div className="text-sm font-extrabold mt-0.5">
-            {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours} h` : '--'}
+            {formatSleepCardValue(p, true)}
           </div>
         </button>
         <button onClick={p.onOpenStepsModal} className="t-card p-3 text-left tabular-nums">
@@ -1233,7 +1280,27 @@ export const TopDeckLayout: React.FC<LayoutHomeProps> = (p) => {
           { label: '蛋白', val: `${sum.protein}g`, sub: `/${p.targets.protein}g`, color: 'var(--t-protein)', onClick: () => p.onOpenDietModal('search') },
           { label: '碳水', val: `${sum.carbs}g`, sub: `/${p.targets.carbs}g`, color: 'var(--t-carbs)', onClick: () => p.onOpenDietModal('search') },
           { label: '脂肪', val: `${sum.fat}g`, sub: `/${p.targets.fat}g`, color: 'var(--t-fat)', onClick: () => p.onOpenDietModal('search') },
-          { label: '睡眠', val: p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--', sub: p.dayMetric.sleepQuality ?? '待记', color: 'var(--t-sleep)', onClick: p.onOpenSleepModal },
+          {
+            label: '睡眠',
+            val: formatSleepCardValue(p),
+            sub: (() => {
+              const hasActivePending =
+                p.selectedDate === p.todayStr &&
+                Boolean(p.pendingSleep) &&
+                isPendingSleepActiveForDate(p.pendingSleep, p.selectedDate);
+              const napSum = summarizeDayNaps(p.dayMetric.napLogs);
+              if (hasActivePending && p.pendingSleep?.kind === 'nap') return '小睡中';
+              if (p.dayMetric.sleepHours) {
+                if (napSum.count > 0) return `小睡${napSum.totalMin}分`;
+                return p.dayMetric.sleepQuality ?? '已记';
+              }
+              if (hasActivePending) return '待起床';
+              if (napSum.count > 0) return `${napSum.count}次小睡`;
+              return '待记';
+            })(),
+            color: 'var(--t-sleep)',
+            onClick: p.onOpenSleepModal,
+          },
           { label: '步数', val: (p.dayMetric.steps ?? 0).toLocaleString(), sub: `/${p.recommendedSteps}`, color: 'var(--t-protein)', onClick: p.onOpenStepsModal },
           { label: '如厕', val: `${p.dayMetric.urinationCount ?? 0}/${p.dayMetric.bowelLogs?.length ?? 0}`, sub: '尿/便', color: 'var(--t-carbs)', onClick: p.onOpenToiletModal },
         ].map((cell, idx) => (
@@ -1369,6 +1436,7 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
     { mt: 'breakfast', label: '早餐', tag: '晨间启动' },
     { mt: 'lunch', label: '午餐', tag: '日间续航' },
     { mt: 'dinner', label: '晚餐', tag: '轻盈收束' },
+    { mt: 'snack', label: '加餐', tag: '两餐之间' },
     { mt: 'late_night', label: '宵夜', tag: '夜间加餐' },
   ];
 
@@ -1485,7 +1553,7 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
             <span className="text-[9px] opacity-50">睡眠</span>
           </div>
           <div className="text-xs font-black mt-2">
-            {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+            {formatSleepCardValue(p)}
           </div>
         </button>
         <button
@@ -1601,7 +1669,16 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
     { label: '热量', val: sum.calories, pct: sum.calories / Math.max(1, budget), color: 'var(--t-accent)' },
     { label: '蛋白', val: `${sum.protein}g`, pct: sum.protein / Math.max(1, p.targets.protein), color: 'var(--t-protein)' },
     { label: '饮水', val: `${p.dayMetric.waterMl}`, pct: p.dayMetric.waterMl / Math.max(1, p.targets.waterMl), color: 'var(--t-water)' },
-    { label: '睡眠', val: `${p.dayMetric.sleepHours ?? 0}h`, pct: (p.dayMetric.sleepHours ?? 0) / p.targets.sleepMaxH, color: 'var(--t-sleep)' },
+    {
+      label: '睡眠',
+      val: p.dayMetric.sleepHours
+        ? `${p.dayMetric.sleepHours}h`
+        : summarizeDayNaps(p.dayMetric.napLogs).totalMin > 0
+          ? `${summarizeDayNaps(p.dayMetric.napLogs).totalMin}分`
+          : '0h',
+      pct: (p.dayMetric.sleepHours ?? 0) / p.targets.sleepMaxH,
+      color: 'var(--t-sleep)',
+    },
   ];
 
   const r = 24;
@@ -1862,7 +1939,7 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
                 <Moon className="w-3 h-3" style={{ color: 'var(--t-sleep)' }} /> 睡眠
               </span>
               <span className="text-xs font-extrabold tabular-nums">
-                {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+                {formatSleepCardValue(p)}
               </span>
             </button>
             <button onClick={p.onOpenStepsModal} className="t-card p-2 text-left flex flex-col justify-between">
@@ -1885,13 +1962,14 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </div>
 
-      {/* 底部 4 餐横向胶囊条 */}
-      <div className="t-card p-2.5 grid grid-cols-4 gap-1.5 text-center">
+      {/* 底部 5 餐横向胶囊条 */}
+      <div className="t-card p-2.5 grid grid-cols-5 gap-1 text-center">
         {(
           [
             ['breakfast', '早餐'],
             ['lunch', '午餐'],
             ['dinner', '晚餐'],
+            ['snack', '加餐'],
             ['late_night', '宵夜'],
           ] as Array<[MealType, string]>
         ).map(([mt, label]) => {
@@ -2033,7 +2111,7 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
           <Moon className="w-4 h-4" style={{ color: 'var(--t-sleep)' }} />
           <div className="tabular-nums">
             <div className="text-base font-black leading-tight">
-              {p.dayMetric.sleepHours ? `${p.dayMetric.sleepHours}h` : '--'}
+              {formatSleepCardValue(p)}
             </div>
             <div className="text-[10px] opacity-55 mt-0.5">睡眠</div>
           </div>
@@ -2132,9 +2210,29 @@ export const ZenListLayout: React.FC<LayoutHomeProps> = (p) => {
     { label: '饮水', value: `${p.dayMetric.waterMl} / ${p.targets.waterMl} ml`, water: true },
     {
       label: '睡眠',
-      value: p.dayMetric.sleepHours
-        ? `${p.dayMetric.sleepHours} h · ${p.dayMetric.sleepQuality ?? ''}`
-        : `未记录（${p.targets.sleepMinH}-${p.targets.sleepMaxH}h）`,
+      value: (() => {
+        const hasActivePending =
+          p.selectedDate === p.todayStr &&
+          Boolean(p.pendingSleep) &&
+          isPendingSleepActiveForDate(p.pendingSleep, p.selectedDate);
+        const napSum = summarizeDayNaps(p.dayMetric.napLogs);
+        if (hasActivePending && p.pendingSleep?.kind === 'nap') {
+          return `小睡中 ${p.pendingSleep.bedTime} · 待醒来`;
+        }
+        if (p.dayMetric.sleepHours) {
+          const parts = [`${p.dayMetric.sleepHours} h`];
+          if (p.dayMetric.sleepQuality) parts.push(p.dayMetric.sleepQuality);
+          if (napSum.count > 0) parts.push(`小睡 ${napSum.totalMin}分`);
+          return parts.join(' · ');
+        }
+        if (hasActivePending && p.pendingSleep) {
+          return `已入睡 ${p.pendingSleep.bedTime} · 待起床`;
+        }
+        if (napSum.count > 0) {
+          return `小睡 ${napSum.totalMin}分（${napSum.count}次）`;
+        }
+        return `未记录（${p.targets.sleepMinH}-${p.targets.sleepMaxH}h）`;
+      })(),
       onClick: p.onOpenSleepModal,
     },
     { label: '运动', value: `${burned} kcal（${p.dayExercises.length}项）`, onClick: p.onOpenExerciseModal },

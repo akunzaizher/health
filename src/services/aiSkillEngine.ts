@@ -1,7 +1,7 @@
-import type { PhotoScanMode, VisionModelItem } from '../types/health';
+import type { CountryCode, PhotoScanMode, VisionModelItem } from '../types/health';
 import {
   VITALLITE_AI_SKILL_VERSION,
-  VITALLITE_EXPERT_SKILL_PROMPT,
+  getSkillPromptBlocks,
 } from '../config/vitalliteAiSkill';
 
 export type AiThinkingLevel = 'low' | 'high' | 'max';
@@ -552,7 +552,8 @@ export interface BuiltProviderPayload {
 }
 
 /**
- * 构造统一带不可变 VitalLite Skill 系统前缀 + 峰谷硬封顶 max_tokens + 三级思考参数的请求体。
+ * 构造统一带双层缓存 VitalLite Skill 系统前缀（共享核心层 + 按用户所选国家实时切换的官方健康指南/医学标准层）
+ * + 峰谷硬封顶 max_tokens + 三级思考参数的请求体。
  */
 export function buildSkillProviderRequest(params: {
   model: VisionModelItem;
@@ -560,6 +561,7 @@ export function buildSkillProviderRequest(params: {
   dataUrl?: string;
   task: AiSkillTaskType;
   thinkingLevel: AiThinkingLevel;
+  countryCode?: CountryCode;
   maxTokensOverride?: number;
   isPeak?: boolean;
   enableWebSearch?: boolean;
@@ -571,6 +573,7 @@ export function buildSkillProviderRequest(params: {
   const apiKey = sanitizeApiKey(model.apiKey);
   const maxTokens =
     params.maxTokensOverride ?? getTaskMaxTokens(task, thinkingLevel, { isPeak: params.isPeak });
+  const skillBlocks = getSkillPromptBlocks(params.countryCode);
 
   if (model.provider === 'gemini') {
     const endpoint = normalizeModelEndpoint('gemini', model.endpoint, model.model);
@@ -604,7 +607,7 @@ export function buildSkillProviderRequest(params: {
       headers: { 'Content-Type': 'application/json' },
       body: {
         system_instruction: {
-          parts: [{ text: VITALLITE_EXPERT_SKILL_PROMPT }],
+          parts: [{ text: skillBlocks.fullPrompt }],
         },
         contents: [{ role: 'user', parts }],
         generationConfig,
@@ -625,18 +628,24 @@ export function buildSkillProviderRequest(params: {
     }
     content.push({ type: 'text', text: userPrompt });
 
-    const systemBlock: Record<string, unknown> = {
+    // 双断点缓存：Block 0 为跨国共享核心技能，Block 1 为当前国家官方指南与医学标准
+    const baseSystemBlock: Record<string, unknown> = {
       type: 'text',
-      text: VITALLITE_EXPERT_SKILL_PROMPT,
+      text: skillBlocks.basePrompt,
+    };
+    const countrySystemBlock: Record<string, unknown> = {
+      type: 'text',
+      text: skillBlocks.countryGuidelinePrompt,
     };
     if (!compat.noAnthropicCacheControl) {
-      systemBlock.cache_control = { type: 'ephemeral' };
+      baseSystemBlock.cache_control = { type: 'ephemeral' };
+      countrySystemBlock.cache_control = { type: 'ephemeral' };
     }
 
     const body: Record<string, unknown> = {
       model: model.model.trim() || 'claude-3-5-sonnet-latest',
       max_tokens: maxTokens,
-      system: [systemBlock],
+      system: [baseSystemBlock, countrySystemBlock],
       messages: [{ role: 'user', content }],
     };
 
@@ -676,7 +685,7 @@ export function buildSkillProviderRequest(params: {
   const body: Record<string, unknown> = {
     model: model.model.trim() || 'deepseek-flash',
     messages: [
-      { role: 'system', content: VITALLITE_EXPERT_SKILL_PROMPT },
+      { role: 'system', content: skillBlocks.fullPrompt },
       { role: 'user', content: userContent },
     ],
   };
@@ -711,7 +720,7 @@ export function buildSkillProviderRequest(params: {
     body.tools = [{ type: 'web_search' }];
   }
   if (!deepSeek && !compat.noPromptCacheKey) {
-    body.prompt_cache_key = VITALLITE_AI_SKILL_VERSION;
+    body.prompt_cache_key = `${VITALLITE_AI_SKILL_VERSION}-${skillBlocks.countryCode}`;
   }
 
   return {
@@ -840,7 +849,8 @@ export function recordProviderUsage(
   json: Record<string, unknown>,
   thinkingLevel: AiThinkingLevel,
   task?: AiSkillTaskType,
-  now = new Date()
+  now = new Date(),
+  countryCode?: CountryCode
 ): void {
   const usage = (json.usage ?? json.usageMetadata) as Record<string, unknown> | undefined;
   if (!usage || typeof usage !== 'object') return;
@@ -922,7 +932,7 @@ export function recordProviderUsage(
 
     if (typeof console !== 'undefined') {
       const pct = (hitRate * 100).toFixed(1);
-      const line = `[VitalLite AI] task=${task ?? '-'} tier=${thinkingLevel} period=${
+      const line = `[VitalLite AI] country=${countryCode ?? 'CN'} task=${task ?? '-'} tier=${thinkingLevel} period=${
         isPeak ? 'peak' : 'off-peak'
       } cache=${safeHit}/${safePrompt} (${pct}%) out=${safeOut} reasoning=${reasoningTokens} cost=¥${callCost.toFixed(5)}`;
       if (alerted && console.warn) {

@@ -344,7 +344,8 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
       const res = await analyzeWaterPhoto(
         dataUrl,
         visionSettings,
-        activeCup ? { name: activeCup.name, capacityMl: activeCup.capacityMl } : undefined
+        activeCup ? { name: activeCup.name, capacityMl: activeCup.capacityMl } : undefined,
+        countryCode
       );
       const entryId = `water-photo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const time = resolveRecordTime();

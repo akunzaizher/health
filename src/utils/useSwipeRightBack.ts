@@ -1,4 +1,9 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from './touchTracking';
 
 export interface SwipeBackDecisionInput {
   offsetX: number;
@@ -58,6 +63,7 @@ export function useSwipeRightBack(
     let startTs = 0;
     let lastTs = 0;
     let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let activeTouchId: number | null = null;
     let currentOffset = 0;
     let rafId: number | null = null;
     let settleTimer: number | null = null;
@@ -89,19 +95,19 @@ export function useSwipeRightBack(
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      if (activeTouchId !== null) return;
       if (e.touches.length !== 1) return;
       const target = e.target as HTMLElement | null;
       if (target && target.closest('input, textarea, select, [role="slider"]')) {
-        mode = 'idle';
         return;
       }
       if (hasHorizontalScrollableAncestor(target, el)) {
-        mode = 'idle';
         return;
       }
       cancelPendingVisuals();
       clearStyles();
       const t = e.touches[0];
+      activeTouchId = t.identifier;
       startX = t.clientX;
       startY = t.clientY;
       lastX = startX;
@@ -112,12 +118,16 @@ export function useSwipeRightBack(
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode === 'idle' || mode === 'vertical' || e.touches.length !== 1) return;
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
       if (el.closest('[data-sheet-dragging="true"]')) {
-        mode = 'vertical';
+        finishSwipeBack(true);
         return;
       }
-      const t = e.touches[0];
+      const t = findTouchById(e.touches, activeTouchId);
+      if (!t) {
+        if (e.touches.length === 0) finishSwipeBack(true);
+        return;
+      }
       const dx = t.clientX - startX;
       const dy = t.clientY - startY;
 
@@ -151,7 +161,8 @@ export function useSwipeRightBack(
       }
     };
 
-    const onTouchEnd = () => {
+    const finishSwipeBack = (cancelled: boolean) => {
+      activeTouchId = null;
       if (mode !== 'horizontal') {
         mode = 'idle';
         return;
@@ -163,7 +174,7 @@ export function useSwipeRightBack(
       const totalDt = Math.max(16, (lastTs > startTs ? lastTs : now) - startTs);
       const velocityX = (lastX - startX) / totalDt;
 
-      if (shouldCommitSwipeRightBack({ offsetX: currentOffset, velocityX })) {
+      if (!cancelled && shouldCommitSwipeRightBack({ offsetX: currentOffset, velocityX })) {
         el.style.transition = 'transform 130ms ease-out, opacity 130ms ease-out';
         el.style.transform = `translate3d(${Math.max(120, currentOffset + 56)}px, 0, 0)`;
         el.style.opacity = '0.35';
@@ -184,18 +195,30 @@ export function useSwipeRightBack(
       }
     };
 
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      finishSwipeBack(false);
+    };
+    const onTouchCancel = () => finishSwipeBack(true);
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'horizontal') {
+        finishSwipeBack(true);
+      }
+    });
+
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      detachInterrupt();
       cancelPendingVisuals();
       clearStyles();
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
     };
   }, [containerRef, enabled]);
 }

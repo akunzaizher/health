@@ -8,6 +8,11 @@ import {
   getSheetDismissLineOffset,
   shouldCommitPullDownClose,
 } from '../utils/sheetGestureMath';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../utils/touchTracking';
 
 interface GestureSheetProps {
   isOpen: boolean;
@@ -298,6 +303,7 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     let sheetHeight = 480;
     let dismissLinePx = getSheetDismissLineOffset(sheetHeight);
     let mode: 'idle' | 'pending' | 'dragging-down' | 'blocked' = 'idle';
+    let activeTouchId: number | null = null;
     let currentOffsetY = 0;
     let rafId: number | null = null;
     let settleTimer: number | null = null;
@@ -364,13 +370,14 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      // 主指正在拖拽抽屉时忽略新增副指，防止误把 isTouchActive 清零导致抽屉悬空定格
+      if (activeTouchId !== null) return;
       if (
         closingRef.current ||
         e.touches.length !== 1 ||
         isAnyKeyboardOpen() ||
         isDesktopCenteredViewport()
       ) {
-        isTouchActive = false;
         return;
       }
 
@@ -396,6 +403,7 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
       cancelPending();
       clearStyles();
 
+      activeTouchId = touch.identifier;
       isTouchActive = true;
       startX = touch.clientX;
       startY = touch.clientY;
@@ -412,14 +420,18 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!isTouchActive || closingRef.current || e.touches.length !== 1) return;
+      if (!isTouchActive || activeTouchId === null || closingRef.current) return;
       if (isAnyKeyboardOpen()) {
         onTouchCancel();
         return;
       }
       if (mode === 'idle' || mode === 'blocked') return;
 
-      const touch = e.touches[0];
+      const touch = findTouchById(e.touches, activeTouchId);
+      if (!touch) {
+        if (e.touches.length === 0) onTouchCancel();
+        return;
+      }
       const clientX = touch.clientX;
       const clientY = touch.clientY;
       const dx = clientX - startX;
@@ -470,7 +482,8 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     };
 
     const onTouchCancel = () => {
-      if (!isTouchActive) return;
+      activeTouchId = null;
+      if (!isTouchActive && mode !== 'dragging-down') return;
       isTouchActive = false;
       const finishedMode = mode;
       mode = 'idle';
@@ -482,7 +495,9 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
       }
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      activeTouchId = null;
       if (!isTouchActive) return;
       isTouchActive = false;
       const finishedMode = mode;
@@ -522,6 +537,12 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
       }
     };
 
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'dragging-down') {
+        onTouchCancel();
+      }
+    });
+
     // 使用捕获阶段监听 touch，确保在滚动区顶部静止态下拉时优先于子级 ElasticScrollView 无缝接管
     sheet.addEventListener('click', onClickCapture, true);
     sheet.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
@@ -530,6 +551,7 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     sheet.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
 
     return () => {
+      detachInterrupt();
       cancelPending();
       clearStyles();
       sheet.removeEventListener('click', onClickCapture, true);
