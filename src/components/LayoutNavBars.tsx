@@ -6,7 +6,6 @@ import {
   Home,
   Settings,
   Utensils,
-  X,
 } from 'lucide-react';
 import type { PagerSwipeProgress } from './SwipeablePager';
 
@@ -447,14 +446,6 @@ export const SideRailNav: React.FC<CommonNavProps> = ({
             aria-label="拍照"
           >
             <Camera className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setExpanded(false)}
-            className="w-8 h-8 rounded-full flex items-center justify-center opacity-55 hover:opacity-95 shrink-0 active:scale-90 transition"
-            aria-label="收起导航"
-          >
-            <X className="w-4 h-4" />
           </button>
         </nav>
       ) : (
