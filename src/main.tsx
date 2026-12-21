@@ -7,10 +7,22 @@ import {
   registerCapacitorPedometerPlugin,
   type BackgroundPedometerCapacitorPlugin,
 } from './services/nativePedometerBridge';
+import {
+  registerCapacitorBleScalePlugin,
+  type BleScaleCapacitorPlugin,
+} from './services/nativeBleScaleBridge';
+import {
+  registerCapacitorLocationPlugin,
+  type PreciseLocationCapacitorPlugin,
+} from './services/nativeLocationBridge';
 
 if (Capacitor.isNativePlatform()) {
   const nativePedometer = registerPlugin<BackgroundPedometerCapacitorPlugin>('BackgroundPedometer');
   registerCapacitorPedometerPlugin(nativePedometer);
+  const nativeBleScale = registerPlugin<BleScaleCapacitorPlugin>('BleScale');
+  registerCapacitorBleScalePlugin(nativeBleScale);
+  const nativeLocation = registerPlugin<PreciseLocationCapacitorPlugin>('PreciseLocation');
+  registerCapacitorLocationPlugin(nativeLocation);
 }
 
 if ('serviceWorker' in navigator && import.meta.env.PROD && !Capacitor.isNativePlatform()) {

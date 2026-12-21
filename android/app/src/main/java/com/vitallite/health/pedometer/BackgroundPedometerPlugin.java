@@ -61,10 +61,12 @@ public class BackgroundPedometerPlugin extends Plugin {
             if (event == null || event.values == null || event.values.length == 0) return;
             Context ctx = getContext();
             if (ctx == null) return;
-            StepLedger.StepUpdateResult res = StepLedger.recordHardwareCounterDurable(
+            StepLedger.StepUpdateResult res = StepLedger.recordHardwareCounterFiltered(
                 ctx,
                 event.values[0],
-                SystemClock.elapsedRealtime()
+                SystemClock.elapsedRealtime(),
+                StepCounterForegroundService.isVehicleSuppressionActive(),
+                true
             );
             StepCounterForegroundService.refreshNotificationStepsSafely(res.todaySteps);
             emitSnapshotToJs(ctx, res);
@@ -242,6 +244,15 @@ public class BackgroundPedometerPlugin extends Plugin {
         Context ctx = getContext();
         int targetSteps = Math.max(0, call.getInt("steps", 0));
         StepLedger.StepUpdateResult res = StepLedger.setTodaySteps(ctx, targetSteps);
+        StepCounterForegroundService.refreshNotificationStepsSafely(res.todaySteps);
+        call.resolve(buildSyncPayload(ctx, resolveActivityPermissionString()));
+    }
+
+    @PluginMethod
+    public void addCompensatedSteps(PluginCall call) {
+        Context ctx = getContext();
+        int delta = Math.max(0, call.getInt("delta", 0));
+        StepLedger.StepUpdateResult res = StepLedger.addCompensatedSteps(ctx, delta);
         StepCounterForegroundService.refreshNotificationStepsSafely(res.todaySteps);
         call.resolve(buildSyncPayload(ctx, resolveActivityPermissionString()));
     }

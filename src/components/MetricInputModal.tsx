@@ -3,10 +3,10 @@ import { Delete, Percent, SlidersHorizontal } from 'lucide-react';
 import { round1 } from '../utils/nutrition';
 import {
   getEffectiveKeyboardScaleFactor,
-  getEffectiveKeyScaleFactor,
   useKeyboardPrefs,
 } from '../services/keyboardPrefs';
 import { GestureSheet } from './GestureSheet';
+import { triggerKeyHaptic } from '../services/hapticFeedback';
 
 export interface MetricFieldConfig {
   key: string;
@@ -50,7 +50,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
   const [sliderVal, setSliderVal] = useState(15);
   const [isDragging, setIsDragging] = useState(false);
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const { keyboardScale, keyScale } = useKeyboardPrefs();
+  const { keyboardScale } = useKeyboardPrefs();
 
   const configKey = config?.key ?? null;
 
@@ -451,19 +451,18 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
               </div>
             )}
 
-            {/* 3×4 液态玻璃定制按键区（同步用户自定义键盘大小与键位大小，pointerDown 零延迟） */}
+            {/* 3×4 液态玻璃定制按键区（仅跟随键盘大小缩放，pointerDown 零延迟） */}
             {(() => {
               const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
-              const ky = getEffectiveKeyScaleFactor(keyScale);
               const vh =
                 typeof window !== 'undefined'
                   ? window.visualViewport?.height || window.innerHeight || 760
                   : 760;
-              const maxBtnH = Math.max(46, Math.floor(vh * 0.1));
-              const btnH = Math.round(Math.max(38, Math.min(maxBtnH, 48 * kb * (0.45 + 0.55 * ky))));
-              const btnFont = Number(Math.max(15, Math.min(28, 18 * (0.35 + 0.65 * ky))).toFixed(1));
-              const gapPx = Math.max(4, Math.min(12, Math.round(8 - (ky - 1) * 10)));
-              const radiusPx = Math.max(10, Math.min(20, Math.round(14 * (0.5 + 0.5 * ky))));
+              const maxBtnH = Math.max(46, Math.floor(vh * 0.095));
+              const btnH = Math.round(Math.max(40, Math.min(maxBtnH, 50 * kb)));
+              const btnFont = Number(Math.max(16, Math.min(26, 21 * kb)).toFixed(1));
+              const gapPx = 6;
+              const radiusPx = Math.round(Math.max(8, Math.min(12, 10 * kb)));
               const keyBtnStyle: React.CSSProperties = {
                 height: `${btnH}px`,
                 fontSize: `${btnFont}px`,
@@ -472,6 +471,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
               const onPadDown = (k: string) => (e: React.PointerEvent) => {
                 e.preventDefault();
                 e.stopPropagation();
+                triggerKeyHaptic(k === 'back' || k === 'clear' ? 'delete' : 'key');
                 handleKeyPress(k);
               };
               const swallowPadClick = (e: React.MouseEvent) => {
@@ -545,12 +545,12 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
           </div>
         )}
 
-        {/* 底部确认栏（全局数字与滑块输入均隐藏左下角“已填/已选”文案，保持简洁） */}
-        <div className="flex items-center justify-end gap-2 pt-1">
+        {/* 底部确认栏 */}
+        <div className="pt-1">
           <button
             type="button"
             onClick={handleConfirm}
-            className="px-5 py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center active:scale-95 transition"
+            className="w-full t-sheet-cta t-btn-accent inline-flex items-center justify-center active:scale-[0.98] transition"
           >
             确定
           </button>

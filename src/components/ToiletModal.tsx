@@ -368,10 +368,9 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
         {/* 顶栏 */}
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-3 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header flex items-center justify-between"
         >
-          <span className="text-sm font-bold flex items-center gap-1.5">
+          <span className="text-sm font-extrabold flex items-center gap-1.5">
             <Leaf className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
             如厕节律
           </span>
@@ -408,9 +407,9 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
           )}
 
           {/* 当前国家分龄推荐参考 */}
-          <div className="t-card-muted p-3.5 space-y-2">
+          <div className="t-sheet-hero p-3.5 space-y-2">
             <div className="grid grid-cols-2 gap-2 text-center tabular-nums">
-              <div className="t-card py-2.5 px-2">
+              <div className="t-card-muted rounded-xl py-2.5 px-2">
                 <div className="text-[11px]" style={{ color: 'var(--t-text-secondary)' }}>
                   今日排尿参考
                 </div>
@@ -418,7 +417,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
                   {rec.urinationMin}–{rec.urinationMax} 次
                 </div>
               </div>
-              <div className="t-card py-2.5 px-2">
+              <div className="t-card-muted rounded-xl py-2.5 px-2">
                 <div className="text-[11px]" style={{ color: 'var(--t-text-secondary)' }}>
                   今日排便参考
                 </div>
@@ -433,7 +432,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
 
           {/* 当日快速计数：排尿 + 排便 */}
           <div className="grid grid-cols-2 gap-2.5">
-            <div className="t-card-muted p-3.5 flex flex-col justify-between gap-2.5">
+            <div className="t-sheet-section p-3.5 flex flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold">排尿</span>
                 <span className="tabular-nums font-extrabold text-base">{urinationCount} 次</span>
@@ -457,7 +456,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
               </div>
             </div>
 
-            <div className="t-card-muted p-3.5 flex flex-col justify-between gap-2.5">
+            <div className="t-sheet-section p-3.5 flex flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold">排便</span>
                 <span className="tabular-nums font-extrabold text-base">{bowelLogs.length} 次</span>
@@ -634,7 +633,7 @@ export const ToiletModal: React.FC<ToiletModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddBowel}
-                className="w-full py-2.5 rounded-2xl t-btn-accent text-xs font-bold"
+                className="t-sheet-cta w-full t-btn-accent active:scale-[0.99] transition"
               >
                 保存本次记录
               </button>

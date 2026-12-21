@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Footprints, PenLine } from 'lucide-react';
-import type { CountryCode } from '../types/health';
+import { Footprints, Navigation, PenLine } from 'lucide-react';
+import type { CountryCode, LocationAccuracyLevel } from '../types/health';
+import type { FusionMotionMode } from '../services/locationStepFusion';
 import type { DailyExerciseRecommendation } from '../utils/exerciseRecommendation';
 import {
   estimateStepCalories,
@@ -10,6 +11,7 @@ import {
 import { GestureSheet } from './GestureSheet';
 import { ElasticScrollView } from './ElasticScrollView';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { FluidSurface } from './FluidSurface';
 
 interface StepsModalProps {
   isOpen: boolean;
@@ -22,6 +24,13 @@ interface StepsModalProps {
   heightCm?: number;
   weightKg?: number;
   trackingError: string | null;
+  locationEnabled?: boolean;
+  locationAccuracyLevel?: LocationAccuracyLevel;
+  locationMotionMode?: FusionMotionMode;
+  locationAccuracyM?: number | null;
+  calibratedStrideM?: number;
+  locationError?: string | null;
+  onToggleLocation?: (enabled: boolean) => void;
   onCalibrateSteps?: (nextSteps: number) => void;
   onClose: () => void;
 }
@@ -37,6 +46,13 @@ export const StepsModal: React.FC<StepsModalProps> = ({
   heightCm,
   weightKg,
   trackingError,
+  locationEnabled = false,
+  locationAccuracyLevel = 'unknown',
+  locationMotionMode = 'stationary',
+  locationAccuracyM = null,
+  calibratedStrideM,
+  locationError = null,
+  onToggleLocation,
   onCalibrateSteps,
   onClose,
 }) => {
@@ -51,8 +67,32 @@ export const StepsModal: React.FC<StepsModalProps> = ({
       ? targetSteps
       : rec.target;
   const pct = Math.min(100, Math.round((steps / Math.max(1, effectiveTarget)) * 100));
-  const km = estimateStepDistanceKm(steps, heightCm);
+  const km = estimateStepDistanceKm(steps, heightCm, calibratedStrideM);
   const kcal = estimateStepCalories(steps, weightKg);
+  const strideCm = calibratedStrideM ? Math.round(calibratedStrideM * 100) : null;
+
+  const locBadge = (() => {
+    if (!locationEnabled) return { label: '未开启', color: 'var(--t-text-secondary)', bg: 'var(--t-card-bg)' };
+    if (locationMotionMode === 'vehicle_suppressed') {
+      return {
+        label: '乘车滤除',
+        color: 'var(--t-fat)',
+        bg: 'color-mix(in srgb, var(--t-fat) 16%, transparent)',
+      };
+    }
+    if (locationAccuracyLevel === 'approximate') {
+      return {
+        label: '大致定位',
+        color: 'var(--t-fat)',
+        bg: 'color-mix(in srgb, var(--t-fat) 16%, transparent)',
+      };
+    }
+    return {
+      label: '精准定位',
+      color: 'var(--t-protein)',
+      bg: 'color-mix(in srgb, var(--t-protein) 16%, transparent)',
+    };
+  })();
 
   const calibrateConfig: MetricFieldConfig | null = calibrateOpen
     ? {
@@ -84,8 +124,8 @@ export const StepsModal: React.FC<StepsModalProps> = ({
       >
         {/* 顶栏 */}
         <div
-          className="px-4 pt-4 pb-3 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          data-sheet-drag-zone="true"
+          className="t-sheet-header pt-3 flex items-center justify-between"
         >
           <span className="text-sm font-bold flex items-center gap-1.5">
             <Footprints className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
@@ -103,9 +143,10 @@ export const StepsModal: React.FC<StepsModalProps> = ({
         </div>
 
         <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3">
-          {/* 今日步数总览 */}
-          <div className="t-card-muted p-3.5 space-y-2.5">
-            <div className="flex items-baseline justify-between tabular-nums">
+          {/* 今日步数流体主览卡 */}
+          <div className="t-sheet-hero p-4 space-y-3">
+            <FluidSurface percent={pct} tone="protein" intensity="medium" />
+            <div className="relative z-10 flex items-baseline justify-between tabular-nums">
               <div className="flex items-baseline gap-1">
                 <span className="text-3xl font-black leading-none">
                   {steps.toLocaleString()}
@@ -119,7 +160,7 @@ export const StepsModal: React.FC<StepsModalProps> = ({
               </span>
             </div>
 
-            <div className="h-1.5 rounded-full t-card overflow-hidden">
+            <div className="relative z-10 h-1.5 rounded-full t-card-muted overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{ width: `${pct}%`, backgroundColor: 'var(--t-protein)' }}
@@ -127,7 +168,7 @@ export const StepsModal: React.FC<StepsModalProps> = ({
             </div>
 
             <div
-              className="flex items-center justify-between gap-2 text-[11px] tabular-nums"
+              className="relative z-10 flex items-center justify-between gap-2 text-[11px] tabular-nums"
               style={{ color: 'var(--t-text-secondary)' }}
             >
               <span className="truncate">
@@ -138,13 +179,68 @@ export const StepsModal: React.FC<StepsModalProps> = ({
 
             {trackingError && (
               <div
-                className="text-[11px] leading-snug pt-0.5"
+                className="relative z-10 text-[11px] leading-snug pt-0.5"
                 style={{ color: 'var(--t-danger)' }}
               >
                 {trackingError}
               </div>
             )}
           </div>
+
+          {onToggleLocation && (
+            <div className="t-sheet-section p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Navigation
+                    className="w-4 h-4 shrink-0"
+                    style={{
+                      color: locationEnabled ? 'var(--t-protein)' : 'var(--t-text-secondary)',
+                    }}
+                  />
+                  <span className="text-xs font-bold truncate">精准定位校准</span>
+                  <span
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
+                    style={{ color: locBadge.color, backgroundColor: locBadge.bg }}
+                  >
+                    {locBadge.label}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={locationEnabled}
+                  aria-label="精准定位校准"
+                  onClick={() => onToggleLocation(!locationEnabled)}
+                  className={`w-11 h-6 rounded-full p-0.5 transition flex items-center shrink-0 ${
+                    locationEnabled ? 'justify-end' : 'justify-start t-card'
+                  }`}
+                  style={
+                    locationEnabled ? { backgroundColor: 'var(--t-accent)' } : undefined
+                  }
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
+                </button>
+              </div>
+
+              {(locationEnabled || strideCm !== null) && (
+                <div
+                  className="flex items-center gap-3 text-[11px] tabular-nums"
+                  style={{ color: 'var(--t-text-secondary)' }}
+                >
+                  {strideCm !== null && <span>步幅 {strideCm} cm</span>}
+                  {locationEnabled && locationAccuracyM !== null && (
+                    <span>精度 ±{Math.round(locationAccuracyM)}m</span>
+                  )}
+                </div>
+              )}
+
+              {locationError && (
+                <div className="text-[11px] leading-snug" style={{ color: 'var(--t-danger)' }}>
+                  {locationError}
+                </div>
+              )}
+            </div>
+          )}
         </ElasticScrollView>
       </GestureSheet>
 

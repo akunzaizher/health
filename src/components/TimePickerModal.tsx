@@ -225,7 +225,7 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
 
       {/* 时 / 分双列无限循环液态玻璃滚轮 */}
       <div data-no-sheet-drag="true" className="grid grid-cols-2 gap-2.5 tabular-nums">
-          <div className="t-card-muted rounded-2xl overflow-hidden">
+          <div className="t-sheet-section overflow-hidden">
             <div
               className="text-[10px] font-bold text-center py-1.5"
               style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
@@ -240,7 +240,7 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
             />
           </div>
 
-          <div className="t-card-muted rounded-2xl overflow-hidden">
+          <div className="t-sheet-section overflow-hidden">
             <div
               className="text-[10px] font-bold text-center py-1.5"
               style={{ borderBottom: '1px solid var(--t-border)', color: 'var(--t-text-secondary)' }}
@@ -261,14 +261,14 @@ export const TimePickerModal: React.FC<TimePickerModalProps> = ({
           <button
             type="button"
             onClick={() => (sheetDismissRef.current ? sheetDismissRef.current() : onCancel())}
-            className="py-2.5 rounded-2xl t-card-muted text-xs font-bold active:scale-95 transition"
+            className="t-sheet-cta t-card-muted text-xs font-bold active:scale-95 transition"
           >
             取消
           </button>
           <button
             type="button"
             onClick={() => onConfirm(`${pad2(h)}:${pad2(m)}`)}
-            className="py-2.5 rounded-2xl t-btn-accent text-xs font-bold inline-flex items-center justify-center active:scale-95 transition"
+            className="t-sheet-cta t-btn-accent text-xs font-bold inline-flex items-center justify-center active:scale-95 transition"
           >
             确定
           </button>

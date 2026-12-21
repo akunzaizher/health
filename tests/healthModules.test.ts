@@ -7,9 +7,16 @@ import {
   BARCODE_BUCKET_COUNT,
   FOOD_SHARD_COUNT,
   ensureCatalogManifest,
+  isOfficialChineseBrandName,
   loadAllShardedFoods,
+  mergeCatalogDirectory,
   mergeCoreAndShardBrandFoods,
 } from '../src/services/foodCatalogLoader';
+import {
+  INITIAL_FLUID_SPRING_STATE,
+  stepFluidSpring,
+} from '../src/services/fluidMotionEngine';
+import { resolveKeyVibrationMs } from '../src/services/hapticFeedback';
 import {
   calculateDynamicMetabolicEstimate,
   calculateRecommendedServing,
@@ -1642,15 +1649,78 @@ test('SwipeablePager page target math, snap durations, and refreshed fonts/theme
     ['系统默认', '小薇雅体', '趣墨圆体', '汇文古印', '霞鹜漫黑', '锐数现代']
   );
 
-  // 键盘大小 100% 对应旧版 125%，键位大小 100% 对应旧版 105%
-  assert.equal(getEffectiveKeyboardScaleFactor(100), 1.25);
-  assert.equal(getEffectiveKeyScaleFactor(100), 1.05);
-  assert.ok(Math.abs(getEffectiveKeyboardScaleFactor(80) - 1.0) < 1e-9);
+  // 键盘大小 100% 对应基准倍率 1.0，单一键盘尺寸维度（键位大小已移除并锁定 1.0）
+  assert.equal(getEffectiveKeyboardScaleFactor(100), 1);
+  assert.equal(getEffectiveKeyScaleFactor(100), 1);
+  assert.ok(Math.abs(getEffectiveKeyboardScaleFactor(80) - 0.8) < 1e-9);
+  assert.ok(Math.abs(getEffectiveKeyboardScaleFactor(125) - 1.25) < 1e-9);
   assert.equal(UI_LAYOUTS.length, 9);
   assert.ok(UI_LAYOUTS.some((l) => l.id === 'aura_ring' && l.name === '层境浮坞'));
-  assert.ok(UI_LAYOUTS.some((l) => l.id === 'side_rail' && l.name === '纵轴画廊'));
+  assert.ok(UI_LAYOUTS.some((l) => l.id === 'side_rail' && l.name === '云卷长廊'));
   assert.ok(UI_LAYOUTS.some((l) => l.id === 'top_deck' && l.name === '简报视窗'));
   assert.ok(UI_LAYOUTS.some((l) => l.id === 'mocha_ledger' && l.name === '脉动时序'));
+  assert.ok(UI_LAYOUTS.some((l) => l.id === 'carbon_focus' && l.name === '晶格浮舱'));
+  assert.ok(UI_LAYOUTS.some((l) => l.id === 'card_stack' && l.name === '折纸画册'));
+
+  // 键盘轻缓触觉反馈时长校验
+  assert.equal(resolveKeyVibrationMs('key'), 8);
+  assert.equal(resolveKeyVibrationMs('delete'), 10);
+  assert.equal(resolveKeyVibrationMs('fn'), 12);
+
+  // 餐点记录页不包含流体动画
+  const dietSectionSrc = readFileSync(new URL('../src/components/DietSectionView.tsx', import.meta.url), 'utf8');
+  assert.equal(dietSectionSrc.includes('FluidSurface'), false, 'DietSectionView must not use FluidSurface');
+
+  // 28日习惯日历隔离外层横滑切换、移除步进按钮，饮食与消耗/睡眠与作息持久化子标签
+  const trendPanelsSrc = readFileSync(new URL('../src/components/trends/TrendPanels.tsx', import.meta.url), 'utf8');
+  const trendsTabSrc = readFileSync(new URL('../src/components/TrendsTab.tsx', import.meta.url), 'utf8');
+  assert.ok(trendPanelsSrc.includes('vitallite_energy_trend_span_v1'));
+  assert.ok(trendPanelsSrc.includes('vitallite_sleep_trend_view_v1'));
+  assert.ok(trendPanelsSrc.includes('data-no-trends-swipe="true"'));
+  assert.ok(trendsTabSrc.includes('[data-no-trends-swipe="true"]'));
+  assert.equal(trendPanelsSrc.includes('ChevronLeft'), false, 'HabitMatrixPanel must not keep ChevronLeft steppers');
+  assert.equal(trendPanelsSrc.includes('ChevronRight'), false, 'HabitMatrixPanel must not keep ChevronRight steppers');
+  assert.equal(trendPanelsSrc.includes('上一维度'), false);
+  assert.equal(trendPanelsSrc.includes('前一天'), false);
+  assert.equal(trendPanelsSrc.includes('snapSwipeRef'), false);
+
+  // 食品库仅保留官方中文名门店与品牌
+  assert.equal(isOfficialChineseBrandName('阿香米线'), true);
+  assert.equal(isOfficialChineseBrandName('奥乐齐'), true);
+  assert.equal(isOfficialChineseBrandName('CoCo都可'), true);
+  assert.equal(isOfficialChineseBrandName('Addis Pharmacy'), false);
+  assert.equal(isOfficialChineseBrandName('Albert Heijn'), false);
+  assert.equal(isOfficialChineseBrandName('Albertsons'), false);
+  assert.equal(isOfficialChineseBrandName('Alcampo'), false);
+  const filteredDir = mergeCatalogDirectory([], {
+    version: 'test-cn',
+    stats: { totalItems: 4, storeCount: 2, brandCount: 2, regularCount: 0 },
+    origins: ['中国'],
+    stores: [
+      ['阿香米线', 3, 100, 130, 0],
+      ['Addis Pharmacy', 1, 140, 140, 1],
+    ],
+    brands: [
+      ['CoCo都可', 5, 40, 110, 2],
+      ['Albert Heijn', 5, 7, 431, 3],
+    ],
+    regulars: [],
+  });
+  assert.deepEqual(filteredDir.stores.map((s) => s.brand), ['阿香米线']);
+  assert.deepEqual(filteredDir.brands.map((b) => b.brand), ['CoCo都可']);
+
+  // 全局流体阻尼弹簧稳定性与收敛校验
+  let fluid = { ...INITIAL_FLUID_SPRING_STATE };
+  fluid = stepFluidSpring(fluid, 50, 99, 0.016);
+  assert.ok(Number.isFinite(fluid.tiltDeg) && Math.abs(fluid.tiltDeg) <= 14);
+  assert.ok(Number.isFinite(fluid.shiftPx) && Math.abs(fluid.shiftPx) <= 22);
+  assert.ok(fluid.sloshScale >= 0.95 && fluid.sloshScale <= 2.2);
+  for (let i = 0; i < 300; i++) {
+    fluid = stepFluidSpring(fluid, 0, 0, 0.016);
+  }
+  assert.ok(Math.abs(fluid.tiltDeg) < 0.05);
+  assert.ok(Math.abs(fluid.shiftPx) < 0.1);
+  assert.ok(Math.abs(fluid.sloshScale - 1) < 0.05);
   assert.ok(COLOR_THEMES.some((t) => t.id === 'pure_alabaster' && t.name === '杏仁奶霜'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'warm_sand' && t.name === '蜜桃奶昔'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'washi_ivory' && t.name === '云母灰影'));

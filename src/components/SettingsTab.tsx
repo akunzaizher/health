@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bluetooth,
   Calendar,
   ChevronDown,
   Download,
@@ -56,7 +57,6 @@ import {
 } from './SettingsIcons';
 import {
   getEffectiveKeyboardScaleFactor,
-  getEffectiveKeyScaleFactor,
   resetKeyboardPrefs,
   setKeyboardPrefs,
   useKeyboardPrefs,
@@ -90,6 +90,7 @@ interface SettingsTabProps {
   onUpdateProfile: (profile: UserProfile) => void;
   onImportState: (nextState: AppState) => void;
   onResetAllLogs: () => void;
+  onOpenBleScaleModal?: () => void;
 }
 
 const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
@@ -113,13 +114,15 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
           <rect x="33" y="21.5" width="19" height="9.5" rx="3" fill="currentColor" opacity="0.16" />
         </svg>
       );
-    case 'side_rail':
+    case 'side_rail': // 云卷长廊：通透画廊留白 + 右下角悬浮云卷折叠胶囊
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <rect x="3" y="2" width="9" height="30" rx="3" fill="var(--t-accent)" opacity="0.38" />
-          <rect x="16" y="2" width="36" height="10" rx="3" fill="currentColor" opacity="0.16" />
-          <rect x="16" y="15" width="36" height="7" rx="2.5" fill="currentColor" opacity="0.14" />
-          <rect x="16" y="25" width="36" height="7" rx="2.5" fill="currentColor" opacity="0.14" />
+          <rect x="5" y="3" width="46" height="9.5" rx="3.5" fill="var(--t-accent)" opacity="0.24" />
+          <rect x="5" y="15" width="46" height="4.5" rx="2.25" fill="currentColor" opacity="0.14" />
+          <rect x="5" y="21.5" width="21.5" height="6" rx="2.5" fill="currentColor" opacity="0.13" />
+          <rect x="29.5" y="21.5" width="21.5" height="6" rx="2.5" fill="currentColor" opacity="0.11" />
+          <circle cx="33" cy="30.5" r="2.1" fill="currentColor" opacity="0.18" />
+          <rect x="37" y="28.3" width="14" height="4.4" rx="2.2" fill="var(--t-accent)" opacity="0.85" />
         </svg>
       );
     case 'top_deck': // 简报视窗：顶部下划线页签 + 头版大字 + 3×2 细线格
@@ -148,13 +151,21 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
           <rect x="14" y="28" width="11" height="3" rx="1.5" fill="var(--t-accent)" />
         </svg>
       );
-    case 'carbon_focus':
+    case 'carbon_focus': // 晶格浮舱：分舱能量主览 + 三进度条 + 双翼流体 + 悬浮晶格底坞
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          {[10, 22, 34, 46].map((cx) => (
-            <circle key={cx} cx={cx} cy="11" r="4.5" fill="none" stroke="var(--t-accent)" strokeWidth="2" />
-          ))}
-          <rect x="4" y="21" width="48" height="10" rx="3" fill="currentColor" opacity="0.16" />
+          <rect x="4" y="2" width="48" height="12" rx="3.5" fill="currentColor" opacity="0.1" />
+          <rect x="7" y="5" width="22" height="6" rx="1.5" fill="currentColor" opacity="0.22" />
+          <rect x="33" y="4" width="16" height="8" rx="2" fill="var(--t-accent)" opacity="0.22" />
+          <rect x="35.5" y="6" width="2.2" height="4.5" rx="1" fill="var(--t-accent)" />
+          <rect x="4" y="16" width="14.5" height="3.5" rx="1.75" fill="currentColor" opacity="0.18" />
+          <rect x="20.75" y="16" width="14.5" height="3.5" rx="1.75" fill="currentColor" opacity="0.18" />
+          <rect x="37.5" y="16" width="14.5" height="3.5" rx="1.75" fill="currentColor" opacity="0.18" />
+          <rect x="4" y="21.5" width="26.5" height="5.5" rx="2" fill="currentColor" opacity="0.14" />
+          <rect x="33" y="21.5" width="19" height="5.5" rx="2" fill="currentColor" opacity="0.12" />
+          <rect x="11" y="28.5" width="34" height="4.5" rx="2" fill="currentColor" opacity="0.18" />
+          <rect x="19" y="29.5" width="6.5" height="2.5" rx="1" fill="var(--t-accent)" opacity="0.3" />
+          <rect x="20.5" y="31.5" width="3.5" height="0.8" rx="0.4" fill="var(--t-accent)" />
         </svg>
       );
     case 'horizon_split': // 灵动双栏：左竖柱 + 右叠层
@@ -167,16 +178,14 @@ const LayoutMiniGlyph: React.FC<{ id: LayoutId }> = ({ id }) => {
           <rect x="40" y="22" width="12" height="9" rx="2.5" fill="currentColor" opacity="0.14" />
         </svg>
       );
-    case 'card_stack': // 表盘矩阵：半圆弧表盘 + 3×2 方格（完整居中无裁切）
+    case 'card_stack': // 折纸画册：对称双折页顶卡 + 悬浮玻璃折页底坞
       return (
         <svg viewBox="0 0 56 34" className="w-11 h-6">
-          <path d="M 17 14.5 A 11 11 0 0 1 39 14.5" fill="none" stroke="var(--t-accent)" strokeWidth="2.6" strokeLinecap="round" />
-          {[6, 22, 38].map((x) => (
-            <rect key={`r1-${x}`} x={x} y="18" width="12" height="6" rx="2" fill="currentColor" opacity="0.16" />
-          ))}
-          {[6, 22, 38].map((x) => (
-            <rect key={`r2-${x}`} x={x} y="26" width="12" height="6" rx="2" fill="currentColor" opacity="0.14" />
-          ))}
+          <rect x="4" y="2" width="22.5" height="14" rx="3.5" fill="var(--t-accent)" opacity="0.28" />
+          <rect x="29.5" y="2" width="22.5" height="14" rx="3.5" fill="currentColor" opacity="0.16" />
+          <rect x="4" y="18.5" width="48" height="6.5" rx="3" fill="currentColor" opacity="0.13" />
+          <rect x="9" y="27.5" width="38" height="5.5" rx="2.75" fill="currentColor" opacity="0.18" />
+          <rect x="11" y="28.6" width="8.5" height="3.3" rx="1.65" fill="var(--t-accent)" opacity="0.45" />
         </svg>
       );
     default: // zen_list
@@ -224,6 +233,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onUpdateProfile,
   onImportState,
   onResetAllLogs,
+  onOpenBleScaleModal,
 }) => {
   const { profile } = state;
   const importJsonRef = useRef<HTMLInputElement | null>(null);
@@ -237,7 +247,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const aiBodyRef = useRef<HTMLDivElement | null>(null);
   const dataBodyRef = useRef<HTMLDivElement | null>(null);
 
-  const { keyboardScale, keyScale } = useKeyboardPrefs();
+  const { keyboardScale } = useKeyboardPrefs();
   const imeFreqVer = useImeFreqVersion();
   void imeFreqVer;
 
@@ -1377,7 +1387,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           )}
         </div>
 
-        {/* 键盘尺寸（自定义键盘整体大小、键位大小与清除候选词频缓存） */}
+        {/* 键盘尺寸（仅自定义键盘整体大小与清除候选词频缓存） */}
         <div>
           <button
             type="button"
@@ -1388,9 +1398,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <KeyboardSizeIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} /> 键盘尺寸
             </span>
             <span className="flex items-center gap-1.5 font-normal opacity-70 tabular-nums">
-              <span>
-                {keyboardScale}% / {keyScale}%
-              </span>
+              <span>{keyboardScale}%</span>
               <ChevronDown
                 className={`w-4 h-4 transition ${openDesign === 'keyboard' ? 'rotate-180' : ''}`}
               />
@@ -1416,36 +1424,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   <span className="w-10 text-right font-bold">{keyboardScale}%</span>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  <span className="w-16 shrink-0 font-semibold opacity-75">键位大小</span>
-                  <input
-                    type="range"
-                    min={80}
-                    max={125}
-                    step={5}
-                    value={keyScale}
-                    onChange={(e) => setKeyboardPrefs({ keyScale: Number(e.target.value) })}
-                    className="flex-1 h-1.5 rounded-full cursor-pointer"
-                    style={{ accentColor: 'var(--t-accent)' }}
-                  />
-                  <span className="w-10 text-right font-bold">{keyScale}%</span>
-                </div>
-
                 {/* 实时按键大小预览 */}
                 <div className="pt-1.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     {['Q', 'W', 'E', '1', '2'].map((sample) => {
                       const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
-                      const ky = getEffectiveKeyScaleFactor(keyScale);
-                      const h = Math.round(
-                        Math.max(28, Math.min(62, 34 * kb * (0.45 + 0.55 * ky)))
-                      );
-                      const w = Math.round(
-                        Math.max(26, Math.min(50, 32 * (0.45 + 0.55 * ky)))
-                      );
-                      const fs = Number(
-                        Math.max(12, Math.min(22, 14 * (0.35 + 0.65 * ky))).toFixed(1)
-                      );
+                      const h = Math.round(Math.max(30, Math.min(54, 40 * kb)));
+                      const w = Math.round(Math.max(26, Math.min(44, 32 * kb)));
+                      const fs = Number(Math.max(13, Math.min(22, 18 * kb)).toFixed(1));
                       return (
                         <span
                           key={sample}
@@ -1453,8 +1439,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             width: `${w}px`,
                             height: `${h}px`,
                             fontSize: `${fs}px`,
+                            borderRadius: `${Math.round(Math.max(6, Math.min(10, 7 * kb)))}px`,
                           }}
-                          className="ime-key rounded-xl font-semibold inline-flex items-center justify-center"
+                          className="ime-key font-semibold inline-flex items-center justify-center"
                         >
                           {sample}
                         </span>
@@ -1733,6 +1720,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           )}
         </div>
+
+        {/* 蓝牙体脂秤 */}
+        {onOpenBleScaleModal && (
+          <div>
+            <button
+              type="button"
+              onClick={onOpenBleScaleModal}
+              className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold"
+            >
+              <span className="flex items-center gap-1.5">
+                <Bluetooth className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} /> 蓝牙体脂秤
+              </span>
+              <span className="text-[11px] font-semibold opacity-60 truncate max-w-[140px]">
+                {profile.bleScaleSettings?.pairedDeviceName ||
+                  (profile.bleScaleSettings?.pairedDeviceId ? '已绑定' : '未绑定')}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* 数据备份（仅保留 JSON 备份与导入） */}
         <div>

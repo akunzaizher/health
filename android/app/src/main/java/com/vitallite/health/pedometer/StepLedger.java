@@ -129,7 +129,7 @@ public final class StepLedger {
         float rawCounter,
         long elapsedRealtimeMs
     ) {
-        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, false);
+        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, false, false);
     }
 
     /**
@@ -141,13 +141,34 @@ public final class StepLedger {
         float rawCounter,
         long elapsedRealtimeMs
     ) {
-        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, true);
+        return recordHardwareCounterInternal(context, rawCounter, elapsedRealtimeMs, false, true);
+    }
+
+    /**
+     * 支持乘车/高速抑制过滤的硬件计步记录：
+     * - suppressIncrement=true 时仍推进传感器基线，但跳过今日累加，防止乘车颠簸误计并在下车后回吐。
+     */
+    public static synchronized StepUpdateResult recordHardwareCounterFiltered(
+        Context context,
+        float rawCounter,
+        long elapsedRealtimeMs,
+        boolean suppressIncrement,
+        boolean commitSync
+    ) {
+        return recordHardwareCounterInternal(
+            context,
+            rawCounter,
+            elapsedRealtimeMs,
+            suppressIncrement,
+            commitSync
+        );
     }
 
     private static StepUpdateResult recordHardwareCounterInternal(
         Context context,
         float rawCounter,
         long elapsedRealtimeMs,
+        boolean suppressIncrement,
         boolean commitSync
     ) {
         long safeRaw = Math.max(0L, Math.round((double) rawCounter));
@@ -187,7 +208,10 @@ public final class StepLedger {
             long msSinceMidnight = Math.max(0L, nowWallMs - todayStartMs);
             int dayDiff = daysBetweenDateKeys(lastDate, todayKey);
 
-            if (deviceRebooted) {
+            if (suppressIncrement) {
+                // 乘车/高速抑制期间：仅推进硬件基线，绝不将颠簸脉冲计入今日
+                todayDelta = 0;
+            } else if (deviceRebooted) {
                 long bootWallMs = nowWallMs - safeBoot;
                 // 仅当本次开机发生在今日零点之后，才把开机后累计的 safeRaw 计入今日（受生理上限保护）
                 if (bootWallMs >= todayStartMs - 60_000L) {
@@ -361,6 +385,32 @@ public final class StepLedger {
             .commit();
 
         return new StepUpdateResult(0, safeSteps, todayKey);
+    }
+
+    /**
+     * 将户外精准定位融合计算出的漏步补正量同步写入今日账本（commit），确保重启与对账后不丢失。
+     */
+    public static synchronized StepUpdateResult addCompensatedSteps(Context context, int delta) {
+        int safeDelta = Math.max(0, Math.min(2000, delta));
+        String todayKey = getTodayDateKey();
+        SharedPreferences sp = prefs(context);
+        Map<String, Integer> dailyMap = loadDailyMap(sp);
+        int prevToday = dailyMap.containsKey(todayKey) ? dailyMap.get(todayKey) : 0;
+        if (safeDelta <= 0) {
+            return new StepUpdateResult(0, prevToday, todayKey);
+        }
+        int nextToday = Math.min(MAX_DAILY_STEPS, prevToday + safeDelta);
+        dailyMap.put(todayKey, nextToday);
+        pruneDailyMap(dailyMap);
+
+        sp
+            .edit()
+            .putString(KEY_LAST_DATE, todayKey)
+            .putLong(KEY_LAST_WALL_MS, System.currentTimeMillis())
+            .putString(KEY_DAILY_JSON, serializeDailyMap(dailyMap))
+            .commit();
+
+        return new StepUpdateResult(safeDelta, nextToday, todayKey);
     }
 
     public static synchronized StepUpdateResult recordStepDetectorIncrement(

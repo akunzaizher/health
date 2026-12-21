@@ -278,6 +278,24 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
         </div>
 
         <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3">
+          {/* 实时消耗主览卡 */}
+          <div className="t-sheet-hero p-3.5 flex items-end justify-between gap-2 tabular-nums">
+            <div>
+              <div className="text-[10px] font-bold opacity-55">预计消耗</div>
+              <div className="flex items-baseline gap-1 mt-0.5">
+                <span className="text-3xl font-black leading-none" style={{ color: 'var(--t-protein)' }}>
+                  {finalKcal}
+                </span>
+                <span className="text-xs font-bold opacity-55">kcal</span>
+              </div>
+            </div>
+            <div className="text-right text-[11px] font-semibold opacity-65 space-y-0.5">
+              <div>{durationMin} 分钟</div>
+              {exType === 'strength' && <div>总容量 {totalVolume} kg</div>}
+              {exType === 'cardio' && distanceKm !== undefined && <div>{distanceKm} km</div>}
+            </div>
+          </div>
+
           <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
             {presets.map((p) => (
               <button
@@ -321,7 +339,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             )}
           </button>
 
-          <div className={`grid gap-2 tabular-nums ${exType === 'cardio' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          <div className={`t-sheet-section p-3 grid gap-2 tabular-nums ${exType === 'cardio' ? 'grid-cols-3' : 'grid-cols-2'}`}>
             <button
               type="button"
               onClick={() => setActiveField({ kind: 'duration' })}
@@ -466,14 +484,16 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </div>
           )}
 
+        </ElasticScrollView>
+        <div className="t-sheet-footer">
           <button
             type="button"
             onClick={handleSave}
-            className="w-full py-2.5 rounded-2xl t-btn-accent font-bold text-sm active:scale-[0.99] transition"
+            className="t-sheet-cta w-full t-btn-accent active:scale-[0.99] transition tabular-nums"
           >
             保存记录 · {finalKcal} kcal
           </button>
-        </ElasticScrollView>
+        </div>
 
         <AppImeKeyboard
           isOpen={nameImeOpen}

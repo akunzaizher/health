@@ -4,6 +4,7 @@ import type {
   CountryCode,
   FontStyleId,
   LayoutId,
+  StepLocationSettings,
   UserProfile,
   WaterCupPreset,
 } from '../types/health';
@@ -14,6 +15,12 @@ import { clearImeCandidateCache } from './imeFreqStore';
 import { resetKeyboardPrefs } from './keyboardPrefs';
 import { normalizeWaterLogs } from '../utils/hydration';
 import { normalizeNapLogs, normalizePendingSleep } from '../utils/sleepTracking';
+import {
+  DEFAULT_BLE_SCALE_SETTINGS,
+  normalizeBleScaleSettings,
+  normalizeScaleLogs,
+} from '../utils/scaleLogs';
+import { clearAllFoodPhotos } from './foodPhotoStore';
 
 const STORAGE_KEY = 'vital_lite_health_v1';
 
@@ -105,6 +112,44 @@ export function normalizeFavoriteWaterCups(raw: unknown): WaterCupPreset[] {
   return PRESET_WATER_CUPS.filter((cup) => pickedSet.has(cup.id)).map((cup) => ({ ...cup }));
 }
 
+export const DEFAULT_STEP_LOCATION_SETTINGS: StepLocationSettings = {
+  enabled: false,
+};
+
+export function normalizeStepLocationSettings(raw: unknown): StepLocationSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STEP_LOCATION_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = Boolean(obj.enabled);
+  const calibratedStrideM =
+    typeof obj.calibratedStrideM === 'number' &&
+    Number.isFinite(obj.calibratedStrideM) &&
+    obj.calibratedStrideM >= 0.42 &&
+    obj.calibratedStrideM <= 1.35
+      ? Math.round(obj.calibratedStrideM * 1000) / 1000
+      : undefined;
+  const calibrationSamples =
+    typeof obj.calibrationSamples === 'number' &&
+    Number.isFinite(obj.calibrationSamples) &&
+    obj.calibrationSamples >= 0
+      ? Math.floor(obj.calibrationSamples)
+      : undefined;
+  const lastCalibratedAtMs =
+    typeof obj.lastCalibratedAtMs === 'number' &&
+    Number.isFinite(obj.lastCalibratedAtMs) &&
+    obj.lastCalibratedAtMs > 0
+      ? Math.round(obj.lastCalibratedAtMs)
+      : undefined;
+
+  return {
+    enabled,
+    ...(calibratedStrideM !== undefined ? { calibratedStrideM } : {}),
+    ...(calibrationSamples !== undefined ? { calibrationSamples } : {}),
+    ...(lastCalibratedAtMs !== undefined ? { lastCalibratedAtMs } : {}),
+  };
+}
+
 /**
  * AI 识图多模态模型默认为空，仅由用户添加 DeepSeek
  */
@@ -115,6 +160,8 @@ export const DEFAULT_PROFILE: UserProfile = {
   waterCups: DEFAULT_WATER_CUPS,
   activeWaterCupId: 'cup-mug-350',
   gender: 'male',
+  bleScaleSettings: { ...DEFAULT_BLE_SCALE_SETTINGS },
+  stepLocationSettings: { ...DEFAULT_STEP_LOCATION_SETTINGS },
   visionSettings: {
     activeModelId: '',
     models: [],
@@ -131,6 +178,8 @@ export function createInitialState(): AppState {
     profile: {
       ...DEFAULT_PROFILE,
       waterCups: DEFAULT_WATER_CUPS.map((c) => ({ ...c })),
+      bleScaleSettings: { ...DEFAULT_BLE_SCALE_SETTINGS },
+      stepLocationSettings: { ...DEFAULT_STEP_LOCATION_SETTINGS },
       visionSettings: {
         ...DEFAULT_PROFILE.visionSettings,
         models: [],
@@ -235,12 +284,14 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
         typeof rest.sensorSteps === 'number';
       const normalizedWaterLogs = normalizeWaterLogs(rest.waterLogs);
       const normalizedNapLogs = normalizeNapLogs(rest.napLogs);
+      const normalizedScaleLogs = normalizeScaleLogs(rest.scaleLogs);
       normalizedBodyMetrics[dateKey] = {
         ...rest,
         date: rest.date || dateKey,
         waterMl: typeof rest.waterMl === 'number' && Number.isFinite(rest.waterMl) ? rest.waterMl : 0,
         ...(normalizedWaterLogs ? { waterLogs: normalizedWaterLogs } : { waterLogs: undefined }),
         ...(normalizedNapLogs ? { napLogs: normalizedNapLogs } : { napLogs: undefined }),
+        ...(normalizedScaleLogs ? { scaleLogs: normalizedScaleLogs } : { scaleLogs: undefined }),
         ...(hasSteps
           ? {
               steps: mergedSteps,
@@ -314,6 +365,8 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
       bodyFatPct: parsed.profile?.bodyFatPct,
       waistCm: parsed.profile?.waistCm,
       healthGoals: parsed.profile?.healthGoals,
+      bleScaleSettings: normalizeBleScaleSettings(parsed.profile?.bleScaleSettings),
+      stepLocationSettings: normalizeStepLocationSettings(parsed.profile?.stepLocationSettings),
       visionSettings,
       layoutId,
       colorThemeId,
@@ -386,6 +439,7 @@ export function clearAllAppStorage(): AppState {
   }
   clearImeCandidateCache();
   resetKeyboardPrefs();
+  void clearAllFoodPhotos();
   return createInitialState();
 }
 

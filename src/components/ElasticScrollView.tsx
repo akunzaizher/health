@@ -100,6 +100,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     let rawOverscroll = 0;
     let pullY = 0;
     let pendingPullY: number | null = null;
+    let pendingStepY = 0;
     let dragRafId: number | null = null;
     let springRafId: number | null = null;
     let momentumRafId: number | null = null;
@@ -108,6 +109,21 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     let lockedHorizontal = false;
     let ignoreTouch = false;
     let activeTouchId: number | null = null;
+    // 通过 ResizeObserver 缓存可滚动高度与外层手势宿主引用，并在接近边界时刷新防止高度动态变化引起假顶底
+    let cachedMaxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    let sheetHost: HTMLElement | null = null;
+    let pagerHost: HTMLElement | null = null;
+
+    const refreshMaxScroll = () => {
+      cachedMaxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    };
+
+    let sizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      sizeObserver = new ResizeObserver(refreshMaxScroll);
+      sizeObserver.observe(scroller);
+      sizeObserver.observe(inner);
+    }
 
     const stopAnimations = () => {
       if (dragRafId !== null) {
@@ -123,23 +139,44 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         momentumRafId = null;
       }
       pendingPullY = null;
+      pendingStepY = 0;
     };
 
-    const schedulePullTransform = (nextY: number) => {
-      pendingPullY = nextY;
+    const flushPullTransform = (y: number) => {
+      if (Math.abs(y) < 0.05) {
+        inner.style.transform = '';
+        inner.style.willChange = 'auto';
+      } else {
+        inner.style.willChange = 'transform';
+        inner.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
+      }
+    };
+
+    const scheduleManualStep = (stepDelta: number) => {
+      pendingStepY += stepDelta;
       if (dragRafId !== null) return;
       dragRafId = requestAnimationFrame(() => {
         dragRafId = null;
-        if (pendingPullY === null) return;
-        const y = pendingPullY;
+        if (pendingStepY === 0 && pendingPullY === null) return;
+        const delta = pendingStepY;
+        pendingStepY = 0;
         pendingPullY = null;
-        if (Math.abs(y) < 0.05) {
-          inner.style.transform = '';
-          inner.style.willChange = 'auto';
-        } else {
-          inner.style.willChange = 'transform';
-          inner.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
+        if (delta !== 0) {
+          refreshMaxScroll();
+          const curTop = scroller.scrollTop;
+          const next = stepElasticGesture({
+            scrollTop: curTop,
+            maxScroll: cachedMaxScroll,
+            rawOverscroll,
+            stepY: delta,
+          });
+          if (Math.abs(next.scrollTop - curTop) > 0.01) {
+            scroller.scrollTop = next.scrollTop;
+          }
+          rawOverscroll = next.rawOverscroll;
+          pullY = next.pullY;
         }
+        flushPullTransform(pullY);
       });
     };
 
@@ -182,6 +219,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     // 手势接管模式下松手后的丝滑惯性滑行（遇顶/底边柔和触发微回弹）
     const runMomentumScroll = (initialFingerVelY: number) => {
       stopAnimations();
+      refreshMaxScroll();
       // scrollTop 变化方向与手指移动方向相反
       let scrollVel = -initialFingerVelY;
       let lastTs = performance.now();
@@ -191,7 +229,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         const dt = Math.min(0.032, Math.max(0.002, (now - lastTs) / 1000));
         lastTs = now;
 
-        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const maxScroll = cachedMaxScroll;
         if (maxScroll <= ELASTIC_EDGE_EPS) {
           momentumRafId = null;
           return;
@@ -228,11 +266,12 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     };
 
     const getScrollState = () => {
-      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const maxScroll = cachedMaxScroll;
+      const top = scroller.scrollTop;
       const fitsOneScreen = maxScroll <= ELASTIC_EDGE_EPS;
-      const atTop = scroller.scrollTop <= ELASTIC_EDGE_EPS;
-      const atBottom = scroller.scrollTop >= maxScroll - ELASTIC_EDGE_EPS;
-      return { maxScroll, fitsOneScreen, atTop, atBottom };
+      const atTop = top <= ELASTIC_EDGE_EPS;
+      const atBottom = top >= maxScroll - ELASTIC_EDGE_EPS;
+      return { maxScroll, top, fitsOneScreen, atTop, atBottom };
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -247,6 +286,9 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         return;
       }
       stopAnimations();
+      refreshMaxScroll();
+      sheetHost = scroller.closest('[data-gesture-sheet-root="true"]');
+      pagerHost = scroller.closest('[data-swipe-pager-root="true"]');
       activeTouchId = touch.identifier;
       ignoreTouch = false;
       lockedHorizontal = false;
@@ -268,7 +310,10 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     const onTouchMove = (e: TouchEvent) => {
       if (ignoreTouch || activeTouchId === null) return;
       // 外层底部抽屉或主页横向翻页正在跟手拖拽时，内部列表停止弹性接管，保证单一跟手位移
-      if (scroller.closest('[data-sheet-dragging="true"], [data-pager-dragging="true"]')) {
+      if (
+        sheetHost?.dataset.sheetDragging === 'true' ||
+        pagerHost?.dataset.pagerDragging === 'true'
+      ) {
         manualScrollActive = false;
         rawOverscroll = 0;
         if (pullY !== 0) {
@@ -299,27 +344,36 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       if (lockedHorizontal) return;
       if (stepY === 0) return;
 
+      const st = getScrollState();
+
+      // 靠近顶/底 24px 时实时校验真实滚动高度，防止动态展开/图片加载造成假顶底抽搐
+      if (st.top <= 24 || st.top >= st.maxScroll - 24) {
+        refreshMaxScroll();
+        st.maxScroll = cachedMaxScroll;
+        st.fitsOneScreen = st.maxScroll <= ELASTIC_EDGE_EPS;
+        st.atTop = st.top <= ELASTIC_EDGE_EPS;
+        st.atBottom = st.top >= st.maxScroll - ELASTIC_EDGE_EPS;
+      }
+
+      // 中段常规滚动快速路径：无接管且未处于弹性位移时立即交还原生 GPU 合成滚动
+      if (
+        !manualScrollActive &&
+        rawOverscroll === 0 &&
+        !st.fitsOneScreen &&
+        !(st.atTop && stepY > 0) &&
+        !(st.atBottom && stepY < 0)
+      ) {
+        return;
+      }
+
       // 指数平滑估算松手前手指速度（供接管态惯性滑动）
       const instVel = stepY / dtSec;
       fingerVelocityY = fingerVelocityY * 0.45 + instVel * 0.55;
 
-      const st = getScrollState();
-
       if (manualScrollActive) {
-        // 已接管本次触摸：无论滑到顶还是底后不松手反向拖拽，持续驱动 scrollTop 与弹性位移
+        // 已接管本次触摸：scrollTop 与弹性 transform 在同一 rAF 帧内原子更新，消除撕裂与抽搐
         if (e.cancelable) e.preventDefault();
-        const next = stepElasticGesture({
-          scrollTop: scroller.scrollTop,
-          maxScroll: st.maxScroll,
-          rawOverscroll,
-          stepY,
-        });
-        if (next.scrollTop !== scroller.scrollTop) {
-          scroller.scrollTop = next.scrollTop;
-        }
-        rawOverscroll = next.rawOverscroll;
-        pullY = next.pullY;
-        schedulePullTransform(pullY);
+        scheduleManualStep(stepY);
         return;
       }
 
@@ -330,41 +384,11 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         (st.atBottom && stepY < 0);
 
       if (wantsOverscroll) {
-        if (e.cancelable) {
-          e.preventDefault();
-          manualScrollActive = true;
-          const next = stepElasticGesture({
-            scrollTop: scroller.scrollTop,
-            maxScroll: st.maxScroll,
-            rawOverscroll,
-            stepY,
-          });
-          if (next.scrollTop !== scroller.scrollTop) {
-            scroller.scrollTop = next.scrollTop;
-          }
-          rawOverscroll = next.rawOverscroll;
-          pullY = next.pullY;
-          schedulePullTransform(pullY);
-        } else {
-          // 浏览器原生滚动尚在进行且本次 touchmove 不可取消：仅叠加视觉阻尼，不篡改 scrollTop 避免双倍滚动
-          rawOverscroll += stepY;
-          pullY = dampElasticPull(rawOverscroll);
-          schedulePullTransform(pullY);
-        }
-        return;
-      }
-
-      // 若之前处于不可取消的视觉阻尼态且手指反向回拉，先平滑归零弹性位移再交由原生滚动继续
-      if (rawOverscroll !== 0) {
-        const nextRaw = rawOverscroll + stepY;
-        if (Math.sign(nextRaw) !== Math.sign(rawOverscroll) || Math.abs(nextRaw) < 0.5) {
-          rawOverscroll = 0;
-          pullY = 0;
-        } else {
-          rawOverscroll = nextRaw;
-          pullY = dampElasticPull(rawOverscroll);
-        }
-        schedulePullTransform(pullY);
+        // 原生滚动进行中不可取消时，严禁叠加 transform，杜绝原生 scrollTop 与 JS 位移双向对抗抽搐
+        if (!e.cancelable) return;
+        e.preventDefault();
+        manualScrollActive = true;
+        scheduleManualStep(stepY);
       }
     };
 
@@ -423,14 +447,26 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       }
     });
 
+    const onWheel = () => {
+      stopAnimations();
+      if (pullY !== 0) {
+        pullY = 0;
+        rawOverscroll = 0;
+        flushPullTransform(0);
+      }
+    };
+
+    scroller.addEventListener('wheel', onWheel, { passive: true });
     scroller.addEventListener('touchstart', onTouchStart, { passive: true });
     scroller.addEventListener('touchmove', onTouchMove, { passive: false });
     scroller.addEventListener('touchend', onTouchEnd, { passive: true });
     scroller.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
+      sizeObserver?.disconnect();
       detachInterrupt();
       stopAnimations();
+      scroller.removeEventListener('wheel', onWheel);
       scroller.removeEventListener('touchstart', onTouchStart);
       scroller.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('touchend', onTouchEnd);

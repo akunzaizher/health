@@ -155,6 +155,8 @@ export interface FoodLogEntry {
   sodiumMg?: number;
   /** 标记该条饮食记录是否属于零食（可在早/午/晚/宵夜中记录并带零食标记） */
   isSnack?: boolean;
+  /** 关联的 24 小时拍照识别照片记录 ID（IndexedDB 存储） */
+  photoId?: string;
   source:
     | 'manual'
     | 'template'
@@ -276,11 +278,51 @@ export interface WaterLogEntry {
   source?: WaterLogSource;
 }
 
+export type ScaleMeasurementSource = 'ble_scale' | 'manual';
+export type BleScaleProtocolId = 'auto' | 'afu_welland' | 'chipsea_ca' | 'gatt_standard';
+export type BleScaleRecordMode = 'confirm' | 'auto';
+
+export interface ScaleMeasurementEntry {
+  id: string;
+  time: string;
+  recordedAtMs: number;
+  weightKg: number;
+  bodyFatPct?: number;
+  bmi?: number;
+  impedanceOhm?: number;
+  musclePct?: number;
+  waterPct?: number;
+  visceralFat?: number;
+  deviceName?: string;
+  source: ScaleMeasurementSource;
+}
+
+export interface BleScaleSettings {
+  pairedDeviceId?: string;
+  pairedDeviceName?: string;
+  protocolId?: BleScaleProtocolId;
+  autoListen: boolean;
+  recordMode: BleScaleRecordMode;
+  anomalyGuardKg: number;
+}
+
+export type LocationAccuracyLevel = 'precise' | 'approximate' | 'unknown';
+export type LocationPermissionState = 'granted' | 'denied' | 'prompt';
+
+export interface StepLocationSettings {
+  enabled: boolean;
+  calibratedStrideM?: number;
+  calibrationSamples?: number;
+  lastCalibratedAtMs?: number;
+}
+
 export interface DailyBodyMetric {
   date: string;
   weightKg?: number;
   bodyFatPct?: number;
   waistCm?: number;
+  /** 当日上秤/手动体重测量明细（支持单条删除与回退） */
+  scaleLogs?: ScaleMeasurementEntry[];
   sleepBedTime?: string;
   sleepWakeTime?: string;
   sleepHours?: number;
@@ -362,6 +404,8 @@ export interface UserProfile {
   bodyFatPct?: number;
   waistCm?: number;
   healthGoals?: HealthGoals;
+  bleScaleSettings?: BleScaleSettings;
+  stepLocationSettings?: StepLocationSettings;
   visionSettings: VisionApiSettings;
   layoutId: LayoutId;
   colorThemeId: ColorThemeId;
@@ -369,6 +413,21 @@ export interface UserProfile {
 }
 
 export type PhotoScanMode = 'auto' | 'nutrition_label' | 'packaged_snack' | 'fresh_food';
+
+export interface FoodPhotoRecordMeta {
+  id: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  date: string;
+  time: string;
+  mealType: MealType;
+  scanMode: PhotoScanMode;
+  foodLogId?: string;
+  recognizedName?: string;
+  calories?: number;
+  grams?: number;
+  recognitionResult?: PhotoRecognitionResult;
+}
 
 export interface ServingRecommendation {
   recommendedGrams: number; // 综合推荐食用量 (g)

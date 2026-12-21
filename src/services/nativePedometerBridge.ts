@@ -30,6 +30,7 @@ export interface ResolvedNativePedometerBridge {
   sync?: () => Promise<NativeStepSyncResult | null>;
   getStatus?: () => Promise<NativeStepSyncResult | null>;
   calibrateTodaySteps?: (steps: number) => Promise<NativeStepSyncResult | null>;
+  addCompensatedSteps?: (delta: number) => Promise<NativeStepSyncResult | null>;
 }
 
 interface CustomWindowBridge {
@@ -49,6 +50,7 @@ export interface BackgroundPedometerCapacitorPlugin {
   sync: () => Promise<NativeStepSyncResult>;
   getStatus: () => Promise<NativeStepSyncResult>;
   calibrateTodaySteps?: (opts: { steps: number }) => Promise<NativeStepSyncResult>;
+  addCompensatedSteps?: (opts: { delta: number }) => Promise<NativeStepSyncResult>;
   addListener: (
     eventName: 'stepsUpdated',
     listenerFunc: (event: NativeStepUpdateEvent) => void
@@ -139,6 +141,10 @@ export function resolveNativePedometerBridge(): ResolvedNativePedometerBridge | 
       calibrateTodaySteps: async (steps: number) => {
         if (typeof capPlugin.calibrateTodaySteps !== 'function') return null;
         return await capPlugin.calibrateTodaySteps({ steps: Math.max(0, Math.round(steps)) });
+      },
+      addCompensatedSteps: async (delta: number) => {
+        if (typeof capPlugin.addCompensatedSteps !== 'function') return null;
+        return await capPlugin.addCompensatedSteps({ delta: Math.max(0, Math.round(delta)) });
       },
     };
   }

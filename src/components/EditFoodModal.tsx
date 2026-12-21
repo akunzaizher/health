@@ -142,8 +142,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
       >
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-3 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header flex items-center justify-between"
         >
           <div className="flex items-center gap-2">
             <span className="text-sm font-extrabold">修改食物记录</span>
@@ -169,7 +168,23 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
           </div>
         </div>
 
-        <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3.5">
+        <ElasticScrollView as="div" className="flex-1 min-h-0" innerClassName="p-4 space-y-3">
+          {/* 实时热量与三大营养素主览卡 */}
+          <div className="t-sheet-hero p-3.5 space-y-2 tabular-nums">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline gap-1">
+                <span className="text-3xl font-black leading-none">{scaled.calories}</span>
+                <span className="text-xs font-bold opacity-55">kcal</span>
+              </div>
+              <span className="text-xs font-bold opacity-65">{gramsNum} g</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-2 text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+              <div><span className="opacity-55">蛋白 </span><b style={{ color: 'var(--t-protein)' }}>{scaled.protein}g</b></div>
+              <div className="text-center"><span className="opacity-55">碳水 </span><b style={{ color: 'var(--t-carbs)' }}>{scaled.carbs}g</b></div>
+              <div className="text-right"><span className="opacity-55">脂肪 </span><b style={{ color: 'var(--t-fat)' }}>{scaled.fat}g</b></div>
+            </div>
+          </div>
+
           <SegmentedControl<MealType>
             options={MEAL_OPTIONS}
             value={mealType}
@@ -265,7 +280,7 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
             );
           })()}
 
-          <div className="space-y-2">
+          <div className="t-sheet-section p-3 space-y-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold">食用量</span>
               <button
@@ -285,20 +300,13 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
                   key={g}
                   onClick={() => setGrams(String(g))}
                   className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${
-                    gramsNum === g ? 't-btn-accent' : 't-card-muted'
+                    gramsNum === g ? 't-btn-accent' : 't-card'
                   }`}
                 >
                   {g}g
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="t-card-muted px-3.5 py-2.5 flex justify-between text-xs font-bold tabular-nums">
-            <span>{scaled.calories} kcal</span>
-            <span style={{ color: 'var(--t-protein)' }}>蛋白 {scaled.protein}g</span>
-            <span style={{ color: 'var(--t-carbs)' }}>碳水 {scaled.carbs}g</span>
-            <span style={{ color: 'var(--t-fat)' }}>脂肪 {scaled.fat}g</span>
           </div>
 
           {projectedSlotCarb > slotStatus.maxSafeG && scaled.carbs > 1 && (
@@ -349,25 +357,27 @@ export const EditFoodModal: React.FC<EditFoodModalProps> = ({
             )}
           </div>
 
-          <div className="flex gap-2 pt-1">
-            <button
-              onClick={() => {
-                onDelete(entry.id);
-                onClose();
-              }}
-              className="px-4 py-2.5 rounded-2xl t-card-muted text-xs font-bold flex items-center justify-center gap-1"
-              style={{ color: 'var(--t-danger)' }}
-            >
-              <Trash2 className="w-3.5 h-3.5" /> 删除
-            </button>
-            <button
-              onClick={handleSave}
-              className="flex-1 py-2.5 rounded-2xl t-btn-accent text-xs font-bold"
-            >
-              保存修改
-            </button>
-          </div>
         </ElasticScrollView>
+        <div className="t-sheet-footer flex gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              onDelete(entry.id);
+              onClose();
+            }}
+            className="t-sheet-cta px-4 t-card-muted flex items-center justify-center gap-1.5 active:scale-95 transition shrink-0"
+            style={{ color: 'var(--t-danger)' }}
+          >
+            <Trash2 className="w-4 h-4" /> 删除
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="t-sheet-cta flex-1 t-btn-accent active:scale-[0.99] transition"
+          >
+            保存修改
+          </button>
+        </div>
         <AppImeKeyboard
           isOpen={nameImeOpen}
           value={name}

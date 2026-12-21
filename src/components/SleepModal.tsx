@@ -7,7 +7,7 @@ import type {
   PendingSleepSession,
   SleepQuality,
 } from '../types/health';
-import { getCountryClockInfo } from '../data/countries';
+import { getCountryClockInfo, parseTimeStrToMinutes } from '../data/countries';
 import { calcSleepHoursFromTimes, round1 } from '../utils/nutrition';
 import {
   SPORADIC_NAP_MAX_MIN,
@@ -26,6 +26,7 @@ import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { GestureSheet } from './GestureSheet';
 import { SegmentedControl } from './SegmentedControl';
 import { ElasticScrollView } from './ElasticScrollView';
+import { FluidSurface } from './FluidSurface';
 
 export type SleepPanelTab = 'quick' | 'full';
 
@@ -297,6 +298,36 @@ export const SleepModal: React.FC<SleepModalProps> = ({
     onSave(deleteNapLogEntry(metric, napId));
   };
 
+  const handleClearMainSleep = () => {
+    onSave({
+      ...metric,
+      sleepBedTime: undefined,
+      sleepWakeTime: undefined,
+      sleepHours: undefined,
+      sleepQuality: undefined,
+      sleepAwakenings: undefined,
+    });
+    onClose();
+  };
+
+  const liveClockMinutes = parseTimeStrToMinutes(currentTimeStr);
+  const showNightToNowPreset =
+    isToday && liveClockMinutes !== null && liveClockMinutes >= 5 * 60 && liveClockMinutes <= 13 * 60;
+  const fullPresets: Array<{ label: string; bed: string; wake: string }> = [
+    { label: '23:00–07:00', bed: '23:00', wake: '07:00' },
+    { label: '23:30–07:30', bed: '23:30', wake: '07:30' },
+    { label: '00:00–07:30', bed: '00:00', wake: '07:30' },
+    ...(showNightToNowPreset
+      ? [
+          {
+            label: '23:00→此刻',
+            bed: '23:00',
+            wake: getCountryClockInfo(countryCode, new Date()).timeStr || currentTimeStr,
+          },
+        ]
+      : []),
+  ];
+
   const handleSaveFull = () => {
     if (fullWillBeNap) {
       const entry: NapLogEntry = {
@@ -406,8 +437,7 @@ export const SleepModal: React.FC<SleepModalProps> = ({
       >
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-2.5 space-y-2 shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header pb-2.5 space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -462,8 +492,13 @@ export const SleepModal: React.FC<SleepModalProps> = ({
           {/* 快捷页：未入睡态 — 立即入睡 / 开始小睡 + 刚醒快记 4 键 + 今日已记明细 */}
           {tab === 'quick' && !hasActivePending && (
             <div className="space-y-3">
-              <div className="t-card-muted px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="tabular-nums">
+              <div className="t-sheet-hero px-3.5 py-3 flex items-center justify-between gap-2">
+                <FluidSurface
+                  percent={Math.min(100, Math.round(((metric.sleepHours ?? 0) / Math.max(1, sleepRangeH[1])) * 100))}
+                  tone="sleep"
+                  intensity="subtle"
+                />
+                <div className="relative z-10 tabular-nums">
                   <div className="flex items-baseline gap-2">
                     <span
                       className="text-2xl font-black tracking-tight leading-none"
@@ -479,11 +514,32 @@ export const SleepModal: React.FC<SleepModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTimePicker('quick_bed')}
-                  className="inline-flex items-center gap-1 t-input px-2.5 py-1.5 rounded-xl text-[11px] font-bold active:scale-95 transition shrink-0"
+                  className="relative z-10 inline-flex items-center gap-1 t-input px-2.5 py-1.5 rounded-xl text-[11px] font-bold active:scale-95 transition shrink-0"
                 >
                   <Clock className="w-3 h-3 opacity-60" />
                   <span>改时间</span>
                 </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 tabular-nums" data-no-page-swipe="true">
+                {fullPresets.map((preset) => {
+                  const active = fullBedTime === preset.bed && fullWakeTime === preset.wake;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setFullBedTime(preset.bed);
+                        setFullWakeTime(preset.wake);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 active:scale-95 transition ${
+                        active ? 't-pill-soft' : 't-card-muted opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -672,7 +728,7 @@ export const SleepModal: React.FC<SleepModalProps> = ({
                   type="button"
                   onClick={handleConfirmWake}
                   disabled={pendingDurationMin <= 0}
-                  className="flex-1 py-2.5 rounded-2xl t-btn-accent font-bold text-sm inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition tabular-nums disabled:opacity-40"
+                  className="t-sheet-cta flex-1 t-btn-accent inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition tabular-nums disabled:opacity-40"
                 >
                   <Sun className="w-4 h-4" />
                   <span>
@@ -722,6 +778,27 @@ export const SleepModal: React.FC<SleepModalProps> = ({
                     {fullMainStatus}
                   </span>
                 )}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 tabular-nums" data-no-page-swipe="true">
+                {fullPresets.map((preset) => {
+                  const active = fullBedTime === preset.bed && fullWakeTime === preset.wake;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setFullBedTime(preset.bed);
+                        setFullWakeTime(preset.wake);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 active:scale-95 transition ${
+                        active ? 't-pill-soft' : 't-card-muted opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -786,14 +863,27 @@ export const SleepModal: React.FC<SleepModalProps> = ({
                 ariaLabel="睡眠质量"
               />
 
-              <button
-                type="button"
-                onClick={handleSaveFull}
-                disabled={fullMinutes <= 0}
-                className="w-full py-2.5 rounded-2xl t-btn-accent font-bold text-sm active:scale-[0.99] transition disabled:opacity-40"
-              >
-                {fullWillBeNap ? '记入零星小睡' : '保存主睡眠'}
-              </button>
+              <div className="flex items-center gap-2">
+                {hasCompletedSleep && (
+                  <button
+                    type="button"
+                    onClick={handleClearMainSleep}
+                    className="w-11 h-10 rounded-2xl t-card-muted flex items-center justify-center shrink-0 active:scale-95 transition"
+                    style={{ color: 'var(--t-danger)' }}
+                    aria-label="删除主睡眠记录"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveFull}
+                  disabled={fullMinutes <= 0}
+                  className="flex-1 py-2.5 rounded-2xl t-btn-accent font-bold text-sm active:scale-[0.99] transition disabled:opacity-40"
+                >
+                  {fullWillBeNap ? '记入零星小睡' : '保存主睡眠'}
+                </button>
+              </div>
 
               {napLogs.length > 0 && (
                 <div className="space-y-1.5 pt-1">

@@ -18,6 +18,8 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		A1B2C3D42FE9A0020072D4E8 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42FE9A0010072D4E8 /* MainViewController.swift */; };
 		A1B2C3D42FE9A0040072D4E8 /* BackgroundPedometerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42FE9A0030072D4E8 /* Pedometer/BackgroundPedometerPlugin.swift */; };
+		B1B2C3D42FE9B0040072D4E9 /* BleScalePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B2C3D42FE9B0030072D4E9 /* Ble/BleScalePlugin.swift */; };
+		C1B2C3D42FE9C0040072D4EA /* PreciseLocationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1B2C3D42FE9C0030072D4EA /* Location/PreciseLocationPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +36,8 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A1B2C3D42FE9A0010072D4E8 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
 		A1B2C3D42FE9A0030072D4E8 /* Pedometer/BackgroundPedometerPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BackgroundPedometerPlugin.swift; path = Pedometer/BackgroundPedometerPlugin.swift; sourceTree = "<group>"; };
+		B1B2C3D42FE9B0030072D4E9 /* Ble/BleScalePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BleScalePlugin.swift; path = Ble/BleScalePlugin.swift; sourceTree = "<group>"; };
+		C1B2C3D42FE9C0030072D4EA /* Location/PreciseLocationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PreciseLocationPlugin.swift; path = Location/PreciseLocationPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +75,8 @@
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				A1B2C3D42FE9A0010072D4E8 /* MainViewController.swift */,
 				A1B2C3D42FE9A0030072D4E8 /* Pedometer/BackgroundPedometerPlugin.swift */,
+				B1B2C3D42FE9B0030072D4E9 /* Ble/BleScalePlugin.swift */,
+				C1B2C3D42FE9C0030072D4EA /* Location/PreciseLocationPlugin.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -168,6 +174,8 @@
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				A1B2C3D42FE9A0020072D4E8 /* MainViewController.swift in Sources */,
 				A1B2C3D42FE9A0040072D4E8 /* BackgroundPedometerPlugin.swift in Sources */,
+				B1B2C3D42FE9B0040072D4E9 /* BleScalePlugin.swift in Sources */,
+				C1B2C3D42FE9C0040072D4EA /* PreciseLocationPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

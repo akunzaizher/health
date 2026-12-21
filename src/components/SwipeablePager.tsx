@@ -50,6 +50,18 @@ function findHorizontalScrollableChild(
   return null;
 }
 
+function findNestedSwipeTabs(
+  target: HTMLElement | null,
+  boundary: HTMLElement
+): HTMLElement | null {
+  let node = target;
+  while (node && node !== boundary) {
+    if (node.dataset?.nestedSwipeTabs === 'true') return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
 interface SwipeablePagerProps<T extends string> {
   tabs: readonly T[];
   activeTab: T;
@@ -246,6 +258,7 @@ export function SwipeablePager<T extends string>({
     let baseTranslateX = 0;
     let currentDragOffset = 0;
     let innerHScroller: HTMLElement | null = null;
+    let nestedSwipeTabs: HTMLElement | null = null;
     let rafId: number | null = null;
     let suppressClickUntil = 0;
 
@@ -288,6 +301,7 @@ export function SwipeablePager<T extends string>({
       if (innerHScroller?.dataset?.noPageSwipe === 'true') {
         return;
       }
+      nestedSwipeTabs = findNestedSwipeTabs(target, container);
 
       pageW = container.clientWidth || winW;
       const restingX = -activeIdxRef.current * pageW;
@@ -343,6 +357,15 @@ export function SwipeablePager<T extends string>({
           return;
         }
         if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          // 若处于趋势页嵌套子页签内且当前方向仍有相邻子页签，优先让位给子页签切换；首尾边界继续无缝衔接外层翻页
+          if (nestedSwipeTabs) {
+            const canPrev = nestedSwipeTabs.dataset.canSwipePrev === 'true';
+            const canNext = nestedSwipeTabs.dataset.canSwipeNext === 'true';
+            if ((dx < 0 && canNext) || (dx > 0 && canPrev)) {
+              mode = 'vertical';
+              return;
+            }
+          }
           // 若内部横向滚动条在该方向仍有余量，优先让位给内部横向滚动
           if (innerHScroller) {
             const maxLeft = Math.max(0, innerHScroller.scrollWidth - innerHScroller.clientWidth);
@@ -505,7 +528,7 @@ export function SwipeablePager<T extends string>({
   }, []);
 
   return (
-    <div ref={containerRef} className="w-full h-full overflow-hidden relative">
+    <div ref={containerRef} data-swipe-pager-root="true" className="w-full h-full overflow-hidden relative">
       <div ref={trackRef} className="flex h-full w-full">
         {tabs.map((tab, idx) => (
           <div
@@ -513,8 +536,9 @@ export function SwipeablePager<T extends string>({
             ref={(el) => {
               paneRefs.current[idx] = el;
             }}
+            data-pane-active={tab === activeTab ? 'true' : 'false'}
             className="w-full h-full shrink-0 overflow-hidden relative"
-            style={{ contain: 'layout style' }}
+            style={{ contain: 'layout style paint' }}
           >
             <ElasticScrollView
               scrollKey={tab}

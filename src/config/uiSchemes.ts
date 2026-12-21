@@ -67,12 +67,12 @@ export interface FontStyleConfig {
 export const UI_LAYOUTS: LayoutMeta[] = [
   { id: 'aura_ring', name: '层境浮坞' },
   { id: 'sand_bento', name: '暖砂律动' },
-  { id: 'side_rail', name: '纵轴画廊' },
+  { id: 'side_rail', name: '云卷长廊' },
   { id: 'top_deck', name: '简报视窗' },
   { id: 'mocha_ledger', name: '脉动时序' },
-  { id: 'carbon_focus', name: '暮灰四环' },
+  { id: 'carbon_focus', name: '晶格浮舱' },
   { id: 'horizon_split', name: '灵动双栏' },
-  { id: 'card_stack', name: '表盘矩阵' },
+  { id: 'card_stack', name: '折纸画册' },
   { id: 'zen_list', name: '素简清单' },
 ];
 

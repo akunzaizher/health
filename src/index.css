@@ -219,6 +219,10 @@
   padding-bottom: calc(max(env(safe-area-inset-bottom), 0.75rem) + 3.15rem);
 }
 
+.scroll-pad-bottom-open {
+  padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), 1rem) + 0.5rem);
+}
+
 /* 液态玻璃柔光选中态（跟随当前配色强调色，兼容全部 12 套浅/深配色） */
 .t-glass-active {
   background-color: var(--t-accent-soft);
@@ -294,7 +298,64 @@
 .app-scroll {
   overflow-y: auto;
   overscroll-behavior-y: none;
+  scroll-behavior: auto;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
+}
+
+@layer components {
+  /* 全局统一二级/三级弹层结构规范（9 套架构共用） */
+  .t-sheet-header {
+    padding: 0.25rem 1rem 0.65rem;
+    border-bottom: 1px solid var(--t-border);
+    flex-shrink: 0;
+  }
+
+  .t-sheet-section {
+    background-color: var(--t-card-muted);
+    background-image: var(--t-muted-sheen);
+    border: 1px solid var(--t-border);
+    border-radius: 18px;
+    box-shadow: var(--t-muted-rim);
+  }
+
+  .t-sheet-hero {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--t-card-bg);
+    background-image: var(--t-glass-sheen);
+    border: 1px solid var(--t-border);
+    border-radius: 20px;
+    box-shadow: var(--t-glass-rim), var(--t-shadow);
+  }
+
+  .t-sheet-item {
+    background-color: var(--t-card-muted);
+    background-image: var(--t-muted-sheen);
+    border: 1px solid var(--t-border);
+    border-radius: 16px;
+    box-shadow: var(--t-muted-rim);
+    transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease;
+  }
+
+  .t-sheet-item:active {
+    transform: scale(0.985);
+  }
+
+  .t-sheet-footer {
+    padding: 0.65rem 1rem calc(max(env(safe-area-inset-bottom), 0.75rem));
+    border-top: 1px solid var(--t-border);
+    background-color: color-mix(in srgb, var(--t-modal-bg) 94%, transparent);
+    flex-shrink: 0;
+  }
+
+  .t-sheet-cta {
+    height: 2.75rem;
+    border-radius: 16px;
+    font-size: 0.875rem;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -314,6 +375,34 @@
   }
 }
 
+@keyframes vl-fluid-drift-a {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes vl-fluid-drift-b {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.vl-fluid-wave-front {
+  animation: vl-fluid-drift-a 5.8s linear infinite;
+  will-change: transform;
+}
+
+.vl-fluid-wave-back {
+  animation: vl-fluid-drift-b 8.5s linear infinite;
+  will-change: transform;
+}
+
 .water-wave-front {
   animation: water-wave-slide 3.6s linear infinite;
   will-change: transform;
@@ -322,6 +411,10 @@
 .water-wave-back {
   animation: water-wave-slide 5.4s linear infinite reverse;
   will-change: transform;
+}
+
+.trend-card-perf {
+  contain: layout style paint;
 }
 
 @keyframes vl-backdrop-in {
@@ -600,6 +693,108 @@
 .nav-tap-stack-ratchet { animation: nav-tap-stack-ratchet 350ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .nav-swipe-stack-reticle { animation: nav-swipe-stack-reticle 250ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
+/* 3 · 云卷长廊 (side_rail)：点击=弹性跃起+柔光环晕，滑动=空气动力学倾角掠入 */
+@keyframes nav-tap-ribbon-spring {
+  0% { transform: translate3d(0, 4px, 0) scale(0.78); }
+  45% { transform: translate3d(0, -5px, 0) scale(1.18); }
+  76% { transform: translate3d(0, 1.5px, 0) scale(0.96); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-tap-ribbon-halo {
+  0% { transform: scale(0.62); opacity: 0.75; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+@keyframes nav-swipe-ribbon-tilt-r {
+  0% { opacity: 0.45; transform: translate3d(-12px, 0, 0) skewX(-16deg); }
+  68% { opacity: 1; transform: translate3d(2px, 0, 0) skewX(5deg); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) skewX(0deg); }
+}
+@keyframes nav-swipe-ribbon-tilt-l {
+  0% { opacity: 0.45; transform: translate3d(12px, 0, 0) skewX(16deg); }
+  68% { opacity: 1; transform: translate3d(-2px, 0, 0) skewX(-5deg); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) skewX(0deg); }
+}
+.nav-tap-ribbon-spring { animation: nav-tap-ribbon-spring 370ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-ribbon-halo { animation: nav-tap-ribbon-halo 400ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-ribbon-tilt-r { animation: nav-swipe-ribbon-tilt-r 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-ribbon-tilt-l { animation: nav-swipe-ribbon-tilt-l 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 6 · 极光环幕 (carbon_focus)：点击=径向光爆微脉冲+外环散射，滑动=抛物线弧轨落位 */
+@keyframes nav-tap-aurora-burst {
+  0% { transform: scale(0.72); opacity: 0.5; }
+  48% { transform: scale(1.24); opacity: 1; }
+  78% { transform: scale(0.95); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes nav-tap-aurora-glow {
+  0% { transform: scale(0.55); opacity: 0.8; }
+  100% { transform: scale(1.48); opacity: 0; }
+}
+@keyframes nav-swipe-aurora-arc-r {
+  0% { opacity: 0.4; transform: translate3d(-10px, 7px, 0) scale(0.84); }
+  60% { opacity: 1; transform: translate3d(1px, -3px, 0) scale(1.06); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-aurora-arc-l {
+  0% { opacity: 0.4; transform: translate3d(10px, 7px, 0) scale(0.84); }
+  60% { opacity: 1; transform: translate3d(-1px, -3px, 0) scale(1.06); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.nav-tap-aurora-burst { animation: nav-tap-aurora-burst 360ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-aurora-glow { animation: nav-tap-aurora-glow 420ms ease-out both; }
+.nav-swipe-aurora-arc-r { animation: nav-swipe-aurora-arc-r 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-aurora-arc-l { animation: nav-swipe-aurora-arc-l 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 6 · 晶格浮舱 (carbon_focus)：点击=3D Z轴弹性弹出+圆角方晕，滑动=水平弹性浮游+微浮力 */
+@keyframes nav-tap-prism-pop {
+  0% { transform: scale(0.76) translate3d(0, 2px, 0); opacity: 0.65; }
+  45% { transform: scale(1.18) translate3d(0, -2px, 0); opacity: 1; }
+  75% { transform: scale(0.96) translate3d(0, 0.5px, 0); }
+  100% { transform: scale(1) translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes nav-tap-prism-ring {
+  0% { transform: scale(0.7); opacity: 0.72; }
+  100% { transform: scale(1.32); opacity: 0; }
+}
+@keyframes nav-swipe-prism-drift-r {
+  0% { opacity: 0.4; transform: translate3d(-11px, 3px, 0) scale(0.88); }
+  62% { opacity: 1; transform: translate3d(2px, -2px, 0) scale(1.04); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-prism-drift-l {
+  0% { opacity: 0.4; transform: translate3d(11px, 3px, 0) scale(0.88); }
+  62% { opacity: 1; transform: translate3d(-2px, -2px, 0) scale(1.04); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.nav-tap-prism-pop { animation: nav-tap-prism-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-prism-ring { animation: nav-tap-prism-ring 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-prism-drift-r { animation: nav-swipe-prism-drift-r 270ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-prism-drift-l { animation: nav-swipe-prism-drift-l 270ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* 8 · 折纸画册 (card_stack)：点击=顶轴 3D X 轴折页翻转+圆点弹现，滑动=利落画页横切滑入 */
+@keyframes nav-tap-folio-hinge {
+  0% { transform: perspective(160px) rotateX(-78deg) scale(0.86); opacity: 0.4; }
+  56% { transform: perspective(160px) rotateX(18deg) scale(1.1); opacity: 1; }
+  100% { transform: perspective(160px) rotateX(0deg) scale(1); opacity: 1; }
+}
+@keyframes nav-tap-folio-dot {
+  0% { transform: scale(0); opacity: 0; }
+  60% { transform: scale(1.55); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes nav-swipe-folio-slide-r {
+  0% { opacity: 0.4; transform: translate3d(-13px, 0, 0) scale(0.92); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nav-swipe-folio-slide-l {
+  0% { opacity: 0.4; transform: translate3d(13px, 0, 0) scale(0.92); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.nav-tap-folio-hinge { animation: nav-tap-folio-hinge 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-tap-folio-dot { animation: nav-tap-folio-dot 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-folio-slide-r { animation: nav-swipe-folio-slide-r 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nav-swipe-folio-slide-l { animation: nav-swipe-folio-slide-l 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
 /* 9 · 素简清单 (zen_list)：点击=宣纸晕染+左起一笔勾线，滑动=120Hz 毛笔牵丝+水墨雾化移焦 */
 @keyframes nav-tap-zen-inkwash {
   0% { transform: scale(0.9); opacity: 0.32; }
@@ -624,6 +819,8 @@
 .nav-swipe-zen-mist-l { animation: nav-swipe-zen-mist-l 260ms ease-out both; }
 
 @media (prefers-reduced-motion: reduce) {
+  .vl-fluid-wave-front,
+  .vl-fluid-wave-back,
   .water-wave-front,
   .water-wave-back,
   .vl-backdrop-enter,
@@ -660,6 +857,22 @@
   .nav-swipe-horizon-roll-l,
   .nav-tap-stack-ratchet,
   .nav-swipe-stack-reticle,
+  .nav-tap-ribbon-spring,
+  .nav-tap-ribbon-halo,
+  .nav-swipe-ribbon-tilt-r,
+  .nav-swipe-ribbon-tilt-l,
+  .nav-tap-aurora-burst,
+  .nav-tap-aurora-glow,
+  .nav-swipe-aurora-arc-r,
+  .nav-swipe-aurora-arc-l,
+  .nav-tap-prism-pop,
+  .nav-tap-prism-ring,
+  .nav-swipe-prism-drift-r,
+  .nav-swipe-prism-drift-l,
+  .nav-tap-folio-hinge,
+  .nav-tap-folio-dot,
+  .nav-swipe-folio-slide-r,
+  .nav-swipe-folio-slide-l,
   .nav-tap-zen-inkwash,
   .nav-tap-zen-stroke,
   .nav-swipe-zen-mist-r,

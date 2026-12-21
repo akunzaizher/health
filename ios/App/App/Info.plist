@@ -26,6 +26,12 @@
 	<true/>
 	<key>NSMotionUsageDescription</key>
 	<string>轻衡健康需要使用运动与健身数据，以便在应用退到后台或关闭后仍通过硬件协处理器持续为您精准计步。</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>轻衡健康需要使用蓝牙连接智能体脂秤，以便自动读取并记录每日体重与体脂数据。</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>轻衡健康需要使用蓝牙连接智能体脂秤，以便自动读取并记录每日体重与体脂数据。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>轻衡健康需要使用精准定位以校验步行速度与校准步幅，减少乘车颠簸误计并提升实时计步精度。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

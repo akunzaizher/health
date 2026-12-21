@@ -19,8 +19,19 @@ public class BackgroundPedometerPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "sync", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "calibrateTodaySteps", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "calibrateTodaySteps", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "addCompensatedSteps", returnType: CAPPluginReturnPromise)
     ]
+
+    private static var sVehicleSuppressed = false
+
+    public static func setVehicleSuppressionActive(_ active: Bool) {
+        sVehicleSuppressed = active
+    }
+
+    public static func isVehicleSuppressionActive() -> Bool {
+        return sVehicleSuppressed
+    }
 
     private let pedometer = CMPedometer()
     private let syncQueue = DispatchQueue(label: "com.vitallite.health.pedometer.sync")
@@ -289,6 +300,41 @@ public class BackgroundPedometerPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    @objc public func addCompensatedSteps(_ call: CAPPluginCall) {
+        let delta = max(0, min(2000, call.getInt("delta") ?? 0))
+        let now = Date()
+        let todayKey = Self.makeDateKey(now)
+        if delta > 0 {
+            let nextOffset = calibrationOffset(for: todayKey) + delta
+            setCalibrationOffset(nextOffset, for: todayKey)
+        }
+        guard CMPedometer.isStepCountingAvailable(),
+              CMPedometer.authorizationStatus() == .authorized else {
+            let cur = max(0, lastLiveTodaySteps + delta)
+            lastLiveTodaySteps = cur
+            call.resolve([
+                "todaySteps": cur,
+                "dailySteps": [todayKey: cur],
+                "isRunning": false,
+                "hardwareSupported": CMPedometer.isStepCountingAvailable(),
+                "permissionState": currentPermissionString(),
+                "sensorMode": "ios_cmpedometer"
+            ])
+            return
+        }
+        queryPastDaysSteps(days: 7) { [weak self] dailySteps, todaySteps, permissionState in
+            guard let self = self else { return }
+            call.resolve([
+                "todaySteps": todaySteps,
+                "dailySteps": dailySteps,
+                "isRunning": self.isEnabledPref() && permissionState == "granted",
+                "hardwareSupported": true,
+                "permissionState": permissionState,
+                "sensorMode": "ios_cmpedometer"
+            ])
+        }
+    }
+
     private func startLiveUpdatesFromToday(initialTodaySteps: Int) {
         let now = Date()
         let cal = Calendar.current
@@ -315,6 +361,10 @@ public class BackgroundPedometerPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
 
                     let rawToday = max(0, pedometerData.numberOfSteps.intValue)
+                    if Self.isVehicleSuppressionActive() {
+                        // 乘车/骑行抑制状态：暂缓推送实时步数变化
+                        return
+                    }
                     let totalToday = self.applyCalibration(rawSteps: rawToday, for: currentDayKey)
                     let delta = max(0, totalToday - self.lastLiveTodaySteps)
                     self.lastLiveTodaySteps = max(self.lastLiveTodaySteps, totalToday)

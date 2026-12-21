@@ -425,11 +425,8 @@ export const DateJumpModal: React.FC<DateJumpModalProps> = ({
       sheetClassName="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-4 space-y-3 t-modal-glass"
     >
       {/* 顶栏：标题 + 智能「回今日」按钮（仅在切离今日/本月或进入矩阵视图时出现） */}
-      <div
-        className="flex items-center justify-between gap-2 pb-2.5"
-        style={{ borderBottom: '1px solid var(--t-border)' }}
-      >
-        <span className="text-sm font-bold flex items-center gap-1.5">
+      <div className="t-sheet-header -mx-4 px-4 pt-0 pb-2.5 flex items-center justify-between gap-2">
+        <span className="text-sm font-extrabold flex items-center gap-1.5">
           <Calendar className="w-4 h-4" style={{ color: 'var(--t-accent)' }} />
           选择日期
         </span>

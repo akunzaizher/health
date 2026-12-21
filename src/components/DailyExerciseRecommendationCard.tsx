@@ -45,14 +45,10 @@ function formatDateSlash(d: string | null): string {
   return d ? d.replace(/-/g, '/') : '';
 }
 
-export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendationCardProps> = ({
-  recommendation: rec,
-  profile,
-  onOpenDietModal,
-  onOpenStepsModal,
-  onOpenExerciseModal,
-  embeddedInModal = false,
-}) => {
+export function useCachedAiExerciseRecommendation(
+  profile: UserProfile,
+  rec: DailyExerciseRecommendation
+): { hasAi: boolean; aiResult: AiExerciseRecommendationResult | null } {
   const [aiResult, setAiResult] = useState<AiExerciseRecommendationResult | null>(() =>
     getCachedAiExerciseRecommendation(profile, rec)
   );
@@ -60,7 +56,6 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
   const hasAi = hasConfiguredAiModel(profile.visionSettings);
   const activeModel = getActiveVisionModel(profile.visionSettings);
 
-  // 仅同步本地缓存与每日早餐初始时间定时任务结果，无手动刷新与切页请求
   const cacheSyncKey = JSON.stringify({
     active: rec.isActive,
     mid: activeModel?.id ?? '',
@@ -105,6 +100,19 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheSyncKey, hasAi]);
+
+  return { hasAi, aiResult };
+}
+
+export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendationCardProps> = ({
+  recommendation: rec,
+  profile,
+  onOpenDietModal,
+  onOpenStepsModal,
+  onOpenExerciseModal,
+  embeddedInModal = false,
+}) => {
+  const { hasAi, aiResult } = useCachedAiExerciseRecommendation(profile, rec);
 
   // 未启用状态：尚无任何数据，或查看早于首次有数据日期
   if (!rec.isActive) {

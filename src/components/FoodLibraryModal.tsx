@@ -44,6 +44,7 @@ import {
   ensureBrandFoodsLoaded,
   ensureCatalogManifest,
   getCachedCatalogManifest,
+  isAllowedFoodItemByChineseBrand,
   mergeCatalogDirectory,
   searchCatalogAsync,
 } from '../services/foodCatalogLoader';
@@ -263,10 +264,23 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     [customFoods]
   );
 
-  // 合并内置核心库与 manifest.json（零解包秒显全部 440 家门店 / 1,000 个品牌 / 1,000 项常规食饮）
+  // 合并内置核心库与 manifest.json（默认仅保留官方中文名门店与品牌，同时保留用户自定义品牌）
+  const preserveCustomBrands = useMemo(() => {
+    const s = new Set<string>();
+    for (const cf of customFoods) {
+      const b = resolveFoodBrand(cf);
+      if (b) s.add(b);
+    }
+    return s;
+  }, [customFoods]);
+
   const catalogDirectory = useMemo(
-    () => mergeCatalogDirectory(allFoods, catalogManifest),
-    [allFoods, catalogManifest]
+    () =>
+      mergeCatalogDirectory(allFoods, catalogManifest, {
+        chineseBrandsOnly: true,
+        preserveBrands: preserveCustomBrands,
+      }),
+    [allFoods, catalogManifest, preserveCustomBrands]
   );
 
   // 库内已有门店/品牌集合（用于 AI 候选标记「新增门店 / 新增品牌」）
@@ -346,10 +360,13 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
   const mainDisplayEntries: LibraryMainEntry[] = useMemo(() => {
     if (isGlobalSearching) {
       const q = deferredQuery.trim();
-      const baseItems =
+      const rawBaseItems =
         shardSearchState.query === q && shardSearchState.items.length > 0
           ? shardSearchState.items
           : fuzzySearchFoods(q, [...allFoods, ...standaloneAllItems]);
+      const baseItems = rawBaseItems.filter((item) =>
+        isAllowedFoodItemByChineseBrand(item, customIdSet)
+      );
       return groupFoodsByBrand(baseItems, {
         minGroupSize: 1,
         preserveOrder: true,
@@ -905,11 +922,11 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
     );
   };
 
-  const renderSectionDivider = (sectionKey: string) => (
+  const renderSectionDivider = (sectionKey: string, isFirst = false) => (
     <div
       ref={bindSectionRef(sectionKey)}
       data-index-section={sectionKey}
-      className="flex items-center gap-1 px-1 pt-1.5 pb-0.5 text-[11px] font-extrabold tracking-wide select-none"
+      className={`flex items-center gap-1 px-1 ${isFirst ? 'pt-0' : 'pt-2'} pb-0.5 text-[11px] font-extrabold tracking-wide select-none`}
       style={{
         color: sectionKey === FAVORITE_INDEX_KEY ? 'var(--t-fat)' : 'var(--t-text-secondary)',
       }}
@@ -941,7 +958,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
       <div
         key={item.id}
         ref={bindCardRef(itemCardKey)}
-        className="t-card-muted overflow-hidden"
+        className="t-sheet-item overflow-hidden"
       >
         <div className="w-full flex items-center gap-1 pr-2">
           <button
@@ -1330,14 +1347,13 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
         closeOnBackdrop
         hasUnsavedChanges={editingCustomId !== null || editingAiId !== null}
         sheetClassName={`w-full max-w-lg ${
-          imeTarget !== null ? 'h-[90dvh] sm:h-[88dvh]' : 'h-[66dvh] sm:h-[70dvh]'
+          imeTarget !== null ? 'h-[90dvh] sm:h-[88dvh]' : 'h-[70dvh] sm:h-[74dvh]'
         } transition-[height] duration-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass`}
       >
         {/* 顶区：主视图（3 项一级分组 + 搜索框）或 方案 A 二级门店/品牌专属顶栏 */}
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-3 space-y-2.5 shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header pb-2 space-y-2"
         >
           {activeBrandView ? (
             <>
@@ -1588,7 +1604,7 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                 : `${activeSection}-${deferredQuery.trim()}`
             }
             className="flex-1 min-h-0"
-            innerClassName={showIndexRail ? 'py-3.5 pl-4 pr-8 space-y-2.5' : 'p-4 space-y-2.5'}
+            innerClassName={showIndexRail ? 'pt-1.5 pb-4 pl-4 pr-8 space-y-1.5' : 'px-4 pt-1.5 pb-4 space-y-1.5'}
             onClick={() => {
               if (imeTarget?.kind === 'search' || imeTarget?.kind === 'brand_search') {
                 setImeTarget(null);
@@ -1679,14 +1695,14 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                   )
                 ) : (
                   <>
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       {mainIndexedModel
-                        ? visibleMainRows.map((row) => {
+                        ? visibleMainRows.map((row, rowIdx) => {
                             const entry = row.item;
                             if (entry.kind === 'single') {
                               return (
                                 <React.Fragment key={entry.item.id}>
-                                  {row.isSectionStart && renderSectionDivider(row.sectionKey)}
+                                  {row.isSectionStart && renderSectionDivider(row.sectionKey, rowIdx === 0)}
                                   {renderFoodCard(entry.item)}
                                 </React.Fragment>
                               );
@@ -1698,8 +1714,8 @@ export const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({
                             const isBrandFav = favoriteBrandSet.has(entry.brand);
                             return (
                               <React.Fragment key={`brand-${entry.brandKind}-${entry.brand}`}>
-                                {row.isSectionStart && renderSectionDivider(row.sectionKey)}
-                                <div className="w-full t-card-muted flex items-center gap-1 pr-2">
+                                {row.isSectionStart && renderSectionDivider(row.sectionKey, rowIdx === 0)}
+                                <div className="w-full t-sheet-item flex items-center gap-1 pr-2">
                                   <button
                                     type="button"
                                     onClick={(e) => {

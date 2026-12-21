@@ -6,6 +6,8 @@ import android.view.Display;
 import android.view.Window;
 import android.view.WindowManager;
 import com.getcapacitor.BridgeActivity;
+import com.vitallite.health.ble.BleScalePlugin;
+import com.vitallite.health.location.PreciseLocationPlugin;
 import com.vitallite.health.pedometer.BackgroundPedometerPlugin;
 
 public class MainActivity extends BridgeActivity {
@@ -13,6 +15,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(BackgroundPedometerPlugin.class);
+        registerPlugin(BleScalePlugin.class);
+        registerPlugin(PreciseLocationPlugin.class);
         super.onCreate(savedInstanceState);
         enableNativeHighRefreshRate();
     }

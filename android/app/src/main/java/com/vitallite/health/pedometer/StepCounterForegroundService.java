@@ -77,9 +77,18 @@ public class StepCounterForegroundService extends Service implements SensorEvent
 
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
     private static volatile boolean sRunning = false;
+    private static volatile boolean sVehicleSuppressed = false;
     private static volatile StepUpdateListener sListener = null;
     private static volatile WeakReference<StepCounterForegroundService> sInstance =
         new WeakReference<>(null);
+
+    public static void setVehicleSuppressionActive(boolean suppressed) {
+        sVehicleSuppressed = suppressed;
+    }
+
+    public static boolean isVehicleSuppressionActive() {
+        return sVehicleSuppressed;
+    }
 
     private SensorManager sensorManager;
     private Sensor stepCounterSensor;
@@ -480,7 +489,13 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         long nowMs = SystemClock.elapsedRealtime();
         StepLedger.StepUpdateResult res = null;
         if (event.sensor.getType() == Sensor.TYPE_STEP_COUNTER) {
-            res = StepLedger.recordHardwareCounter(this, event.values[0], nowMs);
+            res = StepLedger.recordHardwareCounterFiltered(
+                this,
+                event.values[0],
+                nowMs,
+                sVehicleSuppressed,
+                false
+            );
         } else if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
             if (stepCounterSensor != null) {
                 // 存在硬件 TYPE_STEP_COUNTER 时，仅借 TYPE_STEP_DETECTOR 立即冲刷硬件 FIFO 实现毫秒级实时回传，绝不重复叠加
@@ -488,6 +503,9 @@ public class StepCounterForegroundService extends Service implements SensorEvent
                     lastDetectorFlushMs = nowMs;
                     flushRunningServiceSafely();
                 }
+                return;
+            }
+            if (sVehicleSuppressed) {
                 return;
             }
             res = StepLedger.recordStepDetectorIncrement(this, 1);
@@ -690,8 +708,14 @@ public class StepCounterForegroundService extends Service implements SensorEvent
         PendingIntent pi
     ) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(type, triggerAtMillis, pi);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(type, triggerAtMillis, pi);
+                } else {
+                    am.setAndAllowWhileIdle(type, triggerAtMillis, pi);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(type, triggerAtMillis, pi);
             } else {
                 am.set(type, triggerAtMillis, pi);
             }

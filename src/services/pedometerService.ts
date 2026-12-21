@@ -33,6 +33,7 @@ export interface PedometerController {
   stop: (options?: PedometerStopOptions) => void;
   syncNow: () => Promise<void>;
   calibrateToday?: (steps: number) => Promise<void>;
+  addCompensatedSteps?: (delta: number) => Promise<void>;
 }
 
 export interface PedometerLifecycleOptions {
@@ -654,6 +655,16 @@ export async function startRealtimePedometer(
           // ignore
         }
       },
+      addCompensatedSteps: async (delta: number) => {
+        if (stopped || typeof nativeBridge.addCompensatedSteps !== 'function') return;
+        const clean = Math.max(0, Math.round(delta));
+        if (clean <= 0) return;
+        try {
+          await nativeBridge.addCompensatedSteps(clean);
+        } catch {
+          // ignore
+        }
+      },
       stop: (_stopOpts?: PedometerStopOptions) => {
         stopped = true;
         window.clearInterval(nativeHeartbeatTimer);
@@ -1109,8 +1120,19 @@ export function getRecommendedDailySteps(countryCode: CountryCode, age = 25): {
   }
 }
 
-export function estimateStepDistanceKm(steps: number, heightCm?: number): number {
-  const strideM = Math.max(0.35, Math.min(0.9, (heightCm || 170) * 0.00415));
+export function estimateStepDistanceKm(
+  steps: number,
+  heightCm?: number,
+  calibratedStrideM?: number
+): number {
+  const validCalibrated =
+    typeof calibratedStrideM === 'number' &&
+    Number.isFinite(calibratedStrideM) &&
+    calibratedStrideM >= 0.42 &&
+    calibratedStrideM <= 1.35
+      ? calibratedStrideM
+      : undefined;
+  const strideM = validCalibrated ?? Math.max(0.35, Math.min(0.9, (heightCm || 170) * 0.00415));
   return Math.round(((Math.max(0, steps) * strideM) / 1000) * 100) / 100;
 }
 

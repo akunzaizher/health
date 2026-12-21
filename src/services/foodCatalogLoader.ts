@@ -208,6 +208,31 @@ export function mergeCoreAndShardBrandFoods(
   return merged;
 }
 
+/** 判定门店或品牌是否为官方中文名（含汉字，过滤纯英文海外品牌/门店） */
+export function isOfficialChineseBrandName(brand: string): boolean {
+  const trimmed = brand.trim();
+  if (!trimmed) return false;
+  return /[\u4e00-\u9fff]/.test(trimmed);
+}
+
+/** 判定单个食物条目是否符合官方中文名品牌/门店过滤策略（常规无品牌食饮与用户自定义食品始终保留） */
+export function isAllowedFoodItemByChineseBrand(
+  item: FoodItem,
+  customIdSet?: ReadonlySet<string>
+): boolean {
+  if (customIdSet && customIdSet.has(item.id)) return true;
+  const brand = resolveFoodBrand(item);
+  if (!brand) return true;
+  return isOfficialChineseBrandName(brand);
+}
+
+export interface MergeCatalogDirectoryOptions {
+  /** 默认仅保留官方中文名门店与品牌（可通过选项关闭以做底层分片完整性校验） */
+  chineseBrandsOnly?: boolean;
+  /** 始终保留的品牌集合（如用户自定义食品所属品牌） */
+  preserveBrands?: ReadonlySet<string>;
+}
+
 /**
  * 合并内置核心库与 manifest.json，生成食品库 3 大分组的轻量目录视图（无需解包 32 个分片）：
  * - stores / brands：核心库聚合计数 + manifest 分片计数直接合并（因构建期保证核心与分片严格互斥）
@@ -215,12 +240,15 @@ export function mergeCoreAndShardBrandFoods(
  */
 export function mergeCatalogDirectory(
   coreFoods: readonly FoodItem[],
-  manifest: FoodCatalogManifest | null
+  manifest: FoodCatalogManifest | null,
+  options?: MergeCatalogDirectoryOptions
 ): {
   stores: CatalogBrandSummary[];
   brands: CatalogBrandSummary[];
   regulars: FoodItem[];
 } {
+  const chineseBrandsOnly = options?.chineseBrandsOnly ?? true;
+  const preserveBrands = options?.preserveBrands;
   const entityMap = new Map<string, CatalogBrandSummary>();
   const coreRegulars: FoodItem[] = [];
 
@@ -288,6 +316,13 @@ export function mergeCatalogDirectory(
   const stores: CatalogBrandSummary[] = [];
   const brands: CatalogBrandSummary[] = [];
   for (const entry of entityMap.values()) {
+    if (
+      chineseBrandsOnly &&
+      !isOfficialChineseBrandName(entry.brand) &&
+      !(preserveBrands && preserveBrands.has(entry.brand))
+    ) {
+      continue;
+    }
     if (entry.brandKind === 'store') stores.push(entry);
     else brands.push(entry);
   }

@@ -1,19 +1,30 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Moon, Settings } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Moon, Scale, Settings } from 'lucide-react';
 import type {
   AppState,
+  BleScaleSettings,
   DailyBodyMetric,
   ExerciseLogEntry,
   FoodItem,
   FoodLogEntry,
+  LocationAccuracyLevel,
+  LocationPermissionState,
   MealTemplate,
   MealType,
   NapLogEntry,
   PendingSleepSession,
+  ScaleMeasurementEntry,
   SleepQuality,
+  StepLocationSettings,
   UserProfile,
 } from './types/health';
-import { clearAllAppStorage, DEFAULT_WATER_CUPS, loadAppState, saveAppState } from './services/storage';
+import {
+  clearAllAppStorage,
+  DEFAULT_STEP_LOCATION_SETTINGS,
+  DEFAULT_WATER_CUPS,
+  loadAppState,
+  saveAppState,
+} from './services/storage';
 import {
   appendWaterLogEntry,
   deleteWaterLogEntry,
@@ -39,6 +50,8 @@ import {
 import {
   getCountryClockInfo,
   getCountryStandard,
+  isBreakfastBrunchCoveringLunch,
+  parseTimeStrToMinutes,
   resolveEffectiveSleepSchedule,
   resolveSmartMealClassification,
 } from './data/countries';
@@ -54,7 +67,6 @@ import {
   TopDeckLayout,
   ZenListLayout,
 } from './components/layouts/Layouts';
-import { MealClockBanner } from './components/MealClockBanner';
 import { DietSectionView } from './components/DietSectionView';
 import { ExerciseSectionView } from './components/ExerciseSectionView';
 import { TrendsTab } from './components/TrendsTab';
@@ -68,10 +80,7 @@ import { HydrationModal } from './components/HydrationModal';
 import { SleepModal, type SleepPanelTab } from './components/SleepModal';
 import { StepsModal } from './components/StepsModal';
 import { ToiletModal } from './components/ToiletModal';
-import {
-  DailyExerciseRecommendationModal,
-  DailyExerciseSummaryBar,
-} from './components/DailyExerciseRecommendationCard';
+import { BleScaleModal } from './components/BleScaleModal';
 import { SwipeablePager, type PagerSwipeProgress } from './components/SwipeablePager';
 import {
   AuraRingBottomNav,
@@ -97,7 +106,6 @@ import { mergeNativeDailyStepsIntoMetrics } from './services/stepReconciler';
 import { calculateDailyExerciseRecommendation } from './utils/exerciseRecommendation';
 import {
   getAiExerciseRecommendation,
-  hasConfiguredAiModel,
   verifyCountryStandardsWithAI,
   verifyToiletHealthWithAI,
 } from './services/standardVerifierService';
@@ -112,6 +120,31 @@ import {
   shouldRunDailyReviewAutoCall,
 } from './services/aiDailyScheduler';
 import { ensurePinyinDictLoaded } from './services/imeAssetLoader';
+import { purgeExpiredFoodPhotos } from './services/foodPhotoStore';
+import {
+  BLE_SCALE_UUIDS,
+  BleWeighSessionTracker,
+  buildWellandHandshakeFrames,
+  calculateBiaBodyComposition,
+  parseBleScalePacket,
+} from './services/bleScaleProtocol';
+import {
+  resolveBleScaleBridge,
+  type BleConnectionState,
+  type BleDiscoveredDevice,
+} from './services/nativeBleScaleBridge';
+import {
+  DEFAULT_BLE_SCALE_SETTINGS,
+  appendScaleMeasurement,
+  deleteScaleMeasurement,
+  isAnomalousWeightDelta,
+} from './utils/scaleLogs';
+import {
+  LocationStepFusionEngine,
+  type FusionMotionMode,
+} from './services/locationStepFusion';
+import { resolveLocationBridge } from './services/nativeLocationBridge';
+import { fluidMotionEngine } from './services/fluidMotionEngine';
 
 type AppView = 'home' | 'diet' | 'exercise' | 'trends' | 'settings';
 
@@ -121,6 +154,11 @@ export const App: React.FC = () => {
   const [navAnim, setNavAnim] = useState<NavAnimState>({ mode: 'tap', dir: 1, nonce: 0 });
   const navSwipeProgressRef = useRef<((p: PagerSwipeProgress) => void) | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    fluidMotionEngine.start();
+    return () => fluidMotionEngine.stop();
+  }, []);
 
   useEffect(() => {
     // 精准对齐系统整分钟边界（误差 < 20ms），且切回前台/解锁屏幕立即校准，确保今日页时间与手机真实时间零延迟同步
@@ -215,7 +253,38 @@ export const App: React.FC = () => {
   const sleepToastTimerRef = useRef<number | null>(null);
   const [stepsModalOpen, setStepsModalOpen] = useState(false);
   const [toiletModalOpen, setToiletModalOpen] = useState(false);
-  const [exerciseRecModalOpen, setExerciseRecModalOpen] = useState(false);
+  const [bleScaleModalOpen, setBleScaleModalOpen] = useState(false);
+  const [bleScaleConnState, setBleScaleConnState] = useState<BleConnectionState>('idle');
+  const [bleScaleScanning, setBleScaleScanning] = useState(false);
+  const [bleDiscoveredDevices, setBleDiscoveredDevices] = useState<BleDiscoveredDevice[]>([]);
+  const [bleLiveWeightKg, setBleLiveWeightKg] = useState<number | null>(null);
+  const [bleLatestPreview, setBleLatestPreview] = useState<ScaleMeasurementEntry | null>(null);
+  const [bleError, setBleError] = useState<string | null>(null);
+  const [pendingScaleConfirm, setPendingScaleConfirm] = useState<ScaleMeasurementEntry | null>(null);
+  const [scaleToast, setScaleToast] = useState<{
+    id: number;
+    message: string;
+    entryId: string;
+    date: string;
+  } | null>(null);
+  const scaleToastTimerRef = useRef<number | null>(null);
+  const weighTrackerRef = useRef<BleWeighSessionTracker>(new BleWeighSessionTracker());
+  const bleBridge = useMemo(() => resolveBleScaleBridge(), []);
+  const locationBridge = useMemo(() => resolveLocationBridge(), []);
+  const fusionEngineRef = useRef<LocationStepFusionEngine | null>(null);
+  if (!fusionEngineRef.current) {
+    fusionEngineRef.current = new LocationStepFusionEngine({
+      heightCm: state.profile.heightCm,
+      initialStrideM: state.profile.stepLocationSettings?.calibratedStrideM,
+      initialSamples: state.profile.stepLocationSettings?.calibrationSamples,
+    });
+  }
+  const [locationPermState, setLocationPermState] = useState<LocationPermissionState>('prompt');
+  const [locationAccuracyLevel, setLocationAccuracyLevel] =
+    useState<LocationAccuracyLevel>('unknown');
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationMotionMode, setLocationMotionMode] = useState<FusionMotionMode>('stationary');
+  const [locationAccuracyM, setLocationAccuracyM] = useState<number | null>(null);
   const [settingsAutoFocusAi, setSettingsAutoFocusAi] = useState(false);
   // 按页面维度持久化滚动位置，切换任意界面架构时保持当前页（尤其设置页）原地不动
   const viewScrollMapRef = useRef<Record<string, number>>({});
@@ -223,7 +292,6 @@ export const App: React.FC = () => {
   const openSettingsForAi = () => {
     setDietModalOpen(false);
     setFoodLibraryOpen(false);
-    setExerciseRecModalOpen(false);
     setStepsModalOpen(false);
     setSettingsAutoFocusAi(true);
     setActiveView('settings');
@@ -242,13 +310,13 @@ export const App: React.FC = () => {
     saveAppState(latestStateRef.current);
   };
 
-  const dismissSleepToast = () => {
+  const dismissSleepToast = useCallback(() => {
     if (sleepToastTimerRef.current !== null) {
       window.clearTimeout(sleepToastTimerRef.current);
       sleepToastTimerRef.current = null;
     }
     setSleepToast(null);
-  };
+  }, []);
 
   const showSleepToast = (message: string, editTab: SleepPanelTab, undo: () => void) => {
     if (sleepToastTimerRef.current !== null) {
@@ -271,11 +339,26 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const openSleepModal = (initialTab?: SleepPanelTab) => {
-    dismissSleepToast();
-    setSleepModalInitialTab(initialTab);
-    setSleepModalOpen(true);
-  };
+  const openSleepModal = useCallback(
+    (initialTab?: SleepPanelTab) => {
+      dismissSleepToast();
+      setSleepModalInitialTab(initialTab);
+      setSleepModalOpen(true);
+    },
+    [dismissSleepToast]
+  );
+
+  // 启动与回到前台时自动清理超过 24 小时的拍照识食照片
+  useEffect(() => {
+    void purgeExpiredFoodPhotos();
+    const onVisiblePurge = () => {
+      if (document.visibilityState === 'visible') {
+        void purgeExpiredFoodPhotos();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisiblePurge);
+    return () => document.removeEventListener('visibilitychange', onVisiblePurge);
+  }, []);
 
   const handleRecordBedtime = (session: PendingSleepSession) => {
     const prevPending = latestStateRef.current.pendingSleep ?? null;
@@ -563,13 +646,11 @@ export const App: React.FC = () => {
     return map;
   }, [state.foodLogs, state.exerciseLogs, state.bodyMetrics]);
 
-  // 按当前界面架构的导航页签顺序驱动横向滑页容器（暖砂律动与素简清单为 4 页签，其余 7 套为 5 页签）
-  const pagerTabs = useMemo<readonly AppView[]>(() => {
-    if (layoutId === 'sand_bento' || layoutId === 'zen_list') {
-      return ['home', 'diet', 'trends', 'settings'] as const;
-    }
-    return ['home', 'diet', 'exercise', 'trends', 'settings'] as const;
-  }, [layoutId]);
+  // 全部 9 套界面架构统一拥有完整 5 页签（今日 / 饮食 / 运动 / 趋势 / 设置）
+  const pagerTabs = useMemo<readonly AppView[]>(
+    () => ['home', 'diet', 'exercise', 'trends', 'settings'] as const,
+    []
+  );
 
   const navigateView = (next: AppView, source: 'tap' | 'swipe' = 'tap') => {
     if (next === activeView) return;
@@ -812,10 +893,357 @@ export const App: React.FC = () => {
     [state.profile.countryCode, state.profile.gender, dayFoods, state.profile.age]
   );
 
-  const openDietModal = (tab: 'scan' | 'search' = 'search', mealType?: MealType) => {
+  const smartCurrentMealTypeRef = useRef<MealType>(smartCurrentMeal.mealType);
+  smartCurrentMealTypeRef.current = smartCurrentMeal.mealType;
+
+  const openDietModal = useCallback((tab: 'scan' | 'search' = 'search', mealType?: MealType) => {
     setDietModalTab(tab);
-    setDietModalMeal(mealType ?? smartCurrentMeal.mealType);
+    setDietModalMeal(mealType ?? smartCurrentMealTypeRef.current);
     setDietModalOpen(true);
+  }, []);
+
+  const handleOpenSleepModalDefault = useCallback(() => openSleepModal(), [openSleepModal]);
+  const handleOpenStepsModal = useCallback(() => setStepsModalOpen(true), []);
+  const handleOpenToiletModal = useCallback(() => setToiletModalOpen(true), []);
+  const handleOpenBleScaleModal = useCallback(() => {
+    setBleError(null);
+    setBleScaleModalOpen(true);
+  }, []);
+  const handleJumpToDateFromTrends = useCallback((dateStr: string) => {
+    setSelectedDate(dateStr);
+    setActiveView('home');
+  }, []);
+
+  const bleScaleSettings: BleScaleSettings =
+    state.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS;
+
+  const dismissScaleToast = useCallback(() => {
+    if (scaleToastTimerRef.current !== null) {
+      window.clearTimeout(scaleToastTimerRef.current);
+      scaleToastTimerRef.current = null;
+    }
+    setScaleToast(null);
+  }, []);
+
+  const commitScaleEntry = useCallback(
+    (entry: ScaleMeasurementEntry, targetDate?: string, showToast = false) => {
+      const dateStr = targetDate ?? clockRef.current.dateStr;
+      setState((prev) => {
+        const ex = prev.bodyMetrics[dateStr] ?? { date: dateStr, waterMl: 0 };
+        const updated = appendScaleMeasurement(ex, entry);
+        return {
+          ...prev,
+          profile:
+            dateStr === clockRef.current.dateStr
+              ? {
+                  ...prev.profile,
+                  weightKg: updated.weightKg ?? prev.profile.weightKg,
+                  bodyFatPct: updated.bodyFatPct ?? prev.profile.bodyFatPct,
+                }
+              : prev.profile,
+          bodyMetrics: {
+            ...prev.bodyMetrics,
+            [dateStr]: updated,
+          },
+        };
+      });
+      if (showToast) {
+        dismissScaleToast();
+        const id = Date.now();
+        const fatText = entry.bodyFatPct !== undefined ? ` · 体脂 ${entry.bodyFatPct}%` : '';
+        setScaleToast({
+          id,
+          message: `已记录 ${entry.weightKg} kg${fatText}`,
+          entryId: entry.id,
+          date: dateStr,
+        });
+        scaleToastTimerRef.current = window.setTimeout(() => {
+          scaleToastTimerRef.current = null;
+          setScaleToast((cur) => (cur?.id === id ? null : cur));
+        }, 4200);
+      }
+    },
+    [dismissScaleToast]
+  );
+
+  const handleDeleteScaleEntry = useCallback((dateStr: string, entryId: string) => {
+    const todayKey = clockRef.current.dateStr;
+    setState((prev) => {
+      const ex = prev.bodyMetrics[dateStr];
+      if (!ex) return prev;
+      const updated = deleteScaleMeasurement(ex, entryId);
+      return {
+        ...prev,
+        profile:
+          dateStr === todayKey
+            ? {
+                ...prev.profile,
+                weightKg: updated.weightKg,
+                bodyFatPct: updated.bodyFatPct,
+              }
+            : prev.profile,
+        bodyMetrics: {
+          ...prev.bodyMetrics,
+          [dateStr]: updated,
+        },
+      };
+    });
+  }, []);
+
+  const handleUpdateBleSettings = useCallback((patch: Partial<BleScaleSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        bleScaleSettings: {
+          ...(prev.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS),
+          ...patch,
+        },
+      },
+    }));
+  }, []);
+
+  const handleFinalizedScaleReading = useCallback(
+    (finalized: { weightKg: number; impedanceOhm?: number; bodyFatPct?: number }) => {
+      const curState = latestStateRef.current;
+      const live = getCountryClockInfo(curState.profile.countryCode, new Date());
+      const bia = calculateBiaBodyComposition({
+        weightKg: finalized.weightKg,
+        heightCm: curState.profile.heightCm,
+        age: curState.profile.age,
+        gender: curState.profile.gender,
+        impedanceOhm: finalized.impedanceOhm,
+      });
+      const entry: ScaleMeasurementEntry = {
+        id: `scale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        time: live.timeStr,
+        recordedAtMs: Date.now(),
+        weightKg: bia.weightKg,
+        bodyFatPct: finalized.bodyFatPct ?? bia.bodyFatPct,
+        bmi: bia.bmi,
+        impedanceOhm: finalized.impedanceOhm,
+        musclePct: bia.musclePct,
+        waterPct: bia.waterPct,
+        visceralFat: bia.visceralFat,
+        deviceName: curState.profile.bleScaleSettings?.pairedDeviceName,
+        source: 'ble_scale',
+      };
+      setBleLiveWeightKg(entry.weightKg);
+      setBleLatestPreview(entry);
+
+      const scaleCfg = curState.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS;
+      const refWeight =
+        curState.bodyMetrics[live.dateStr]?.weightKg ?? curState.profile.weightKg;
+      const isAnomaly = isAnomalousWeightDelta(
+        entry.weightKg,
+        refWeight,
+        scaleCfg.anomalyGuardKg
+      );
+
+      if (scaleCfg.recordMode === 'auto' && !isAnomaly) {
+        commitScaleEntry(entry, live.dateStr, true);
+      } else {
+        setPendingScaleConfirm(entry);
+      }
+    },
+    [commitScaleEntry]
+  );
+
+  // 清理称重 Toast 定时器
+  useEffect(() => {
+    return () => {
+      if (scaleToastTimerRef.current !== null) {
+        window.clearTimeout(scaleToastTimerRef.current);
+        scaleToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 监听蓝牙体脂秤事件与自动守候（仅在支持的原生/Web Bluetooth 环境中启用）
+  useEffect(() => {
+    if (!bleBridge) return;
+    let disposed = false;
+    let detach: (() => void) | undefined;
+
+    const flushTimer = window.setInterval(() => {
+      const flushed = weighTrackerRef.current.flushTimeout(Date.now());
+      if (flushed?.finalized && !disposed) {
+        handleFinalizedScaleReading(flushed.finalized);
+      }
+    }, 350);
+
+    void bleBridge
+      .attachListeners({
+        onDeviceDiscovered: (dev) => {
+          if (disposed) return;
+          setBleDiscoveredDevices((prev) => {
+            const idx = prev.findIndex((x) => x.deviceId === dev.deviceId);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = { ...next[idx], ...dev };
+              return next;
+            }
+            return [...prev, dev];
+          });
+        },
+        onCharacteristicValue: (ev) => {
+          if (disposed) return;
+          const parsed = parseBleScalePacket(ev.bytes, ev.characteristicUuid);
+          if (!parsed) return;
+          const update = weighTrackerRef.current.processPacket(parsed, Date.now());
+          if (update.liveWeightKg !== undefined) {
+            setBleLiveWeightKg(update.liveWeightKg);
+          }
+          if (update.finalized) {
+            handleFinalizedScaleReading(update.finalized);
+          }
+        },
+        onConnectionState: (ev) => {
+          if (disposed) return;
+          setBleScaleConnState(ev.state);
+          setBleScaleScanning(ev.state === 'scanning');
+          if (ev.state === 'connected') {
+            setBleError(null);
+            weighTrackerRef.current.reset();
+            // 向 AFU-WL-TZ-A1 / Welland 写入单位 kg 与时间同步帧（设备不支持写入时静默忽略）
+            const frames = buildWellandHandshakeFrames(new Date());
+            for (const f of frames) {
+              void bleBridge
+                .writeCharacteristic(
+                  BLE_SCALE_UUIDS.wellandService128,
+                  BLE_SCALE_UUIDS.wellandWrite128,
+                  f
+                )
+                .catch(() => {});
+            }
+          } else if (ev.state === 'disconnected') {
+            const flushed = weighTrackerRef.current.flushTimeout(Date.now());
+            if (flushed?.finalized) {
+              handleFinalizedScaleReading(flushed.finalized);
+            }
+            weighTrackerRef.current.reset();
+          }
+        },
+        onError: (msg) => {
+          if (!disposed) {
+            setBleError(msg);
+            setBleScaleScanning(false);
+          }
+        },
+      })
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else detach = cleanup;
+      });
+
+    return () => {
+      disposed = true;
+      window.clearInterval(flushTimer);
+      detach?.();
+    };
+  }, [bleBridge, handleFinalizedScaleReading]);
+
+  // 已绑定且开启 autoListen 时自动启动低功耗上秤守候
+  useEffect(() => {
+    if (!bleBridge) return;
+    if (
+      bleScaleSettings.autoListen &&
+      bleScaleSettings.pairedDeviceId &&
+      bleBridge.mode !== 'web_bluetooth'
+    ) {
+      void bleBridge
+        .startAutoWatch({
+          deviceId: bleScaleSettings.pairedDeviceId,
+          name: bleScaleSettings.pairedDeviceName,
+        })
+        .catch(() => {});
+    } else {
+      void bleBridge.stopAutoWatch().catch(() => {});
+    }
+  }, [
+    bleBridge,
+    bleScaleSettings.autoListen,
+    bleScaleSettings.pairedDeviceId,
+    bleScaleSettings.pairedDeviceName,
+  ]);
+
+  const handleBleStartScan = async () => {
+    if (!bleBridge) {
+      setBleError('当前设备或浏览器不支持蓝牙连接');
+      return;
+    }
+    setBleError(null);
+    try {
+      const perm = await bleBridge.requestPermissions();
+      if (perm === 'denied') {
+        setBleError('请先在系统设置中授予蓝牙权限');
+        return;
+      }
+      const avail = await bleBridge.checkAvailability();
+      if (!avail.supported || !avail.bluetoothEnabled) {
+        setBleError(avail.errorMessage || '请先开启手机蓝牙');
+        return;
+      }
+      setBleDiscoveredDevices([]);
+      setBleScaleScanning(true);
+      await bleBridge.startScan(12000);
+    } catch (err) {
+      setBleScaleScanning(false);
+      setBleError(err instanceof Error && err.message ? err.message : '蓝牙扫描失败');
+    }
+  };
+
+  const handleBleStopScan = async () => {
+    setBleScaleScanning(false);
+    await bleBridge?.stopScan().catch(() => {});
+  };
+
+  const handleBleSelectDevice = async (dev: BleDiscoveredDevice) => {
+    if (!bleBridge) return;
+    setBleError(null);
+    handleUpdateBleSettings({
+      pairedDeviceId: dev.deviceId,
+      pairedDeviceName: dev.name || '智能体脂秤',
+    });
+    setBleScaleScanning(false);
+    try {
+      await bleBridge.stopScan().catch(() => {});
+      await bleBridge.connect(dev.deviceId);
+    } catch (err) {
+      setBleError(err instanceof Error && err.message ? err.message : '连接体脂秤失败');
+    }
+  };
+
+  const handleBleConnectPaired = async () => {
+    if (!bleBridge || !bleScaleSettings.pairedDeviceId) return;
+    setBleError(null);
+    try {
+      const perm = await bleBridge.requestPermissions();
+      if (perm === 'denied') {
+        setBleError('请先在系统设置中授予蓝牙权限');
+        return;
+      }
+      await bleBridge.connect(bleScaleSettings.pairedDeviceId);
+    } catch (err) {
+      setBleError(err instanceof Error && err.message ? err.message : '连接体脂秤失败');
+    }
+  };
+
+  const handleBleDisconnect = async () => {
+    await bleBridge?.disconnect().catch(() => {});
+    setBleScaleConnState('disconnected');
+  };
+
+  const handleBleUnpair = async () => {
+    await bleBridge?.stopAutoWatch().catch(() => {});
+    await bleBridge?.disconnect().catch(() => {});
+    setBleScaleConnState('idle');
+    setBleLiveWeightKg(null);
+    setBleLatestPreview(null);
+    handleUpdateBleSettings({
+      pairedDeviceId: undefined,
+      pairedDeviceName: undefined,
+    });
   };
 
   const handleAddWaterEntry = (entry: AddWaterEntryInput) => {
@@ -911,11 +1339,12 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSaveBodyMetric = (updated: DailyBodyMetric) => {
+  const handleSaveBodyMetric = useCallback((updated: DailyBodyMetric) => {
+    const todayKey = clockRef.current.dateStr;
     setState((prev) => ({
       ...prev,
       profile:
-        updated.date === clock.dateStr
+        updated.date === todayKey
           ? {
               ...prev.profile,
               weightKg: updated.weightKg ?? prev.profile.weightKg,
@@ -925,21 +1354,27 @@ export const App: React.FC = () => {
           : prev.profile,
       bodyMetrics: { ...prev.bodyMetrics, [updated.date]: updated },
     }));
-  };
+  }, []);
 
   const resolveSensorSteps = (m: DailyBodyMetric): number =>
     Math.max(m.sensorSteps ?? 0, m.steps ?? 0);
 
   const effectiveDaySteps = resolveSensorSteps(dayMetric);
 
-  const applySensorStepDelta = (deltaSteps: number) => {
+  const applySensorStepDelta = (deltaSteps: number, fromCompensation = false) => {
     if (deltaSteps <= 0) return;
+    let effectiveDelta = deltaSteps;
+    if (!fromCompensation && fusionEngineRef.current && latestStateRef.current.profile.stepLocationSettings?.enabled) {
+      const filtered = fusionEngineRef.current.onHardwareStepDelta(deltaSteps, Date.now());
+      effectiveDelta = filtered.acceptedDelta;
+      if (effectiveDelta <= 0) return;
+    }
     setState((prev) => {
       const live = getCountryClockInfo(prev.profile.countryCode, new Date());
       const todayKey = live.dateStr;
       const nowStr = live.timeStr;
       const ex = prev.bodyMetrics[todayKey] ?? { date: todayKey, waterMl: 0 };
-      const nextSteps = Math.min(200000, resolveSensorSteps(ex) + deltaSteps);
+      const nextSteps = Math.min(200000, resolveSensorSteps(ex) + effectiveDelta);
       const nextState: AppState = {
         ...prev,
         bodyMetrics: {
@@ -986,6 +1421,160 @@ export const App: React.FC = () => {
     }
   };
 
+  const stepLocationSettings: StepLocationSettings =
+    state.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS;
+
+  // 精准定位与计步融合追踪
+  useEffect(() => {
+    if (!locationBridge || !stepLocationSettings.enabled) {
+      setLocationMotionMode('stationary');
+      setLocationAccuracyM(null);
+      void locationBridge?.stopTracking().catch(() => {});
+      return;
+    }
+
+    let disposed = false;
+    let detachTracking: (() => void) | undefined;
+
+    void (async () => {
+      try {
+        const perm = await locationBridge.checkPermission();
+        if (disposed) return;
+        setLocationPermState(perm.permissionState);
+        setLocationAccuracyLevel(perm.accuracyLevel);
+        if (perm.permissionState !== 'granted') {
+          setLocationError('未获得定位权限，请在系统设置中允许精准定位');
+          return;
+        }
+        if (!perm.locationEnabled) {
+          setLocationError('请先开启手机定位服务');
+          return;
+        }
+        if (perm.accuracyLevel === 'approximate') {
+          setLocationError('当前仅获大致定位，请在系统设置中开启精准定位');
+        } else {
+          setLocationError(null);
+        }
+
+        const cleanup = await locationBridge.startTracking(
+          (ev) => {
+            if (disposed || !fusionEngineRef.current) return;
+            if (ev.accuracyLevel) setLocationAccuracyLevel(ev.accuracyLevel);
+            const fb = fusionEngineRef.current.onLocationFix({
+              latitude: ev.latitude,
+              longitude: ev.longitude,
+              accuracyM: ev.accuracyM,
+              speedMps: ev.speedMps,
+              timestampMs: ev.timestampMs,
+              provider: ev.provider,
+            });
+            setLocationMotionMode(
+              ev.vehicleSuppressed ? 'vehicle_suppressed' : fb.motionMode
+            );
+            setLocationAccuracyM(Number.isFinite(fb.accuracyM) ? fb.accuracyM : null);
+
+            if (fb.compensatedDelta > 0) {
+              applySensorStepDelta(fb.compensatedDelta, true);
+              void pedometerRef.current?.addCompensatedSteps?.(fb.compensatedDelta);
+            }
+
+            if (fb.strideUpdated) {
+              const savedStride =
+                latestStateRef.current.profile.stepLocationSettings?.calibratedStrideM;
+              if (
+                savedStride === undefined ||
+                Math.abs(fb.calibratedStrideM - savedStride) >= 0.015
+              ) {
+                setState((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    stepLocationSettings: {
+                      ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
+                      enabled: true,
+                      calibratedStrideM: fb.calibratedStrideM,
+                      calibrationSamples: fb.calibrationSamples,
+                      lastCalibratedAtMs: Date.now(),
+                    },
+                  },
+                }));
+              }
+            }
+          },
+          (errMsg) => {
+            if (!disposed) setLocationError(errMsg);
+          }
+        );
+        if (disposed) {
+          cleanup();
+        } else {
+          detachTracking = cleanup;
+        }
+      } catch (err) {
+        if (!disposed) {
+          setLocationError(
+            err instanceof Error && err.message ? err.message : '当前设备无法开启精准定位'
+          );
+        }
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      detachTracking?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locationBridge, stepLocationSettings.enabled]);
+
+  const handleToggleStepLocation = async (enable: boolean) => {
+    if (!enable) {
+      setLocationError(null);
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          stepLocationSettings: {
+            ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
+            enabled: false,
+          },
+        },
+      }));
+      await locationBridge?.stopTracking().catch(() => {});
+      return;
+    }
+
+    if (!locationBridge) {
+      setLocationError('当前设备或浏览器不支持定位服务');
+      return;
+    }
+
+    setLocationError(null);
+    const perm = await locationBridge.requestPrecisePermission();
+    setLocationPermState(perm.permissionState);
+    setLocationAccuracyLevel(perm.accuracyLevel);
+    if (perm.permissionState === 'denied') {
+      setLocationError('未获得定位权限，请在系统设置中允许精准定位');
+      return;
+    }
+    if (!perm.locationEnabled) {
+      setLocationError('请先开启手机定位服务');
+      return;
+    }
+    if (perm.accuracyLevel === 'approximate') {
+      setLocationError('当前仅获大致定位，请在系统设置中开启精准定位');
+    }
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        stepLocationSettings: {
+          ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
+          enabled: true,
+        },
+      },
+    }));
+  };
+
   const applyNativeDailySteps = (dailySteps: Record<string, number>) => {
     if (!dailySteps || Object.keys(dailySteps).length === 0) return;
     setState((prev) => {
@@ -996,6 +1585,17 @@ export const App: React.FC = () => {
         live.timeStr
       );
       if (nextMetrics === prev.bodyMetrics) return prev;
+      const todayPrev = prev.bodyMetrics[live.dateStr];
+      const todayNext = nextMetrics[live.dateStr];
+      const todayNativeDelta =
+        (todayNext?.steps ?? 0) - (todayPrev?.steps ?? 0);
+      if (
+        todayNativeDelta > 0 &&
+        fusionEngineRef.current &&
+        prev.profile.stepLocationSettings?.enabled
+      ) {
+        fusionEngineRef.current.onHardwareStepDelta(todayNativeDelta, Date.now());
+      }
       const nextState: AppState = {
         ...prev,
         bodyMetrics: nextMetrics,
@@ -1137,12 +1737,73 @@ export const App: React.FC = () => {
     }));
   };
 
+  const mealStatusContext = useMemo(() => {
+    const isToday = selectedDate === clock.dateStr;
+    const logged = new Set(dayFoods.map((f) => f.mealType));
+    const coreMeals = countryStd.meals.filter((w) => w.meal !== 'late_night');
+    const wakeMin = parseTimeStrToMinutes(sleepSchedule.wakeTimeStr);
+    const brunchCoveredLunch = isBreakfastBrunchCoveringLunch(state.profile.countryCode, dayFoods);
+
+    const missedMeals = (isToday ? clock.passedCoreMeals : coreMeals)
+      .filter((w) => {
+        if (logged.has(w.meal)) return false;
+        if (
+          isToday &&
+          w.meal === 'breakfast' &&
+          wakeMin !== null &&
+          clock.minutesOfDay <= wakeMin + 180
+        ) {
+          return false;
+        }
+        if (w.meal === 'lunch' && brunchCoveredLunch) {
+          return false;
+        }
+        return true;
+      })
+      .map((w) => ({ meal: w.meal, label: w.label }));
+
+    const activeMeal: MealType | null = isToday
+      ? smartCurrentMeal.mealType ?? clock.activeMealWindow?.meal ?? null
+      : null;
+    const activeLabel =
+      smartCurrentMeal.subLabel &&
+      (smartCurrentMeal.mealType === 'breakfast' || smartCurrentMeal.mealType === 'snack')
+        ? smartCurrentMeal.subLabel
+        : smartCurrentMeal.label;
+    const activeMealWindow =
+      activeMeal !== null
+        ? {
+            meal: activeMeal,
+            label: activeLabel,
+            logged: activeMeal !== 'snack' ? logged.has(activeMeal) : false,
+          }
+        : null;
+
+    return { missedMeals, activeMealWindow };
+  }, [
+    selectedDate,
+    clock.dateStr,
+    clock.passedCoreMeals,
+    clock.minutesOfDay,
+    clock.activeMealWindow,
+    dayFoods,
+    countryStd.meals,
+    sleepSchedule.wakeTimeStr,
+    state.profile.countryCode,
+    smartCurrentMeal,
+  ]);
+
   const layoutProps = {
     todayStr: clock.dateStr,
     selectedDate,
     onChangeDate: setSelectedDate,
     onOpenDateJump: () => setDateJumpOpen(true),
+    countryCode: state.profile.countryCode,
     countryName: countryStd.name,
+    clockTimeStr: clock.timeStr,
+    activeMealWindow: mealStatusContext.activeMealWindow,
+    missedMeals: mealStatusContext.missedMeals,
+    currentSlotCarb: mealCarbStatuses[smartCurrentMeal.mealType],
     targets,
     lateNightAdvice,
     customCupMl: state.profile.customWaterCupMl,
@@ -1154,6 +1815,9 @@ export const App: React.FC = () => {
     onChangeWaterDelta: handleChangeWaterDelta,
     onOpenWaterModal: () => setWaterModalOpen(true),
     onOpenSleepModal: () => openSleepModal(),
+    onOpenSleepModalTab: (tab?: SleepPanelTab) => openSleepModal(tab),
+    onQuickStartSleep: handleQuickStartSleep,
+    onQuickCompletePendingSleep: handleQuickCompletePendingSleep,
     onOpenStepsModal: () => setStepsModalOpen(true),
     onOpenToiletModal: () => setToiletModalOpen(true),
     onEditFood: (entry: FoodLogEntry) => setEditingFood(entry),
@@ -1167,53 +1831,26 @@ export const App: React.FC = () => {
   };
 
   const renderHomeByLayout = () => {
-    const view = (() => {
-      switch (layoutId) {
-        case 'aura_ring':
-          return <AuraRingLayout {...layoutProps} />;
-        case 'sand_bento':
-          return <SandBentoLayout {...layoutProps} />;
-        case 'side_rail':
-          return <SideRailLayout {...layoutProps} />;
-        case 'top_deck':
-          return <TopDeckLayout {...layoutProps} />;
-        case 'mocha_ledger':
-          return <MochaLedgerLayout {...layoutProps} />;
-        case 'carbon_focus':
-          return <CarbonFocusLayout {...layoutProps} />;
-        case 'horizon_split':
-          return <HorizonSplitLayout {...layoutProps} />;
-        case 'card_stack':
-          return <CardStackLayout {...layoutProps} />;
-        case 'zen_list':
-          return <ZenListLayout {...layoutProps} />;
-      }
-    })();
-
-    return (
-      <div className="space-y-3">
-        <MealClockBanner
-          countryCode={state.profile.countryCode}
-          clock={clock}
-          selectedDate={selectedDate}
-          dayFoods={dayFoods}
-          dayMetric={dayMetric}
-          pendingSleep={state.pendingSleep}
-          sleepSchedule={sleepSchedule}
-          currentSlotCarb={mealCarbStatuses[smartCurrentMeal.mealType]}
-          onQuickLogMeal={(meal) => openDietModal('search', meal)}
-          onQuickStartSleep={handleQuickStartSleep}
-          onQuickCompletePendingSleep={handleQuickCompletePendingSleep}
-          onOpenSleepModal={() => openSleepModal()}
-        />
-        {view}
-        <DailyExerciseSummaryBar
-          recommendation={dailyExerciseRec}
-          hasAi={hasConfiguredAiModel(state.profile.visionSettings)}
-          onOpenDetail={() => setExerciseRecModalOpen(true)}
-        />
-      </div>
-    );
+    switch (layoutId) {
+      case 'aura_ring':
+        return <AuraRingLayout {...layoutProps} />;
+      case 'sand_bento':
+        return <SandBentoLayout {...layoutProps} />;
+      case 'side_rail':
+        return <SideRailLayout {...layoutProps} />;
+      case 'top_deck':
+        return <TopDeckLayout {...layoutProps} />;
+      case 'mocha_ledger':
+        return <MochaLedgerLayout {...layoutProps} />;
+      case 'carbon_focus':
+        return <CarbonFocusLayout {...layoutProps} />;
+      case 'horizon_split':
+        return <HorizonSplitLayout {...layoutProps} />;
+      case 'card_stack':
+        return <CardStackLayout {...layoutProps} />;
+      case 'zen_list':
+        return <ZenListLayout {...layoutProps} />;
+    }
   };
 
   const renderPane = (tab: AppView, isActive: boolean) => {
@@ -1221,11 +1858,13 @@ export const App: React.FC = () => {
     if (tab === 'diet') {
       return (
         <DietSectionView
+          layoutId={layoutId}
           countryCode={state.profile.countryCode}
           dayFoods={dayFoods}
           targets={targets}
           mealCarbStatuses={mealCarbStatuses}
           lateNightAdvice={lateNightAdvice}
+          missedMeals={mealStatusContext.missedMeals}
           onEditFood={setEditingFood}
           onDeleteFood={layoutProps.onDeleteFood}
           onOpenDietModal={openDietModal}
@@ -1239,6 +1878,7 @@ export const App: React.FC = () => {
     if (tab === 'exercise') {
       return (
         <ExerciseSectionView
+          layoutId={layoutId}
           profile={state.profile}
           targets={targets}
           dayFoods={dayFoods}
@@ -1262,6 +1902,7 @@ export const App: React.FC = () => {
     if (tab === 'trends') {
       return (
         <TrendsTab
+          isActive={isActive}
           layoutId={layoutId}
           profile={state.profile}
           todayStr={clock.dateStr}
@@ -1271,14 +1912,13 @@ export const App: React.FC = () => {
           bodyMetrics={state.bodyMetrics}
           targets={targets}
           lateNightAdvice={lateNightAdvice}
-          onOpenSleepModal={() => openSleepModal()}
-          onOpenStepsModal={() => setStepsModalOpen(true)}
-          onOpenToiletModal={() => setToiletModalOpen(true)}
+          onOpenSleepModal={handleOpenSleepModalDefault}
+          onOpenStepsModal={handleOpenStepsModal}
+          onOpenToiletModal={handleOpenToiletModal}
+          onOpenDietModal={openDietModal}
+          onDeleteScaleEntry={handleDeleteScaleEntry}
           onSaveBodyMetric={handleSaveBodyMetric}
-          onJumpToDate={(dateStr) => {
-            setSelectedDate(dateStr);
-            setActiveView('home');
-          }}
+          onJumpToDate={handleJumpToDateFromTrends}
         />
       );
     }
@@ -1290,6 +1930,7 @@ export const App: React.FC = () => {
         onConsumeAutoFocusAi={() => setSettingsAutoFocusAi(false)}
         onUpdateProfile={(profile: UserProfile) => setState((prev) => ({ ...prev, profile }))}
         onImportState={(next) => setState(next)}
+        onOpenBleScaleModal={handleOpenBleScaleModal}
         onResetAllLogs={() => {
           const fresh = clearAllAppStorage();
           viewScrollMapRef.current = {};
@@ -1547,37 +2188,15 @@ export const App: React.FC = () => {
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
           trackingError={stepTrackingError}
+          locationEnabled={stepLocationSettings.enabled && locationPermState === 'granted'}
+          locationAccuracyLevel={locationAccuracyLevel}
+          locationMotionMode={locationMotionMode}
+          locationAccuracyM={locationAccuracyM}
+          calibratedStrideM={stepLocationSettings.calibratedStrideM}
+          locationError={locationError}
+          onToggleLocation={(next) => void handleToggleStepLocation(next)}
           onCalibrateSteps={handleCalibrateDaySteps}
           onClose={() => setStepsModalOpen(false)}
-        />
-      )}
-      {exerciseRecModalOpen && (
-        <DailyExerciseRecommendationModal
-          isOpen={exerciseRecModalOpen}
-          recommendation={dailyExerciseRec}
-          profile={state.profile}
-          targets={targets}
-          dayFoods={dayFoods}
-          dayExercises={dayExercises}
-          hasUserData={hasAnyUserData}
-          onOpenDietModal={() => {
-            setExerciseRecModalOpen(false);
-            openDietModal('search');
-          }}
-          onOpenStepsModal={() => {
-            setExerciseRecModalOpen(false);
-            setStepsModalOpen(true);
-          }}
-          onOpenExerciseModal={() => {
-            setExerciseRecModalOpen(false);
-            setExerciseModalOpen(true);
-          }}
-          onOpenWaterModal={() => {
-            setExerciseRecModalOpen(false);
-            setWaterModalOpen(true);
-          }}
-          onOpenSettings={openSettingsForAi}
-          onClose={() => setExerciseRecModalOpen(false)}
         />
       )}
       {toiletModalOpen && (
@@ -1597,33 +2216,136 @@ export const App: React.FC = () => {
           onClose={() => setToiletModalOpen(false)}
         />
       )}
+      {bleScaleModalOpen && (
+        <BleScaleModal
+          isOpen={bleScaleModalOpen}
+          supported={Boolean(bleBridge)}
+          settings={bleScaleSettings}
+          connectionState={bleScaleConnState}
+          isScanning={bleScaleScanning}
+          discoveredDevices={bleDiscoveredDevices}
+          liveWeightKg={bleLiveWeightKg}
+          latestPreview={bleLatestPreview}
+          todayScaleLogs={state.bodyMetrics[clock.dateStr]?.scaleLogs ?? []}
+          errorMessage={bleError}
+          onStartScan={() => void handleBleStartScan()}
+          onStopScan={() => void handleBleStopScan()}
+          onSelectDevice={(dev) => void handleBleSelectDevice(dev)}
+          onConnectPaired={() => void handleBleConnectPaired()}
+          onDisconnect={() => void handleBleDisconnect()}
+          onUnpair={() => void handleBleUnpair()}
+          onUpdateSettings={handleUpdateBleSettings}
+          onSavePreview={() => {
+            if (!bleLatestPreview) return;
+            commitScaleEntry(bleLatestPreview, clock.dateStr, true);
+            setBleLatestPreview(null);
+            setPendingScaleConfirm(null);
+          }}
+          onDeleteScaleLog={(entryId) => handleDeleteScaleEntry(clock.dateStr, entryId)}
+          onClose={() => {
+            setBleScaleModalOpen(false);
+            if (bleScaleScanning) void handleBleStopScan();
+          }}
+        />
+      )}
+      {pendingScaleConfirm && (
+        <div
+          className="fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5.25rem)' }}
+        >
+          <div className="pointer-events-auto t-modal-glass rounded-2xl px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2.5 text-xs font-bold tabular-nums w-full max-w-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <Scale className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
+              <div className="min-w-0">
+                <div className="font-black truncate">{pendingScaleConfirm.weightKg} kg</div>
+                <div className="text-[10px] opacity-65 truncate">
+                  {pendingScaleConfirm.bodyFatPct !== undefined
+                    ? `体脂 ${pendingScaleConfirm.bodyFatPct}%`
+                    : ''}
+                  {pendingScaleConfirm.bodyFatPct !== undefined &&
+                  pendingScaleConfirm.bmi !== undefined
+                    ? ' · '
+                    : ''}
+                  {pendingScaleConfirm.bmi !== undefined
+                    ? `BMI ${pendingScaleConfirm.bmi}`
+                    : pendingScaleConfirm.time}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingScaleConfirm(null)}
+                className="px-2.5 py-1.5 rounded-full t-card-muted text-[11px] font-bold active:scale-95 transition"
+              >
+                忽略
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingScaleConfirm;
+                  setPendingScaleConfirm(null);
+                  setBleLatestPreview(null);
+                  commitScaleEntry(target, clock.dateStr, true);
+                }}
+                className="px-3 py-1.5 rounded-full t-btn-accent text-[11px] font-bold active:scale-95 transition"
+              >
+                记录
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {scaleToast && !pendingScaleConfirm && (
+        <div
+          className="fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5.25rem)' }}
+        >
+          <div className="pointer-events-auto t-modal-glass rounded-full px-3.5 py-2 shadow-lg flex items-center gap-2.5 text-xs font-bold tabular-nums max-w-full">
+            <Scale className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
+            <span className="truncate">{scaleToast.message}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const { date, entryId } = scaleToast;
+                dismissScaleToast();
+                handleDeleteScaleEntry(date, entryId);
+              }}
+              className="px-2 py-0.5 rounded-full t-card-muted text-[11px] font-bold shrink-0 active:scale-95 transition"
+              style={{ color: 'var(--t-danger)' }}
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 
-  // 架构 3：纵轴画廊（点击=左侧磁吸冲刺+竖锚绽放，滑动=120Hz 垂直电梯井升降）
+  // 架构 3：云卷长廊（右下角悬浮云卷折叠胶囊，底部 80% 完全通透）
   if (layoutId === 'side_rail') {
     return (
       <div
         style={themeStyle}
         data-theme-mode={colorTheme.isDark ? 'dark' : 'light'}
-        className="t-page h-[100dvh] w-full overflow-hidden flex justify-center"
+        className="t-page h-[100dvh] w-full overflow-hidden flex flex-col items-center"
       >
         <div className="w-full max-w-lg h-full relative overflow-hidden">
-          <SideRailNav
-            activeView={activeView}
-            navAnim={navAnim}
-            swipeProgressListenerRef={navSwipeProgressRef}
-            onSelectView={(v) => navigateView(v, 'tap')}
-            onOpenCamera={() => openDietModal('scan')}
-          />
           <SwipeablePager
             tabs={pagerTabs}
             activeTab={activeView}
             onChangeTab={navigateView}
             swipeProgressListenerRef={navSwipeProgressRef}
             savedScrollMap={viewScrollMapRef}
-            paneInnerClassName="pl-[68px] pr-3.5 scroll-pad-no-header safe-bottom"
+            paneInnerClassName="px-5 scroll-pad-no-header scroll-pad-bottom-float"
             renderPane={renderPane}
+          />
+          <SideRailNav
+            activeView={activeView}
+            navAnim={navAnim}
+            swipeProgressListenerRef={navSwipeProgressRef}
+            onSelectView={(v) => navigateView(v, 'tap')}
+            onOpenCamera={() => openDietModal('scan')}
           />
         </div>
         {modals}
@@ -1647,7 +2369,7 @@ export const App: React.FC = () => {
             onChangeTab={navigateView}
             swipeProgressListenerRef={navSwipeProgressRef}
             savedScrollMap={viewScrollMapRef}
-            paneInnerClassName="px-4 scroll-pad-no-header scroll-pad-bottom-float"
+            paneInnerClassName="px-5 scroll-pad-no-header scroll-pad-bottom-float"
             renderPane={renderPane}
           />
           <MochaPulseBottomNav
@@ -1685,7 +2407,7 @@ export const App: React.FC = () => {
             onChangeTab={navigateView}
             swipeProgressListenerRef={navSwipeProgressRef}
             savedScrollMap={viewScrollMapRef}
-            paneInnerClassName="px-4 scroll-pad-top-header-slim safe-bottom"
+            paneInnerClassName="px-5 scroll-pad-top-header-slim scroll-pad-bottom-open"
             renderPane={renderPane}
           />
         </div>
@@ -1703,7 +2425,7 @@ export const App: React.FC = () => {
 
   // 顶栏中文与底栏中文严格互斥：
   // 暖砂律动 / 素简清单 的底栏含中文标签，因此顶部栏位无中文（隐藏冗余顶栏）；
-  // 层境浮坞 / 暮灰四环 / 灵动双栏 / 表盘矩阵 的顶栏含中文标题（高度统一为 h-10），底栏全部为纯图标无中文。
+  // 层境浮坞 / 晶格浮舱 / 灵动双栏 / 折纸画册 的顶栏含中文标题（高度统一为 h-10），底栏全部为纯图标无中文。
   const bottomTabHasChinese = layoutId === 'sand_bento' || layoutId === 'zen_list';
 
   const scrollBottomPadClass =
@@ -1794,7 +2516,7 @@ export const App: React.FC = () => {
           onChangeTab={navigateView}
           swipeProgressListenerRef={navSwipeProgressRef}
           savedScrollMap={viewScrollMapRef}
-          paneInnerClassName={`px-4 ${
+          paneInnerClassName={`px-5 ${
             bottomTabHasChinese ? 'scroll-pad-no-header' : 'scroll-pad-top-header-slim'
           } ${scrollBottomPadClass}`}
           renderPane={renderPane}
@@ -1832,7 +2554,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* 8 · 表盘矩阵 */}
+        {/* 8 · 折纸画册 */}
         {layoutId === 'card_stack' && (
           <CardStackBottomNav
             activeView={activeView}
@@ -1842,7 +2564,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* 6 · 暮灰四环 */}
+        {/* 6 · 晶格浮舱 */}
         {layoutId === 'carbon_focus' && (
           <CarbonFocusBottomNav
             activeView={activeView}

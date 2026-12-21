@@ -208,7 +208,7 @@ export function SegmentedControl<T extends string | number>({
           transition: thumb.animated
             ? 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1), width 280ms cubic-bezier(0.32, 0.72, 0, 1), height 280ms cubic-bezier(0.32, 0.72, 0, 1)'
             : 'none',
-          willChange: 'transform, width',
+          willChange: thumb.animated ? 'transform' : 'auto',
         }}
       />
       {options.map((opt, idx) => {

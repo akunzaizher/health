@@ -742,3 +742,108 @@ test('resolveTopSleepPillState selects 1-tap wake/end-nap/bedtime actions and da
   assert.equal(recordedBoth.tone, 'recorded');
   assert.equal(recordedBoth.label, '7.5h·小睡20分');
 });
+
+test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while sanitizing invalid values', () => {
+  const initial = createInitialState();
+  assert.deepEqual(initial.profile.bleScaleSettings, {
+    protocolId: 'auto',
+    autoListen: true,
+    recordMode: 'confirm',
+    anomalyGuardKg: 5,
+  });
+
+  const normalized = normalizeAppState({
+    version: 10,
+    profile: {
+      ...initial.profile,
+      bleScaleSettings: {
+        pairedDeviceId: 'AA:BB:CC:DD:EE:FF',
+        pairedDeviceName: 'AFU-WL-TZ-A1',
+        protocolId: 'afu_welland',
+        autoListen: false,
+        recordMode: 'auto',
+        anomalyGuardKg: 4,
+      },
+    },
+    bodyMetrics: {
+      '2026-12-21': {
+        date: '2026-12-21',
+        waterMl: 0,
+        weightKg: 68.4,
+        scaleLogs: [
+          {
+            id: 'sc-bad',
+            time: '07:00',
+            recordedAtMs: 500,
+            weightKg: 999,
+            source: 'ble_scale',
+          },
+          {
+            id: 'sc-1',
+            time: '07:30',
+            recordedAtMs: 1000,
+            weightKg: 68.4,
+            bodyFatPct: 19.1,
+            bmi: 22.3,
+            impedanceOhm: 510,
+            deviceName: 'AFU-WL-TZ-A1',
+            source: 'ble_scale',
+          },
+        ],
+      },
+    },
+  });
+
+  assert.deepEqual(normalized.profile.bleScaleSettings, {
+    pairedDeviceId: 'AA:BB:CC:DD:EE:FF',
+    pairedDeviceName: 'AFU-WL-TZ-A1',
+    protocolId: 'afu_welland',
+    autoListen: false,
+    recordMode: 'auto',
+    anomalyGuardKg: 4,
+  });
+  const logs = normalized.bodyMetrics['2026-12-21'].scaleLogs;
+  assert.equal(logs?.length, 1);
+  assert.equal(logs?.[0].id, 'sc-1');
+  assert.equal(logs?.[0].weightKg, 68.4);
+  assert.equal(logs?.[0].impedanceOhm, 510);
+});
+
+test('normalizeAppState preserves valid stepLocationSettings and strips out-of-range stride', () => {
+  const initial = createInitialState();
+  assert.deepEqual(initial.profile.stepLocationSettings, { enabled: false });
+
+  const valid = normalizeAppState({
+    version: 10,
+    profile: {
+      ...initial.profile,
+      stepLocationSettings: {
+        enabled: true,
+        calibratedStrideM: 0.742,
+        calibrationSamples: 12,
+        lastCalibratedAtMs: 1_760_000_000_000,
+      },
+    },
+  });
+  assert.deepEqual(valid.profile.stepLocationSettings, {
+    enabled: true,
+    calibratedStrideM: 0.742,
+    calibrationSamples: 12,
+    lastCalibratedAtMs: 1_760_000_000_000,
+  });
+
+  const sanitized = normalizeAppState({
+    version: 10,
+    profile: {
+      ...initial.profile,
+      stepLocationSettings: {
+        enabled: true,
+        calibratedStrideM: 2.9,
+        calibrationSamples: -5,
+      },
+    },
+  });
+  assert.deepEqual(sanitized.profile.stepLocationSettings, {
+    enabled: true,
+  });
+});

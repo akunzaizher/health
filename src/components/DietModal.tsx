@@ -14,6 +14,7 @@ import {
   Settings,
   Shield,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -67,9 +68,22 @@ import {
   searchFoodNutritionWithAI,
 } from '../services/visionService';
 import {
+  FOOD_PHOTOS_CHANGED_EVENT,
+  clearAllFoodPhotos,
+  deleteFoodPhotoRecord,
+  formatPhotoRemainingLabel,
+  getFoodPhotoDataUrl,
+  listActiveFoodPhotos,
+  revokeFoodPhotoPreviewUrls,
+  saveFoodPhotoRecord,
+  updateFoodPhotoRecord,
+  type ActiveFoodPhotoItem,
+} from '../services/foodPhotoStore';
+import {
   createLatestRequestGuard,
   ensureCatalogManifest,
   getCachedCatalogManifest,
+  isAllowedFoodItemByChineseBrand,
   searchCatalogAsync,
 } from '../services/foodCatalogLoader';
 import type { FoodCatalogManifest } from '../types/foodCatalog';
@@ -334,6 +348,10 @@ export const DietModal: React.FC<DietModalProps> = ({
   const albumRef = useRef<HTMLInputElement | null>(null);
   const [scanMode, setScanMode] = useState<PhotoScanMode>('auto');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
+  const [recentPhotos, setRecentPhotos] = useState<ActiveFoodPhotoItem[]>([]);
+  const [viewingPhoto, setViewingPhoto] = useState<ActiveFoodPhotoItem | null>(null);
+  const recentPhotoUrlsRef = useRef<string[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<PhotoRecognitionResult | null>(null);
@@ -370,6 +388,42 @@ export const DietModal: React.FC<DietModalProps> = ({
     }
     setCameraScanning(false);
   };
+
+  const refreshRecentPhotos = React.useCallback(async () => {
+    try {
+      const list = await listActiveFoodPhotos();
+      const prevUrls = recentPhotoUrlsRef.current;
+      recentPhotoUrlsRef.current = list.map((it) => it.previewUrl);
+      setRecentPhotos(list);
+      setViewingPhoto((cur) => (cur ? list.find((it) => it.id === cur.id) ?? null : null));
+      if (prevUrls.length > 0) {
+        window.setTimeout(() => revokeFoodPhotoPreviewUrls(prevUrls), 80);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || mode !== 'scan') return;
+    void refreshRecentPhotos();
+    const onPhotosChanged = () => {
+      void refreshRecentPhotos();
+    };
+    window.addEventListener(FOOD_PHOTOS_CHANGED_EVENT, onPhotosChanged);
+    return () => {
+      window.removeEventListener(FOOD_PHOTOS_CHANGED_EVENT, onPhotosChanged);
+    };
+  }, [isOpen, mode, refreshRecentPhotos]);
+
+  useEffect(() => {
+    return () => {
+      if (recentPhotoUrlsRef.current.length > 0) {
+        revokeFoodPhotoPreviewUrls(recentPhotoUrlsRef.current);
+        recentPhotoUrlsRef.current = [];
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen || !barcodePanelOpen) {
@@ -480,11 +534,13 @@ export const DietModal: React.FC<DietModalProps> = ({
   const localMatches = useMemo(() => {
     const q = deferredQuery.trim();
     if (!q) return dynamicSuggestions.map((d) => d.item);
-    if (shardSearchState.query === q && shardSearchState.items.length > 0) {
-      return shardSearchState.items;
-    }
-    return fuzzySearchFoods(q, scopedPool);
-  }, [dynamicSuggestions, scopedPool, deferredQuery, shardSearchState]);
+    const customIdSet = new Set(customFoods.map((f) => f.id));
+    const raw =
+      shardSearchState.query === q && shardSearchState.items.length > 0
+        ? shardSearchState.items
+        : fuzzySearchFoods(q, scopedPool);
+    return raw.filter((item) => isAllowedFoodItemByChineseBrand(item, customIdSet));
+  }, [dynamicSuggestions, scopedPool, deferredQuery, shardSearchState, customFoods]);
 
   const frequentTopId =
     !deferredQuery.trim() && dynamicSuggestions[0]?.isFrequent ? dynamicSuggestions[0].item.id : null;
@@ -662,7 +718,10 @@ export const DietModal: React.FC<DietModalProps> = ({
     setActiveSearchBrandView(null);
     setSearchBrandQuery('');
     setImportSelectedToLib(false);
+    setActiveNumField(null);
     setScanResult(null);
+    setPreviewUrl(null);
+    setActivePhotoId(null);
     setAiSearchResults([]);
     setEditingAiId(null);
     setAiQueryError(null);
@@ -874,12 +933,37 @@ export const DietModal: React.FC<DietModalProps> = ({
     setScanError(null);
     setVisionUnsupportedHit(false);
     setIsAnalyzing(true);
+    let savedPhotoId: string | null = null;
     try {
       // 端侧统一缩放至长边 <= 768px、JPEG 75%，并由 Canvas 自动剥离 EXIF 隐私信息
       const dataUrl = await compressImageToDataUrl(file, 768, 0.75);
       setPreviewUrl(dataUrl);
+      try {
+        const saved = await saveFoodPhotoRecord({
+          dataUrl,
+          meta: {
+            date: selectedDate,
+            time: logTime || currentTimeStr,
+            mealType,
+            scanMode,
+          },
+        });
+        savedPhotoId = saved.id;
+        setActivePhotoId(saved.id);
+      } catch {
+        setActivePhotoId(null);
+      }
       const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods, countryCode);
       applyPhotoResult(res);
+      if (savedPhotoId) {
+        const estScaled = scaleNutrition(res.per100g, Math.max(1, Math.round(res.estimatedGrams || 100)));
+        void updateFoodPhotoRecord(savedPhotoId, {
+          recognizedName: res.name,
+          grams: Math.max(1, Math.round(res.estimatedGrams || 100)),
+          calories: estScaled.calories,
+          recognitionResult: res,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '识别失败';
       if (msg === 'NO_VISION_SUPPORT') {
@@ -889,6 +973,63 @@ export const DietModal: React.FC<DietModalProps> = ({
       }
     } finally {
       setIsAnalyzing(false);
+    }
+  };
+
+  const handleReusePhotoRecord = (photo: ActiveFoodPhotoItem) => {
+    if (!photo.recognitionResult) return;
+    setViewingPhoto(null);
+    setScanError(null);
+    setVisionUnsupportedHit(false);
+    setActivePhotoId(photo.id);
+    setPreviewUrl(photo.previewUrl);
+    setScanMode(photo.scanMode);
+    applyPhotoResult(photo.recognitionResult);
+  };
+
+  const handleReanalyzePhotoRecord = async (photo: ActiveFoodPhotoItem) => {
+    setViewingPhoto(null);
+    setScanError(null);
+    setVisionUnsupportedHit(false);
+    setIsAnalyzing(true);
+    try {
+      const dataUrl = await getFoodPhotoDataUrl(photo.id);
+      if (!dataUrl) {
+        setScanError('照片已过期或被删除');
+        return;
+      }
+      setActivePhotoId(photo.id);
+      setPreviewUrl(dataUrl);
+      const res = await analyzeFoodPhoto(dataUrl, scanMode, visionSettings, customFoods, countryCode);
+      applyPhotoResult(res);
+      const estScaled = scaleNutrition(res.per100g, Math.max(1, Math.round(res.estimatedGrams || 100)));
+      void updateFoodPhotoRecord(photo.id, {
+        recognizedName: res.name,
+        grams: Math.max(1, Math.round(res.estimatedGrams || 100)),
+        calories: estScaled.calories,
+        recognitionResult: res,
+        scanMode,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '识别失败';
+      if (msg === 'NO_VISION_SUPPORT') {
+        setVisionUnsupportedHit(true);
+      } else {
+        setScanError(msg === 'NO_API_KEY' ? '尚未配置多模态 AI 模型' : msg);
+      }
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleDeletePhotoRecord = async (photoId: string) => {
+    await deleteFoodPhotoRecord(photoId);
+    if (activePhotoId === photoId) {
+      setActivePhotoId(null);
+      setPreviewUrl(null);
+    }
+    if (viewingPhoto?.id === photoId) {
+      setViewingPhoto(null);
     }
   };
 
@@ -970,14 +1111,32 @@ export const DietModal: React.FC<DietModalProps> = ({
       });
     }
 
+    const entryId = `food-${Date.now()}`;
+    const entryName = scanName.trim() || scanResult.name;
+    const linkedPhotoId = activePhotoId ?? undefined;
+    if (linkedPhotoId) {
+      void updateFoodPhotoRecord(linkedPhotoId, {
+        foodLogId: entryId,
+        recognizedName: entryName,
+        grams: g,
+        calories: s.calories,
+        recognitionResult: {
+          ...scanResult,
+          name: entryName,
+          per100g: editablePer100g,
+          estimatedGrams: g,
+        },
+      });
+    }
+
     commitEntries(
       [
         {
-          id: `food-${Date.now()}`,
+          id: entryId,
           date: selectedDate,
           time: logTime || currentTimeStr,
           mealType,
-          name: scanName.trim() || scanResult.name,
+          name: entryName,
           grams: g,
           per100g: editablePer100g,
           calories: s.calories,
@@ -986,6 +1145,7 @@ export const DietModal: React.FC<DietModalProps> = ({
           fat: s.fat,
           sodiumMg: s.sodiumMg,
           isSnack: scannedIsSnack || undefined,
+          photoId: linkedPhotoId,
           source,
         },
       ],
@@ -1042,22 +1202,21 @@ export const DietModal: React.FC<DietModalProps> = ({
           imeTarget !== null ? 'h-[90dvh] sm:h-[88dvh]' : 'h-[72dvh] sm:h-[76dvh]'
         } transition-[height] duration-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass`}
       >
-        {/* 顶区：标题 + 录入时间（自动推断餐点）+ 碳水配额 + 2模式（搜索寻食 / 拍照识食） */}
+        {/* 精简 3 行顶区：标题+时间+模式切换 / 5 餐分段 / 搜索框+单行碳水余额 */}
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-2 space-y-2 shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header pb-2 space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-extrabold shrink-0">记录餐食</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm font-extrabold shrink-0">记录餐食</span>
               <button
                 type="button"
                 onClick={handleOpenTimePicker}
-                className="inline-flex items-center gap-1 t-card-muted px-2.5 py-1 rounded-full text-xs font-bold tabular-nums active:scale-95 transition"
+                className="inline-flex items-center gap-1 t-card-muted px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums active:scale-95 transition shrink-0"
                 aria-label="选择食用时间"
               >
-                <Clock className="w-3.5 h-3.5 opacity-65 shrink-0" />
+                <Clock className="w-3 h-3 opacity-65 shrink-0" />
                 <span>{logTime}</span>
                 <span className="opacity-35">·</span>
                 <span style={{ color: 'var(--t-accent)' }}>
@@ -1067,13 +1226,41 @@ export const DietModal: React.FC<DietModalProps> = ({
                 </span>
                 <ChevronDown className="w-3 h-3 opacity-50 shrink-0" />
               </button>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = mode === 'scan' ? 'search' : 'scan';
+                  setMode(next);
+                  setImeTarget(null);
+                  if (next !== 'search') {
+                    setSelectedFood(null);
+                    setSelectedFlavor(null);
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold active:scale-95 transition ${
+                  mode === 'scan' ? 't-btn-accent' : 't-pill-soft'
+                }`}
+                aria-label={mode === 'scan' ? '切换为搜索寻食' : '切换为拍照识食'}
+              >
+                {mode === 'scan' ? (
+                  <>
+                    <Search className="w-3 h-3" /> 搜索
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-3 h-3" /> 拍照
+                  </>
+                )}
+              </button>
               {addedCount > 0 && (
                 <button
                   type="button"
                   onClick={onClose}
-                  className="text-xs font-bold px-3 py-1 rounded-full t-btn-accent flex items-center"
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-full t-btn-accent flex items-center"
                 >
-                  完成 ({addedCount})
+                  完成({addedCount})
                 </button>
               )}
             </div>
@@ -1089,38 +1276,10 @@ export const DietModal: React.FC<DietModalProps> = ({
             }}
           />
 
-          {/* 本餐碳水额度 */}
-          <div
-            className="px-3 py-2 rounded-2xl text-[11px] space-y-1 tabular-nums"
-            style={{
-              backgroundColor: currentSlotCarb.isOver
-                ? 'var(--t-danger-soft)'
-                : 'var(--t-accent-soft)',
-              color: currentSlotCarb.isOver ? 'var(--t-danger)' : 'var(--t-accent-soft-text)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 font-bold min-w-0 truncate">
-                {currentSlotCarb.isOver ? (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Shield className="w-3.5 h-3.5 shrink-0" />
-                )}
-                {currentSlotCarb.label}碳水 {currentSlotCarb.usedG} / {currentSlotCarb.maxSafeG}g
-                <span className="text-[10px] font-normal opacity-70">{currentSlotCarb.timeRange}</span>
-              </span>
-              <span className="font-bold shrink-0">
-                {currentSlotCarb.isOver
-                  ? `超出 ${round1(currentSlotCarb.usedG - currentSlotCarb.maxSafeG)}g`
-                  : `余 ${currentSlotCarb.remainingSafeG}g`}
-              </span>
-            </div>
-          </div>
-
           {/* 选中宵夜时展示月度宵夜参考 */}
           {mealType === 'late_night' && (
             <div
-              className="px-3 py-1.5 rounded-xl text-[10px] flex items-center justify-between tabular-nums t-card-muted"
+              className="px-2.5 py-1 rounded-xl text-[10px] flex items-center justify-between tabular-nums t-card-muted"
               style={{
                 color:
                   lateNightAdvice.usedNights >= lateNightAdvice.recommendedMaxNights
@@ -1129,56 +1288,15 @@ export const DietModal: React.FC<DietModalProps> = ({
               }}
             >
               <span>
-                本月宵夜 <b>{lateNightAdvice.usedNights} / {lateNightAdvice.recommendedMaxNights}</b> 次
+                本月宵夜 <b>{lateNightAdvice.usedNights}/{lateNightAdvice.recommendedMaxNights}</b> 次
               </span>
               <span>
                 {lateNightAdvice.usedNights >= lateNightAdvice.recommendedMaxNights
                   ? '本月推荐次数已用完'
-                  : `建议单次 ≤ ${lateNightAdvice.maxKcalPerNight} kcal`}
+                  : `单次 ≤ ${lateNightAdvice.maxKcalPerNight} kcal`}
               </span>
             </div>
           )}
-
-          {/* 2 模式分段切换：搜索寻食 / 拍照识食 */}
-          <SegmentedControl<'search' | 'scan'>
-            options={[
-              {
-                value: 'search',
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <Search className="w-3.5 h-3.5" />
-                    <span>搜索寻食</span>
-                  </span>
-                ),
-              },
-              {
-                value: 'scan',
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>拍照识食</span>
-                  </span>
-                ),
-              },
-            ]}
-            value={mode}
-            onChange={(k) => {
-              setMode(k);
-              setImeTarget(null);
-              if (k !== 'search') {
-                setSelectedFood(null);
-                setSelectedFlavor(null);
-              }
-            }}
-            surface="muted"
-            fullWidth
-            radiusClass="rounded-2xl"
-            thumbRadiusClass="rounded-xl"
-            className="p-1 gap-1"
-            itemClassName="py-1.5 text-xs font-bold"
-            inactiveClassName="opacity-65 hover:opacity-100"
-            ariaLabel="记录方式"
-          />
 
           {/* 搜索寻食：在主列表时显示全库搜索框，进入门店/品牌二级页时显示二级返回与店内筛选栏 */}
           {mode === 'search' && (
@@ -1350,6 +1468,31 @@ export const DietModal: React.FC<DietModalProps> = ({
               </div>
             )
           )}
+
+          {/* 单行紧凑碳水余量条 */}
+          <div
+            className="flex items-center justify-between gap-2 px-2.5 h-6 rounded-full text-[10px] font-bold tabular-nums"
+            style={{
+              backgroundColor: currentSlotCarb.isOver
+                ? 'var(--t-danger-soft)'
+                : 'var(--t-accent-soft)',
+              color: currentSlotCarb.isOver ? 'var(--t-danger)' : 'var(--t-accent-soft-text)',
+            }}
+          >
+            <span className="inline-flex items-center gap-1 truncate">
+              {currentSlotCarb.isOver ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              ) : (
+                <Shield className="w-3 h-3 shrink-0" />
+              )}
+              {currentSlotCarb.label}碳水 {currentSlotCarb.usedG}/{currentSlotCarb.maxSafeG}g
+            </span>
+            <span className="shrink-0">
+              {currentSlotCarb.isOver
+                ? `超 ${round1(currentSlotCarb.usedG - currentSlotCarb.maxSafeG)}g`
+                : `余 ${currentSlotCarb.remainingSafeG}g`}
+            </span>
+          </div>
         </div>
 
         {/* 主体滚动区（支持顶/底弹性越界滑动回弹 + 右滑跟手返回） */}
@@ -1372,7 +1515,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                 /* 选中食物克重与多口味面板 */
                 <div
                   key={`sel-${selectedFood.id}`}
-                  className="t-card-muted p-3.5 space-y-3 vl-subpage-enter"
+                  className="t-sheet-hero p-3.5 space-y-3 vl-subpage-enter"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1731,7 +1874,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                                 e.stopPropagation();
                                 handleSelectFoodItem(item);
                               }}
-                              className="w-full t-card-muted rounded-2xl flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
+                              className="w-full t-sheet-item flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
                             >
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -2050,7 +2193,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                                     e.stopPropagation();
                                     handleSelectFoodItem(item);
                                   }}
-                                  className="w-full t-card-muted flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
+                                  className="w-full t-sheet-item flex items-center justify-between px-3 py-2.5 text-left active:scale-[0.99] transition gap-2"
                                 >
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -2627,6 +2770,79 @@ export const DietModal: React.FC<DietModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {recentPhotos.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-[11px] px-0.5 tabular-nums">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <span>拍照记录 ({recentPhotos.length})</span>
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft">
+                        24h
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePhotoId(null);
+                        setViewingPhoto(null);
+                        void clearAllFoodPhotos();
+                      }}
+                      className="text-[10px] font-semibold opacity-60 hover:opacity-100 inline-flex items-center gap-0.5"
+                      style={{ color: 'var(--t-danger)' }}
+                    >
+                      <Trash2 className="w-3 h-3" /> 清空
+                    </button>
+                  </div>
+                  <div
+                    data-no-page-swipe="true"
+                    className="flex gap-2 overflow-x-auto no-scrollbar pb-1"
+                  >
+                    {recentPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className="shrink-0 w-[76px] space-y-1 tabular-nums"
+                      >
+                        <div className="relative w-[76px] h-[76px] rounded-xl overflow-hidden t-card-muted">
+                          <button
+                            type="button"
+                            onClick={() => setViewingPhoto(photo)}
+                            className="w-full h-full block active:scale-95 transition"
+                            aria-label="查看拍照记录"
+                          >
+                            {photo.previewUrl ? (
+                              <img
+                                src={photo.previewUrl}
+                                alt={photo.recognizedName ?? '拍照记录'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : null}
+                          </button>
+                          <span className="pointer-events-none absolute left-1 top-1 px-1.5 py-0.5 rounded-full bg-black/55 text-white text-[9px] font-bold leading-none">
+                            {formatPhotoRemainingLabel(photo.expiresAtMs)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeletePhotoRecord(photo.id);
+                            }}
+                            className="absolute right-1 top-1 w-5 h-5 rounded-full bg-black/55 text-white flex items-center justify-center active:scale-90 transition"
+                            aria-label="删除照片"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className="text-[10px] font-semibold truncate leading-tight">
+                          {photo.recognizedName ?? photo.time}
+                        </div>
+                        <div className="text-[9px] opacity-55 truncate leading-tight">
+                          {photo.calories !== undefined ? `${photo.calories} kcal` : photo.time}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </ElasticScrollView>
@@ -2792,6 +3008,79 @@ export const DietModal: React.FC<DietModalProps> = ({
         }}
         onClose={() => setActiveNumField(null)}
       />
+
+      {viewingPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setViewingPhoto(null)}
+        >
+          <div
+            className="w-full max-w-sm t-modal-glass rounded-3xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative bg-black/40">
+              {viewingPhoto.previewUrl && (
+                <img
+                  src={viewingPhoto.previewUrl}
+                  alt={viewingPhoto.recognizedName ?? '拍照记录'}
+                  className="w-full max-h-[52dvh] object-contain"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => setViewingPhoto(null)}
+                className="absolute right-3 top-3 w-8 h-8 rounded-full bg-black/55 text-white flex items-center justify-center"
+                aria-label="关闭预览"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span className="absolute left-3 top-3 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10px] font-bold tabular-nums">
+                {formatPhotoRemainingLabel(viewingPhoto.expiresAtMs)}
+              </span>
+            </div>
+            <div className="p-3.5 space-y-2.5 tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold truncate">
+                    {viewingPhoto.recognizedName ?? '未命名照片'}
+                  </div>
+                  <div className="text-[11px] opacity-60">
+                    {viewingPhoto.date} {viewingPhoto.time}
+                    {viewingPhoto.grams ? ` · ${viewingPhoto.grams}g` : ''}
+                    {viewingPhoto.calories !== undefined ? ` · ${viewingPhoto.calories} kcal` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {viewingPhoto.recognitionResult && (
+                  <button
+                    type="button"
+                    onClick={() => handleReusePhotoRecord(viewingPhoto)}
+                    className="flex-1 py-2 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
+                  >
+                    载入结果
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleReanalyzePhotoRecord(viewingPhoto)}
+                  className="flex-1 py-2 rounded-xl t-card-muted text-xs font-bold active:scale-95 transition"
+                >
+                  重新识别
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeletePhotoRecord(viewingPhoto.id)}
+                  className="px-3 py-2 rounded-xl t-card-muted text-xs font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                  style={{ color: 'var(--t-danger)' }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 删除
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };

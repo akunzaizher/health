@@ -1,10 +1,8 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   Calendar,
   ChevronDown,
   Flame,
-  Footprints,
   Moon,
   Scale,
 } from 'lucide-react';
@@ -16,20 +14,29 @@ import type {
   LayoutId,
   UserProfile,
 } from '../types/health';
-import type { MonthlyLateNightAdvice } from '../utils/nutrition';
+import { round1, type MonthlyLateNightAdvice } from '../utils/nutrition';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
+import { SegmentedControl } from './SegmentedControl';
 import {
   BodyTrendPanel,
   buildTrendsAnalytics,
   EnergyBalancePanel,
+  formatCircularMin,
   HabitMatrixPanel,
   MiniSparkline,
-  QuickVitalShortcuts,
   SleepVisualPanel,
+  WeeklyJournalDigest,
+  type TrendsAnalytics,
 } from './trends/TrendPanels';
 import { smartScrollExpandedIntoView } from '../utils/smartExpandScroll';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../utils/touchTracking';
 
 interface TrendsTabProps {
+  isActive?: boolean;
   layoutId: LayoutId;
   profile: UserProfile;
   todayStr: string;
@@ -40,70 +47,393 @@ interface TrendsTabProps {
   targets: DailyTargets;
   lateNightAdvice: MonthlyLateNightAdvice;
   onOpenSleepModal: () => void;
-  onOpenStepsModal: () => void;
-  onOpenToiletModal: () => void;
+  onOpenStepsModal?: () => void;
+  onOpenToiletModal?: () => void;
+  onOpenDietModal?: (tab?: 'scan' | 'search') => void;
+  onDeleteScaleEntry?: (dateStr: string, entryId: string) => void;
   onSaveBodyMetric: (updated: DailyBodyMetric) => void;
   onJumpToDate: (dateStr: string) => void;
 }
 
-type FocusSection = 'sleep' | 'energy' | 'body' | 'habit';
+type FocusSection = 'body' | 'energy' | 'sleep' | 'habit';
+type QuickBodyMetricKind = 'weight' | 'fat' | 'waist';
 
-export const TrendsTab: React.FC<TrendsTabProps> = ({
-  layoutId,
-  profile,
-  todayStr,
-  countryName,
-  foodLogs,
-  exerciseLogs,
-  bodyMetrics,
-  targets,
-  lateNightAdvice,
-  onOpenSleepModal,
-  onOpenStepsModal,
-  onOpenToiletModal,
-  onSaveBodyMetric,
-  onJumpToDate,
-}) => {
-  const analytics = useMemo(
-    () => buildTrendsAnalytics(todayStr, foodLogs, exerciseLogs, bodyMetrics, targets),
-    [todayStr, foodLogs, exerciseLogs, bodyMetrics, targets]
-  );
+const FOCUS_ORDER: readonly FocusSection[] = ['body', 'energy', 'sleep', 'habit'];
 
-  // 每次进入趋势页默认定位到「体态走势」；素简清单默认全部收回
-  const [focusSection, setFocusSection] = useState<FocusSection>('body');
-  const [zenOpen, setZenOpen] = useState<FocusSection | null>(null);
-  const [weightModalOpen, setWeightModalOpen] = useState(false);
-  const zenCardRefs = useRef<Partial<Record<FocusSection, HTMLDivElement | null>>>({});
-  const pendingZenScrollRef = useRef<{ sec: FocusSection; prevOffsetTop: number | null } | null>(null);
+function buildMetricsAnalyticsSignature(
+  bodyMetrics: Record<string, DailyBodyMetric>,
+  todayStr: string
+): string {
+  const keys = Object.keys(bodyMetrics).sort();
+  const parts: string[] = [];
+  for (const k of keys) {
+    const m = bodyMetrics[k];
+    if (!m) continue;
+    const stepBucket = k === todayStr ? Math.floor((m.steps ?? 0) / 50) : m.steps ?? 0;
+    const napCount = m.napLogs?.length ?? 0;
+    const napMin = napCount > 0 ? m.napLogs!.reduce((s, n) => s + n.durationMin, 0) : 0;
+    parts.push(
+      `${k}|${m.weightKg ?? ''}|${m.bodyFatPct ?? ''}|${m.waistCm ?? ''}|${m.sleepHours ?? ''}|${m.sleepBedTime ?? ''}|${m.sleepWakeTime ?? ''}|${m.sleepQuality ?? ''}|${m.sleepAwakenings ?? ''}|${napCount}:${napMin}|${m.waterMl ?? 0}|${stepBucket}|${m.urinationCount ?? 0}|${m.bowelLogs?.length ?? 0}`
+    );
+  }
+  return parts.join(';');
+}
 
-  useLayoutEffect(() => {
-    const pending = pendingZenScrollRef.current;
-    if (!pending) return;
-    pendingZenScrollRef.current = null;
-    const node = zenCardRefs.current[pending.sec] ?? null;
-    const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
-    return smartScrollExpandedIntoView(scroller, node, pending.prevOffsetTop, 10);
-  }, [zenOpen]);
+export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
+  ({
+    isActive = true,
+    layoutId,
+    profile,
+    todayStr,
+    countryName,
+    foodLogs,
+    exerciseLogs,
+    bodyMetrics,
+    targets,
+    lateNightAdvice,
+    onOpenSleepModal,
+    onOpenDietModal,
+    onDeleteScaleEntry,
+    onSaveBodyMetric,
+    onJumpToDate,
+  }) => {
+    const metricsSig = useMemo(
+      () => buildMetricsAnalyticsSignature(bodyMetrics, todayStr),
+      [bodyMetrics, todayStr]
+    );
 
-  const todayMetric = bodyMetrics[todayStr] ?? { date: todayStr, waterMl: 0 };
-  const todaySteps = todayMetric.steps ?? 0;
-  const urinationCount = todayMetric.urinationCount ?? 0;
-  const bowelCount = todayMetric.bowelLogs?.length ?? 0;
+    const analyticsCacheRef = useRef<{
+      key: string;
+      value: TrendsAnalytics;
+      foodLogs: FoodLogEntry[];
+      exerciseLogs: ExerciseLogEntry[];
+      targets: DailyTargets;
+    } | null>(null);
 
-  const weightValues14 = useMemo(
-    () =>
-      analytics.last14
-        .map((d) => d.weightKg)
-        .filter((v): v is number => typeof v === 'number'),
-    [analytics.last14]
-  );
-  const intakeValues7 = useMemo(() => analytics.last7.map((d) => d.intake), [analytics.last7]);
-  const sleepValues7 = useMemo(() => analytics.last7.map((d) => d.sleepHours), [analytics.last7]);
+    const analytics = useMemo(() => {
+      const cached = analyticsCacheRef.current;
+      if (!isActive && cached) {
+        return cached.value;
+      }
+      const key = `${todayStr}::${metricsSig}`;
+      if (
+        cached &&
+        cached.key === key &&
+        cached.foodLogs === foodLogs &&
+        cached.exerciseLogs === exerciseLogs &&
+        cached.targets === targets
+      ) {
+        return cached.value;
+      }
+      const computed = buildTrendsAnalytics(
+        todayStr,
+        foodLogs,
+        exerciseLogs,
+        bodyMetrics,
+        targets
+      );
+      analyticsCacheRef.current = {
+        key,
+        value: computed,
+        foodLogs,
+        exerciseLogs,
+        targets,
+      };
+      return computed;
+    }, [isActive, todayStr, foodLogs, exerciseLogs, bodyMetrics, metricsSig, targets]);
 
-  const latestWeight = weightValues14[weightValues14.length - 1] ?? profile.weightKg;
+    const [focusSection, setFocusSection] = useState<FocusSection>('body');
+    const [swipeDir, setSwipeDir] = useState<1 | -1 | 0>(0);
+    const [zenOpen, setZenOpen] = useState<FocusSection | null>(null);
+    const [quickMetricModal, setQuickMetricModal] = useState<QuickBodyMetricKind | null>(null);
+    const zenCardRefs = useRef<Partial<Record<FocusSection, HTMLDivElement | null>>>({});
+    const pendingZenScrollRef = useRef<{ sec: FocusSection; prevOffsetTop: number | null } | null>(
+      null
+    );
+    const swipeAreaRef = useRef<HTMLDivElement | null>(null);
+    const focusIdxRef = useRef(0);
+    const focusIdx = FOCUS_ORDER.indexOf(focusSection);
+    focusIdxRef.current = focusIdx;
 
-  const weightMetricConfig: MetricFieldConfig | null = weightModalOpen
-    ? {
+    const selectFocus = useCallback((next: FocusSection) => {
+      const curIdx = focusIdxRef.current;
+      const nextIdx = FOCUS_ORDER.indexOf(next);
+      if (nextIdx === curIdx) return;
+      setSwipeDir(nextIdx > curIdx ? 1 : -1);
+      setFocusSection(next);
+    }, []);
+
+    // 趋势子页签 120Hz 左右跟手滑动切换（首尾边界自动让位给外层主页翻页）
+    useEffect(() => {
+      const area = swipeAreaRef.current;
+      if (!area || layoutId === 'zen_list') return;
+
+      let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+      let activeTouchId: number | null = null;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastTs = 0;
+      let velocityX = 0;
+      let offsetX = 0;
+      let rafId: number | null = null;
+      let animTimer: number | null = null;
+      let suppressClickUntil = 0;
+
+      const cancelTimers = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (animTimer !== null) {
+          window.clearTimeout(animTimer);
+          animTimer = null;
+        }
+      };
+
+      const resetVisual = (animate: boolean) => {
+        area.style.transition = animate
+          ? 'transform 210ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out'
+          : 'none';
+        area.style.transform = 'translate3d(0, 0, 0)';
+        area.style.opacity = '1';
+        if (animate) {
+          animTimer = window.setTimeout(() => {
+            animTimer = null;
+            area.style.transition = '';
+            area.style.transform = '';
+            area.style.opacity = '';
+            area.style.willChange = 'auto';
+          }, 220);
+        } else {
+          area.style.willChange = 'auto';
+        }
+      };
+
+      const onTouchStart = (e: TouchEvent) => {
+        if (activeTouchId !== null || e.touches.length !== 1) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, [role="slider"], [data-no-page-swipe="true"], [data-no-trends-swipe="true"]')) return;
+        cancelTimers();
+        const t = e.touches[0];
+        activeTouchId = t.identifier;
+        startX = t.clientX;
+        startY = t.clientY;
+        lastX = startX;
+        lastTs = performance.now();
+        velocityX = 0;
+        offsetX = 0;
+        mode = 'pending';
+      };
+
+      const onTouchMove = (e: TouchEvent) => {
+        if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
+        const t = findTouchById(e.touches, activeTouchId);
+        if (!t) {
+          if (e.touches.length === 0) finishDrag(true);
+          return;
+        }
+        const curX = t.clientX;
+        const curY = t.clientY;
+        const dx = curX - startX;
+        const dy = curY - startY;
+
+        if (mode === 'pending') {
+          if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+            mode = 'vertical';
+            return;
+          }
+          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+            mode = 'horizontal';
+            area.style.willChange = 'transform, opacity';
+          } else {
+            return;
+          }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        const now = performance.now();
+        const dt = Math.max(4, now - lastTs);
+        velocityX = velocityX * 0.45 + ((curX - lastX) / dt) * 0.55;
+        lastX = curX;
+        lastTs = now;
+        offsetX = Math.max(-140, Math.min(140, dx));
+
+        if (rafId === null) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            if (mode !== 'horizontal') return;
+            const progress = Math.min(1, Math.abs(offsetX) / 140);
+            area.style.transition = 'none';
+            area.style.transform = `translate3d(${(offsetX * 0.48).toFixed(1)}px, 0, 0)`;
+            area.style.opacity = (1 - progress * 0.25).toFixed(3);
+          });
+        }
+      };
+
+      const finishDrag = (cancelled: boolean) => {
+        activeTouchId = null;
+        if (mode !== 'horizontal') {
+          mode = 'idle';
+          return;
+        }
+        mode = 'idle';
+        cancelTimers();
+        suppressClickUntil = performance.now() + 240;
+
+        const shouldCommit =
+          !cancelled &&
+          (Math.abs(offsetX) >= 44 || (Math.abs(offsetX) >= 20 && Math.abs(velocityX) >= 0.32));
+
+        if (!shouldCommit) {
+          resetVisual(true);
+          return;
+        }
+
+        const idx = focusIdxRef.current;
+        const dir: 1 | -1 = offsetX < 0 ? 1 : -1;
+        const nextIdx = (idx + dir + FOCUS_ORDER.length) % FOCUS_ORDER.length;
+
+        area.style.transition = 'transform 110ms ease-in, opacity 100ms ease-in';
+        area.style.transform = `translate3d(${-dir * 34}px, 0, 0)`;
+        area.style.opacity = '0.2';
+
+        animTimer = window.setTimeout(() => {
+          setSwipeDir(dir);
+          setFocusSection(FOCUS_ORDER[nextIdx]);
+          area.style.transition = 'none';
+          area.style.transform = `translate3d(${dir * 30}px, 0, 0)`;
+          area.style.opacity = '0.25';
+          void area.offsetWidth;
+          resetVisual(true);
+        }, 110);
+      };
+
+      const onTouchEnd = (e: TouchEvent) => {
+        if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+        finishDrag(false);
+      };
+      const onTouchCancel = () => finishDrag(true);
+      const detachInterrupt = attachGestureInterruptGuards(() => {
+        if (activeTouchId !== null || mode === 'horizontal') finishDrag(true);
+      });
+      const onClickCapture = (e: MouseEvent) => {
+        if (performance.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      };
+
+      area.addEventListener('click', onClickCapture, true);
+      area.addEventListener('touchstart', onTouchStart, { passive: true });
+      area.addEventListener('touchmove', onTouchMove, { passive: false });
+      area.addEventListener('touchend', onTouchEnd, { passive: true });
+      area.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+      return () => {
+        detachInterrupt();
+        cancelTimers();
+        area.removeEventListener('click', onClickCapture, true);
+        area.removeEventListener('touchstart', onTouchStart);
+        area.removeEventListener('touchmove', onTouchMove);
+        area.removeEventListener('touchend', onTouchEnd);
+        area.removeEventListener('touchcancel', onTouchCancel);
+      };
+    }, [layoutId]);
+
+    useLayoutEffect(() => {
+      const pending = pendingZenScrollRef.current;
+      if (!pending) return;
+      pendingZenScrollRef.current = null;
+      const node = zenCardRefs.current[pending.sec] ?? null;
+      const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
+      return smartScrollExpandedIntoView(scroller, node, pending.prevOffsetTop, 10);
+    }, [zenOpen]);
+
+    const todayMetric = bodyMetrics[todayStr] ?? { date: todayStr, waterMl: 0 };
+
+    const weightValues14 = useMemo(
+      () =>
+        analytics.last14
+          .map((d) => d.weightKg)
+          .filter((v): v is number => typeof v === 'number'),
+      [analytics.last14]
+    );
+    const fatValues14 = useMemo(
+      () =>
+        analytics.last14
+          .map((d) => d.bodyFatPct)
+          .filter((v): v is number => typeof v === 'number'),
+      [analytics.last14]
+    );
+    const intakeValues7 = useMemo(() => analytics.last7.map((d) => d.intake), [analytics.last7]);
+    const sleepValues7 = useMemo(() => analytics.last7.map((d) => d.sleepHours), [analytics.last7]);
+    const last7Habits = useMemo(() => analytics.last7, [analytics.last7]);
+
+    const latestWeight = weightValues14[weightValues14.length - 1] ?? profile.weightKg;
+    const latestFat = fatValues14[fatValues14.length - 1] ?? profile.bodyFatPct;
+    const weightDelta14 =
+      weightValues14.length >= 2
+        ? round1(weightValues14[weightValues14.length - 1] - weightValues14[0])
+        : undefined;
+    const heightM =
+      typeof profile.heightCm === 'number' &&
+      Number.isFinite(profile.heightCm) &&
+      profile.heightCm > 0
+        ? Math.max(0.5, profile.heightCm / 100)
+        : null;
+    const latestBmi =
+      latestWeight !== undefined && heightM !== null
+        ? round1(latestWeight / (heightM * heightM))
+        : undefined;
+
+    const sleepRangeSubText =
+      analytics.avgBedMin !== null && analytics.avgWakeMin !== null
+        ? `${formatCircularMin(analytics.avgBedMin)}→${formatCircularMin(analytics.avgWakeMin)}`
+        : `${targets.sleepMinH}-${targets.sleepMaxH}h`;
+
+    const handleQuickRecordWeight = useCallback(() => setQuickMetricModal('weight'), []);
+    const handleQuickRecordMetric = useCallback(
+      (kind: QuickBodyMetricKind) => setQuickMetricModal(kind),
+      []
+    );
+    const handleOpenDietSearch = useCallback(() => {
+      onOpenDietModal?.('search');
+    }, [onOpenDietModal]);
+
+    const bodyMetricConfig: MetricFieldConfig | null = (() => {
+      if (!quickMetricModal) return null;
+      if (quickMetricModal === 'fat') {
+        return {
+          key: 'trend-today-fat',
+          label: '今日体脂',
+          unit: '%',
+          mode: 'keypad',
+          value: todayMetric.bodyFatPct ?? profile.bodyFatPct,
+          min: 3,
+          max: 65,
+          step: 0.1,
+          allowDecimal: true,
+          optional: true,
+          defaultFallback: profile.bodyFatPct ?? 20,
+        };
+      }
+      if (quickMetricModal === 'waist') {
+        return {
+          key: 'trend-today-waist',
+          label: '今日腰围',
+          unit: 'cm',
+          mode: 'keypad',
+          value: todayMetric.waistCm ?? profile.waistCm,
+          min: 40,
+          max: 200,
+          step: 0.5,
+          allowDecimal: true,
+          optional: true,
+          defaultFallback: profile.waistCm ?? 78,
+        };
+      }
+      return {
         key: 'trend-today-weight',
         label: '今日体重',
         unit: 'kg',
@@ -115,266 +445,594 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({
         allowDecimal: true,
         optional: true,
         defaultFallback: profile.weightKg ?? 60,
-      }
-    : null;
+      };
+    })();
 
-  const renderSection = (sec: FocusSection) => {
-    switch (sec) {
-      case 'sleep':
-        return (
-          <SleepVisualPanel
-            analytics={analytics}
-            countryName={countryName}
-            targets={targets}
-            onOpenSleepModal={onOpenSleepModal}
-          />
-        );
-      case 'energy':
-        return (
-          <EnergyBalancePanel
-            analytics={analytics}
-            targets={targets}
-            onJumpDate={onJumpToDate}
-          />
-        );
-      case 'body':
-        return (
-          <BodyTrendPanel
-            todayStr={todayStr}
-            profile={profile}
-            bodyMetrics={bodyMetrics}
-            onQuickRecordWeight={() => setWeightModalOpen(true)}
-          />
-        );
-      case 'habit':
-        return <HabitMatrixPanel analytics={analytics} onJumpDate={onJumpToDate} />;
-    }
-  };
-
-  const renderZenListTrends = () => {
-    const zenRows: Array<{
+    const sectionMeta: Array<{
       id: FocusSection;
+      short: string;
       title: string;
-      summary: string;
+      primary: string;
+      sub: string;
       spark: number[];
       color: string;
+      Icon: typeof Scale;
     }> = [
       {
         id: 'body',
-        title: '体态走势',
-        summary: latestWeight !== undefined ? `当前 ${latestWeight} kg` : '暂未记录',
+        short: '体态',
+        title: '体重与体脂',
+        primary: latestWeight !== undefined ? `${latestWeight}kg` : '--',
+        sub: `体脂 ${latestFat !== undefined ? `${latestFat}%` : '--'} · BMI ${latestBmi ?? '--'}`,
         spark: weightValues14,
         color: 'var(--t-protein)',
+        Icon: Scale,
       },
       {
         id: 'energy',
-        title: '热量收支',
-        summary: `均摄入 ${analytics.avgIntake7} · 消耗 ${analytics.avgBurned7} kcal`,
+        short: '能量',
+        title: '饮食与消耗',
+        primary: `${analytics.avgIntake7}`,
+        sub: `耗 ${analytics.avgBurned7} · 达标 ${analytics.dietHitDays7}/7`,
         spark: intakeValues7,
         color: 'var(--t-carbs)',
+        Icon: Flame,
       },
       {
         id: 'sleep',
-        title: '睡眠节律',
-        summary:
-          analytics.avgSleep7 > 0
-            ? `均 ${analytics.avgSleep7}h · 规律 ${analytics.sleepRegularityScore}分`
-            : '暂未记录',
+        short: '睡眠',
+        title: '睡眠与作息',
+        primary: analytics.avgSleep7 > 0 ? `${analytics.avgSleep7}h` : '--',
+        sub: sleepRangeSubText,
         spark: sleepValues7,
         color: 'var(--t-sleep)',
+        Icon: Moon,
       },
       {
         id: 'habit',
-        title: '28日打卡',
-        summary: `活跃 ${analytics.activeDays28}/28 天 · 连续 ${analytics.streakDays} 天`,
+        short: '习惯',
+        title: '28日习惯日历',
+        primary: `${analytics.activeDays28}/28`,
+        sub: `连续 ${analytics.streakDays} 天`,
         spark: analytics.last14.map((d) => d.overallLevel),
         color: 'var(--t-accent)',
+        Icon: Calendar,
       },
     ];
 
-    return (
-      <div className="space-y-3">
-        <section className="t-card overflow-hidden divide-y" style={{ borderColor: 'var(--t-border)' }}>
-          {zenRows.map((row) => {
-            const expanded = zenOpen === row.id;
-            return (
-              <div
-                key={row.id}
-                ref={(el) => {
-                  zenCardRefs.current[row.id] = el;
-                }}
-                style={{ borderColor: 'var(--t-border)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!expanded) {
-                      const node = zenCardRefs.current[row.id];
-                      const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
-                      pendingZenScrollRef.current = {
-                        sec: row.id,
-                        prevOffsetTop:
-                          node && scroller
-                            ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-                            : null,
-                      };
-                    }
-                    setZenOpen(expanded ? null : row.id);
-                  }}
-                  className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold">{row.title}</div>
-                    <div className="text-[10px] opacity-60 tabular-nums mt-0.5 truncate">
-                      {row.summary}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <MiniSparkline values={row.spark} color={row.color} width={54} height={20} />
-                    <ChevronDown
-                      className={`w-4 h-4 opacity-50 transition ${expanded ? 'rotate-180' : ''}`}
-                    />
-                  </div>
-                </button>
-                {expanded && <div className="px-2 pb-3">{renderSection(row.id)}</div>}
-              </div>
-            );
-          })}
+    const activeMeta = sectionMeta.find((s) => s.id === focusSection) ?? sectionMeta[0];
 
-          <button
-            type="button"
-            onClick={onOpenStepsModal}
-            className="w-full px-4 py-3 flex items-center justify-between text-xs tabular-nums"
-            style={{ borderColor: 'var(--t-border)' }}
-          >
-            <span className="font-bold inline-flex items-center gap-1.5">
-              <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
-              今日步数
-            </span>
-            <span className="font-extrabold">{todaySteps.toLocaleString()} 步</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenToiletModal}
-            className="w-full px-4 py-3 flex items-center justify-between text-xs tabular-nums"
-            style={{ borderColor: 'var(--t-border)' }}
-          >
-            <span className="font-bold inline-flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5" style={{ color: 'var(--t-carbs)' }} />
-              如厕节律与月宵夜
-            </span>
-            <span className="font-extrabold opacity-80">
-              {urinationCount}尿·{bowelCount}便 · 宵夜 {lateNightAdvice.usedNights}/{lateNightAdvice.recommendedMaxNights}
-            </span>
-          </button>
-        </section>
+    const renderSection = (sec: FocusSection) => {
+      switch (sec) {
+        case 'sleep':
+          return (
+            <SleepVisualPanel
+              analytics={analytics}
+              countryName={countryName}
+              targets={targets}
+              onOpenSleepModal={onOpenSleepModal}
+            />
+          );
+        case 'energy':
+          return (
+            <EnergyBalancePanel
+              analytics={analytics}
+              targets={targets}
+              onJumpDate={onJumpToDate}
+              onOpenDietModal={onOpenDietModal ? handleOpenDietSearch : undefined}
+            />
+          );
+        case 'body':
+          return (
+            <BodyTrendPanel
+              todayStr={todayStr}
+              profile={profile}
+              bodyMetrics={bodyMetrics}
+              onQuickRecordWeight={handleQuickRecordWeight}
+              onQuickRecordMetric={handleQuickRecordMetric}
+              onDeleteScaleEntry={onDeleteScaleEntry}
+            />
+          );
+        case 'habit':
+          return <HabitMatrixPanel analytics={analytics} onJumpDate={onJumpToDate} />;
+      }
+    };
+
+    const renderSwipeableSection = () => (
+      <div
+        ref={swipeAreaRef}
+        data-nested-swipe-tabs="true"
+        data-can-swipe-prev="true"
+        data-can-swipe-next="true"
+        className="w-full"
+        data-swipe-dir={swipeDir}
+      >
+        {renderSection(focusSection)}
       </div>
     );
-  };
 
-  const renderDualColumnTrends = () => (
-    <div className="space-y-3">
-      {/* 灵动双栏：2×2 四维火花线对照看板 + 点选直达深度交互视图 */}
-      <section className="grid grid-cols-2 gap-2.5 tabular-nums">
-        <button
-          type="button"
-          onClick={() => setFocusSection('body')}
-          className="t-card p-3.5 text-left space-y-2 transition active:scale-[0.98]"
-          style={{
-            border: focusSection === 'body' ? '1.5px solid var(--t-accent)' : undefined,
+    const renderTrendsByLayout = () => {
+      // 1 · 层境浮坞：顶部精简浮标分段器 + 可横滑图表面板 + 轻细线三格摘要
+      if (layoutId === 'aura_ring') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <SegmentedControl<FocusSection>
+              options={sectionMeta.map((s) => ({ value: s.id, label: s.short }))}
+              value={focusSection}
+              onChange={selectFocus}
+              surface="muted"
+              fullWidth
+              radiusClass="rounded-full"
+              thumbRadiusClass="rounded-full"
+              className="p-1 gap-1"
+              itemClassName="py-1.5 text-xs font-bold"
+              ariaLabel="趋势视图切换"
+            />
+            {renderSwipeableSection()}
+            <div
+              className="grid grid-cols-3 text-center py-2.5 text-[11px]"
+              style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)' }}
+            >
+              <button type="button" onClick={() => selectFocus('body')} className="active:opacity-65 transition">
+                <span className="opacity-55">BMI </span>
+                <b>{latestBmi ?? '--'}</b>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectFocus('sleep')}
+                className="active:opacity-65 transition"
+                style={{ borderLeft: '1px solid var(--t-border)', borderRight: '1px solid var(--t-border)' }}
+              >
+                <span className="opacity-55">规律 </span>
+                <b style={{ color: 'var(--t-sleep)' }}>
+                  {analytics.sleepRegularityScore > 0 ? `${analytics.sleepRegularityScore}分` : '--'}
+                </b>
+              </button>
+              <button type="button" onClick={() => selectFocus('habit')} className="active:opacity-65 transition">
+                <span className="opacity-55">连续 </span>
+                <b style={{ color: 'var(--t-protein)' }}>{analytics.streakDays}天</b>
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      // 2 · 暖砂律动：2×2 四维微曲线便当选卡 + 可横滑图表面板
+      if (layoutId === 'sand_bento') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <section className="grid grid-cols-2 gap-2.5">
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                const Icon = s.Icon;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => selectFocus(s.id)}
+                    className={`relative overflow-hidden trend-card-perf p-3.5 text-left space-y-1.5 transition active:scale-[0.98] ${
+                      act ? 't-glass-active' : 't-card'
+                    }`}
+                    aria-pressed={act}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                      <span className="truncate">{s.title}</span>
+                      <Icon className="w-3.5 h-3.5 shrink-0" style={{ color: s.color }} />
+                    </div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="text-lg font-black leading-none truncate">{s.primary}</span>
+                      {s.id === 'body' && weightDelta14 !== undefined && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-card-muted shrink-0">
+                          {weightDelta14 > 0 ? `+${weightDelta14}` : weightDelta14}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] opacity-60 truncate">{s.sub}</div>
+                    {s.id === 'habit' ? (
+                      <div className="grid grid-cols-7 gap-1 pt-0.5" aria-hidden="true">
+                        {last7Habits.map((d) => (
+                          <span
+                            key={d.date}
+                            className="h-3 rounded-[4px]"
+                            style={{
+                              backgroundColor:
+                                d.overallLevel === 0 ? 'var(--t-card-muted)' : 'var(--t-accent)',
+                              opacity: d.overallLevel === 0 ? 1 : [0, 0.28, 0.52, 0.78, 1][d.overallLevel],
+                            }}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <MiniSparkline values={s.spark} color={s.color} width={108} height={18} />
+                    )}
+                  </button>
+                );
+              })}
+            </section>
+            {renderSwipeableSection()}
+          </div>
+        );
+      }
+
+      // 3 · 云卷长廊：轻盈四维切换条 + 无限横滑焦点图表面板 + 单行细线摘要
+      if (layoutId === 'side_rail') {
+        return (
+          <div className="space-y-5 tabular-nums">
+            <div className="flex gap-1 t-card rounded-full p-1">
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => selectFocus(s.id)}
+                    className={`flex-1 rounded-full py-1.5 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                      act ? 't-pill-soft font-black' : 'opacity-55 hover:opacity-90'
+                    }`}
+                    aria-pressed={act}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: s.color, opacity: act ? 1 : 0.4 }}
+                    />
+                    {s.short}
+                  </button>
+                );
+              })}
+            </div>
+            {renderSwipeableSection()}
+            <div
+              className="py-2.5 px-1 flex items-center justify-between text-[11px]"
+              style={{ borderTop: '1px solid var(--t-border)' }}
+            >
+              <span className="opacity-65">BMI <b className="opacity-100">{latestBmi ?? '--'}</b></span>
+              <span className="opacity-65">
+                7日均睡 <b style={{ color: 'var(--t-sleep)' }}>{analytics.avgSleep7 > 0 ? `${analytics.avgSleep7}h` : '--'}</b>
+              </span>
+              <span className="opacity-65">
+                连续打卡 <b style={{ color: 'var(--t-protein)' }}>{analytics.streakDays}天</b>
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      // 4 · 简报视窗：编辑部顶粗墨线 4 列下划线页签 + 可横滑面板 + 细线三列摘要
+      if (layoutId === 'top_deck') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <div
+              className="grid grid-cols-4"
+              style={{
+                borderTop: '1.5px solid var(--t-text-primary)',
+                borderBottom: '1px solid var(--t-border)',
+              }}
+            >
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => selectFocus(s.id)}
+                    className={`relative py-2.5 text-xs transition ${
+                      act ? 'font-black opacity-100' : 'font-medium opacity-45 hover:opacity-80'
+                    }`}
+                  >
+                    {s.short}
+                    {act && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 inset-x-3 h-[2px] rounded-full"
+                        style={{ backgroundColor: 'var(--t-text-primary)' }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {renderSwipeableSection()}
+            <div
+              className="grid grid-cols-3 text-center py-2.5"
+              style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)' }}
+            >
+              <div>
+                <div className="text-[10px] opacity-50">14日变化</div>
+                <div className="text-sm font-black mt-0.5" style={{ color: 'var(--t-protein)' }}>
+                  {weightDelta14 !== undefined ? `${weightDelta14 > 0 ? '+' : ''}${weightDelta14}kg` : '--'}
+                </div>
+              </div>
+              <div style={{ borderLeft: '1px solid var(--t-border)', borderRight: '1px solid var(--t-border)' }}>
+                <div className="text-[10px] opacity-50">7日均睡</div>
+                <div className="text-sm font-black mt-0.5" style={{ color: 'var(--t-sleep)' }}>
+                  {analytics.avgSleep7 > 0 ? `${analytics.avgSleep7}h` : '--'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] opacity-50">习惯连续</div>
+                <div className="text-sm font-black mt-0.5">{analytics.streakDays}天</div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // 5 · 脉动时序：周摘要卡片 + 纵贯脉络四维节点选择器 + 可横滑图表面板
+      if (layoutId === 'mocha_ledger') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <WeeklyJournalDigest
+              analytics={analytics}
+              targets={targets}
+              lateNightUsed={lateNightAdvice.usedNights}
+              lateNightMax={lateNightAdvice.recommendedMaxNights}
+            />
+            <div className="relative pl-5 space-y-1.5">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-[7px] top-3 bottom-3 w-px"
+                style={{ backgroundColor: 'var(--t-border)' }}
+              />
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                return (
+                  <div key={s.id} className="relative">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -left-[17px] top-3 w-2.5 h-2.5 rounded-full transition"
+                      style={
+                        act
+                          ? { backgroundColor: s.color }
+                          : { backgroundColor: 'var(--t-page-bg)', border: `1.5px solid ${s.color}` }
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() => selectFocus(s.id)}
+                      className={`w-full px-3 py-2 rounded-2xl flex items-center justify-between text-xs transition ${
+                        act ? 't-glass-active font-bold' : 't-card opacity-75'
+                      }`}
+                    >
+                      <span>{s.title}</span>
+                      <span className="font-black">{s.primary}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            {renderSwipeableSection()}
+          </div>
+        );
+      }
+
+      // 6 · 晶格浮舱：四列棱镜分段舱条（状态色点 + 主值速览）+ 无限横滑图表面板 + 单行轻摘要
+      if (layoutId === 'carbon_focus') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <div className="grid grid-cols-4 gap-1.5">
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => selectFocus(s.id)}
+                    className={`relative overflow-hidden py-2.5 px-2 rounded-2xl flex flex-col items-start gap-1 text-left transition active:scale-95 ${
+                      act ? 't-glass-active' : 't-card opacity-85'
+                    }`}
+                    aria-pressed={act}
+                  >
+                    <div className="w-full flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold opacity-70 truncate">{s.short}</span>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: s.color, opacity: act ? 1 : 0.45 }}
+                      />
+                    </div>
+                    <div
+                      className="text-xs font-black leading-none truncate w-full"
+                      style={{ color: act ? s.color : 'var(--t-text-primary)' }}
+                    >
+                      {s.primary}
+                    </div>
+                    {act && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-3 bottom-1 h-[2.5px] rounded-full"
+                        style={{ backgroundColor: s.color }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {renderSwipeableSection()}
+            <div className="flex items-center justify-between px-1 py-2 text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+              <span className="opacity-65">
+                节律评分 <b style={{ color: 'var(--t-accent)' }}>{analytics.rhythmScore} 分</b>
+              </span>
+              <span className="opacity-65">
+                连续记录 <b style={{ color: 'var(--t-protein)' }}>{analytics.streakDays} 天</b>
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      // 7 · 灵动双栏：左 5 竖向四维切换栈 + 右 7 焦点 KPI 微曲线大卡 + 可横滑图表面板
+      if (layoutId === 'horizon_split') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <div className="grid grid-cols-12 gap-2.5 items-stretch">
+              <div className="col-span-5 flex flex-col gap-1.5">
+                {sectionMeta.map((s) => {
+                  const act = focusSection === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => selectFocus(s.id)}
+                      className={`px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between transition ${
+                        act ? 't-btn-accent' : 't-card opacity-75'
+                      }`}
+                    >
+                      <span>{s.short}</span>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: act ? 'var(--t-accent-fg)' : s.color }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="col-span-7 t-card rounded-[20px] p-3.5 flex flex-col justify-between gap-2">
+                <div className="text-[11px] font-bold opacity-65">{activeMeta.title}</div>
+                <div className="text-3xl font-black leading-none" style={{ color: activeMeta.color }}>
+                  {activeMeta.primary}
+                </div>
+                <div className="text-[10px] opacity-60 truncate">{activeMeta.sub}</div>
+                <MiniSparkline values={activeMeta.spark} color={activeMeta.color} width={150} height={26} />
+              </div>
+            </div>
+            {renderSwipeableSection()}
+          </div>
+        );
+      }
+
+      // 8 · 折纸画册：2×2 对称折页切换格 + 无限横滑图表 + 单行轻摘要
+      if (layoutId === 'card_stack') {
+        return (
+          <div className="space-y-4 tabular-nums">
+            <div className="grid grid-cols-2 gap-2">
+              {sectionMeta.map((s) => {
+                const act = focusSection === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => selectFocus(s.id)}
+                    className={`rounded-[18px] px-3 py-2.5 flex items-center justify-between text-left transition active:scale-[0.98] ${
+                      act ? 't-glass-active' : 't-card'
+                    }`}
+                    aria-pressed={act}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold opacity-65">{s.short}</div>
+                      <div className="text-sm font-black mt-0.5 truncate" style={{ color: act ? 'var(--t-accent-soft-text)' : s.color }}>
+                        {s.primary}
+                      </div>
+                    </div>
+                    <s.Icon className="w-4 h-4 shrink-0 opacity-65" style={{ color: act ? 'var(--t-accent-soft-text)' : s.color }} />
+                  </button>
+                );
+              })}
+            </div>
+            {renderSwipeableSection()}
+            <div className="flex items-center justify-between px-1 py-2 text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+              <span className="opacity-65">节律总分 <b>{analytics.rhythmScore} 分</b></span>
+              <span className="opacity-65">活跃天数 <b style={{ color: 'var(--t-protein)' }}>{analytics.activeDays28}/28</b></span>
+            </div>
+          </div>
+        );
+      }
+
+      // 9 · 素简清单：纯细线手风琴（无今日快捷行）+ 轻细线三列摘要
+      return (
+        <div className="space-y-5">
+          <section
+            className="t-card trend-card-perf rounded-[20px] overflow-hidden divide-y"
+            style={{ borderColor: 'var(--t-border)' }}
+          >
+            {sectionMeta.map((row) => {
+              const expanded = zenOpen === row.id;
+              return (
+                <div
+                  key={row.id}
+                  ref={(el) => {
+                    zenCardRefs.current[row.id] = el;
+                  }}
+                  style={{ borderColor: 'var(--t-border)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!expanded) {
+                        const node = zenCardRefs.current[row.id];
+                        const scroller = (node?.closest('.app-scroll') as HTMLElement | null) ?? null;
+                        pendingZenScrollRef.current = {
+                          sec: row.id,
+                          prevOffsetTop:
+                            node && scroller
+                              ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+                              : null,
+                        };
+                      }
+                      setZenOpen(expanded ? null : row.id);
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold">{row.title}</div>
+                      <div className="text-[10px] opacity-60 tabular-nums mt-0.5 truncate">
+                        {row.primary} · {row.sub}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <MiniSparkline values={row.spark} color={row.color} width={54} height={20} />
+                      <ChevronDown
+                        className={`w-4 h-4 opacity-50 transition ${expanded ? 'rotate-180' : ''}`}
+                      />
+                    </div>
+                  </button>
+                  {expanded && <div className="px-2 pb-3">{renderSection(row.id)}</div>}
+                </div>
+              );
+            })}
+          </section>
+          <div
+            className="grid grid-cols-3 text-center py-2.5 tabular-nums text-[11px]"
+            style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)' }}
+          >
+            <div>
+              <span className="opacity-50">BMI </span>
+              <b>{latestBmi ?? '--'}</b>
+            </div>
+            <div style={{ borderLeft: '1px solid var(--t-border)', borderRight: '1px solid var(--t-border)' }}>
+              <span className="opacity-50">均睡 </span>
+              <b style={{ color: 'var(--t-sleep)' }}>
+                {analytics.avgSleep7 > 0 ? `${analytics.avgSleep7}h` : '--'}
+              </b>
+            </div>
+            <div>
+              <span className="opacity-50">连续 </span>
+              <b style={{ color: 'var(--t-protein)' }}>{analytics.streakDays}天</b>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <>
+        {renderTrendsByLayout()}
+
+        <MetricInputModal
+          config={bodyMetricConfig}
+          onConfirm={(val) => {
+            if (val === undefined || !quickMetricModal) return;
+            if (quickMetricModal === 'fat') {
+              onSaveBodyMetric({ ...todayMetric, bodyFatPct: val });
+            } else if (quickMetricModal === 'waist') {
+              onSaveBodyMetric({ ...todayMetric, waistCm: val });
+            } else {
+              onSaveBodyMetric({ ...todayMetric, weightKg: val });
+            }
           }}
-        >
-          <div className="flex items-center justify-between text-[11px] font-bold">
-            <span>体态走势</span>
-            <Scale className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} />
-          </div>
-          <div className="text-lg font-black leading-none">
-            {latestWeight !== undefined ? `${latestWeight} kg` : '--'}
-          </div>
-          <MiniSparkline values={weightValues14} color="var(--t-protein)" width={110} height={24} />
-        </button>
+          onClose={() => setQuickMetricModal(null)}
+        />
+      </>
+    );
+  }
+);
 
-        <button
-          type="button"
-          onClick={() => setFocusSection('energy')}
-          className="t-card p-3.5 text-left space-y-2 transition active:scale-[0.98]"
-          style={{
-            border: focusSection === 'energy' ? '1.5px solid var(--t-accent)' : undefined,
-          }}
-        >
-          <div className="flex items-center justify-between text-[11px] font-bold">
-            <span>热量收支</span>
-            <Flame className="w-3.5 h-3.5" style={{ color: 'var(--t-carbs)' }} />
-          </div>
-          <div className="text-lg font-black leading-none">{analytics.avgIntake7} kcal</div>
-          <MiniSparkline values={intakeValues7} color="var(--t-carbs)" width={110} height={24} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFocusSection('sleep')}
-          className="t-card p-3.5 text-left space-y-2 transition active:scale-[0.98]"
-          style={{
-            border: focusSection === 'sleep' ? '1.5px solid var(--t-accent)' : undefined,
-          }}
-        >
-          <div className="flex items-center justify-between text-[11px] font-bold">
-            <span>睡眠节律</span>
-            <Moon className="w-3.5 h-3.5" style={{ color: 'var(--t-sleep)' }} />
-          </div>
-          <div className="text-lg font-black leading-none">
-            {analytics.avgSleep7 > 0 ? `${analytics.avgSleep7} h` : '--'}
-          </div>
-          <MiniSparkline values={sleepValues7} color="var(--t-sleep)" width={110} height={24} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFocusSection('habit')}
-          className="t-card p-3.5 text-left space-y-2 transition active:scale-[0.98]"
-          style={{
-            border: focusSection === 'habit' ? '1.5px solid var(--t-accent)' : undefined,
-          }}
-        >
-          <div className="flex items-center justify-between text-[11px] font-bold">
-            <span>28日打卡</span>
-            <Calendar className="w-3.5 h-3.5" style={{ color: 'var(--t-accent)' }} />
-          </div>
-          <div className="text-lg font-black leading-none">{analytics.activeDays28}/28 天</div>
-          <div className="text-[10px] opacity-60">连续 {analytics.streakDays} 天</div>
-        </button>
-      </section>
-
-      {renderSection(focusSection)}
-
-      <QuickVitalShortcuts
-        todaySteps={todaySteps}
-        urinationCount={urinationCount}
-        bowelCount={bowelCount}
-        lateNightUsed={lateNightAdvice.usedNights}
-        lateNightMax={lateNightAdvice.recommendedMaxNights}
-        lateNightOver={lateNightAdvice.isOver}
-        onOpenStepsModal={onOpenStepsModal}
-        onOpenToiletModal={onOpenToiletModal}
-      />
-    </div>
-  );
-
-  return (
-    <>
-      {layoutId === 'zen_list' ? renderZenListTrends() : renderDualColumnTrends()}
-
-      <MetricInputModal
-        config={weightMetricConfig}
-        onConfirm={(val) => {
-          if (val === undefined) return;
-          onSaveBodyMetric({
-            ...todayMetric,
-            weightKg: val,
-          });
-        }}
-        onClose={() => setWeightModalOpen(false)}
-      />
-    </>
-  );
-};
+TrendsTab.displayName = 'TrendsTab';

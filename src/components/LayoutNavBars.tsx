@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Camera,
@@ -6,6 +6,7 @@ import {
   Home,
   Settings,
   Utensils,
+  X,
 } from 'lucide-react';
 import type { PagerSwipeProgress } from './SwipeablePager';
 
@@ -193,6 +194,7 @@ export const AuraRingBottomNav: React.FC<CommonNavProps> = ({
 const SAND_ITEMS: ReadonlyArray<[NavAppView, typeof Home, string]> = [
   ['home', Home, '今日'],
   ['diet', Utensils, '饮食'],
+  ['exercise', Dumbbell, '运动'],
   ['trends', BarChart3, '趋势'],
   ['settings', Settings, '设置'],
 ];
@@ -265,7 +267,7 @@ export const SandBentoBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
         className="pointer-events-auto t-nav rounded-[26px] px-2 py-1.5 w-full"
         style={{ border: '1px solid var(--t-border)' }}
       >
-        <div ref={navRef} className="relative grid grid-cols-4 gap-1">
+        <div ref={navRef} className="relative grid grid-cols-5 gap-1">
           <span
             ref={pillRef}
             aria-hidden="true"
@@ -310,16 +312,17 @@ export const SandBentoBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
 };
 
 /* =====================================================================
- * 3 · 纵轴画廊 (side_rail)
- * 点击：左侧磁吸右冲 + 竖向锚针由中绽放；滑动：120Hz 垂直电梯井升降 + 井道滑入
+ * 3 · 云卷长廊 (side_rail)
+ * 右下角悬浮「云卷折叠胶囊」（可卷可展）：底部 80% 完全通透，与其余 8 套彻底区分
+ * 点击：弹性跃起 + 柔光环晕；滑动：120Hz 胶囊轻漂呼吸 + 空气动力倾角掠入
  * ===================================================================== */
-const RAIL_TOP_ITEMS: ReadonlyArray<[NavAppView, typeof Home, string]> = [
+const RAIL_ORDER: ReadonlyArray<[NavAppView, typeof Home, string]> = [
   ['home', Home, '今日'],
   ['diet', Utensils, '饮食'],
   ['exercise', Dumbbell, '运动'],
   ['trends', BarChart3, '趋势'],
+  ['settings', Settings, '设置'],
 ];
-const RAIL_ORDER: readonly NavAppView[] = ['home', 'diet', 'exercise', 'trends', 'settings'];
 
 export const SideRailNav: React.FC<CommonNavProps> = ({
   activeView,
@@ -328,159 +331,186 @@ export const SideRailNav: React.FC<CommonNavProps> = ({
   onSelectView,
   onOpenCamera,
 }) => {
-  const asideRef = useRef<HTMLElement | null>(null);
-  const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const elevatorRef = useRef<HTMLSpanElement | null>(null);
-  const rectsRef = useRef<ItemRect[]>([]);
-  const activeIdx = Math.max(0, RAIL_ORDER.indexOf(activeView));
-
-  const placeElevator = (pos: number, stretch: number, durMs: number | null) => {
-    const el = elevatorRef.current;
-    const r = interpolateRect(rectsRef.current, pos);
-    if (!el || !r) return;
-    const scaleY = 1 + stretch * 0.28;
-    const scaleX = 1 - stretch * 0.10;
-    el.style.opacity = '1';
-    el.style.transition =
-      durMs !== null
-        ? `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
-        : 'none';
-    el.style.width = `${r.width.toFixed(1)}px`;
-    el.style.height = `${r.height.toFixed(1)}px`;
-    el.style.transform = `translate3d(${r.left.toFixed(1)}px, ${r.top.toFixed(1)}px, 0) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
-  };
-
-  useLayoutEffect(() => {
-    rectsRef.current = measureButtonRects(asideRef.current, btnRefs.current);
-    placeElevator(activeIdx, 0, navAnim.mode === 'swipe' ? 220 : null);
-  }, [activeIdx, navAnim.mode, navAnim.nonce]);
+  const [expanded, setExpanded] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const activeIdx = Math.max(0, RAIL_ORDER.findIndex(([k]) => k === activeView));
+  const [activeKey, ActiveIcon, activeLabel] = RAIL_ORDER[activeIdx];
 
   useEffect(() => {
-    const aside = asideRef.current;
-    if (!aside) return;
-    const remeasure = () => {
-      rectsRef.current = measureButtonRects(aside, btnRefs.current);
-      placeElevator(activeIdx, 0, null);
+    setExpanded(false);
+  }, [activeView]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+      }
     };
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(remeasure) : null;
-    ro?.observe(aside);
-    window.addEventListener('resize', remeasure);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', remeasure);
-    };
-  }, [activeIdx]);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [expanded]);
 
   useEffect(() => {
     const handler = (p: PagerSwipeProgress) => {
-      placeElevator(
-        p.position,
-        p.dragging ? p.stretch : 0,
-        p.dragging ? null : (p.snapDurationMs ?? 220)
-      );
+      if (p.dragging) {
+        setExpanded(false);
+      }
+      const el = pillRef.current;
+      if (!el) return;
+      if (p.dragging) {
+        const delta = p.position - activeIdx;
+        const shift = Math.max(-8, Math.min(8, delta * 9));
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(${shift.toFixed(1)}px, 0, 0) scaleX(${(1 + p.stretch * 0.04).toFixed(3)})`;
+      } else {
+        el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0) scaleX(1)';
+      }
     };
     swipeProgressListenerRef.current = handler;
     return () => {
       if (swipeProgressListenerRef.current === handler) swipeProgressListenerRef.current = null;
     };
-  }, [swipeProgressListenerRef]);
+  }, [activeIdx, swipeProgressListenerRef]);
 
-  const getIconAnim = (active: boolean) => {
-    if (!active || navAnim.nonce === 0) return '';
-    if (navAnim.mode === 'tap') return 'nav-tap-rail-dash';
-    return navAnim.dir > 0 ? 'nav-swipe-rail-drop-d' : 'nav-swipe-rail-drop-u';
-  };
+  const isTap = navAnim.nonce > 0 && navAnim.mode === 'tap';
+  const animClass =
+    navAnim.nonce > 0
+      ? navAnim.mode === 'tap'
+        ? 'nav-tap-ribbon-spring'
+        : navAnim.dir > 0
+          ? 'nav-swipe-ribbon-tilt-r'
+          : 'nav-swipe-ribbon-tilt-l'
+      : '';
 
   return (
-    <aside
-      ref={asideRef}
-      className="absolute left-2.5 top-3 bottom-3 w-[52px] rounded-[26px] flex flex-col items-center justify-between py-3 t-nav z-30"
-      style={{ border: '1px solid var(--t-border)' }}
+    <div
+      ref={rootRef}
+      className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-2 safe-bottom flex justify-end items-center"
     >
-      <span
-        ref={elevatorRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 z-0 rounded-2xl t-pill-soft opacity-0"
-        style={{ willChange: 'transform' }}
-      />
-      <div className="relative z-10 flex flex-col items-center gap-2.5 sm:gap-3.5">
-        {RAIL_TOP_ITEMS.map(([k, Icon, lbl], idx) => {
-          const active = activeView === k;
-          return (
-            <button
-              key={k}
-              ref={(el) => {
-                btnRefs.current[idx] = el;
-              }}
-              type="button"
-              onClick={() => onSelectView(k)}
-              className={`relative w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition-opacity ${
-                active ? 'opacity-100' : 'opacity-50 hover:opacity-100'
-              }`}
-              style={active ? { color: 'var(--t-accent-soft-text)' } : undefined}
-              title={lbl}
-              aria-label={lbl}
-            >
-              {active && (
-                <span
-                  key={navAnim.mode === 'tap' ? `rail-needle-${k}-${navAnim.nonce}` : `rail-needle-${k}`}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute -left-1.5 top-2 bottom-2 w-[2.5px] rounded-full ${
-                    navAnim.nonce > 0 && navAnim.mode === 'tap' ? 'nav-tap-rail-needle' : ''
-                  }`}
-                  style={{ backgroundColor: 'var(--t-accent)' }}
-                />
-              )}
-              <span
-                key={active ? `rail-${k}-${navAnim.nonce}` : `rail-${k}`}
-                className={`inline-flex items-center justify-center ${getIconAnim(active)}`}
+      {expanded ? (
+        <nav
+          aria-label="主导航"
+          className="pointer-events-auto vl-subpage-enter h-11 rounded-full t-nav shadow-xl px-1.5 inline-flex items-center gap-0.5 max-w-full"
+          style={{ border: '1px solid var(--t-border)' }}
+        >
+          {RAIL_ORDER.map(([k, Icon, lbl]) => {
+            const active = activeView === k;
+            const itemTap = active && isTap;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  onSelectView(k);
+                  setExpanded(false);
+                }}
+                className={`relative w-10 h-9 rounded-full flex items-center justify-center transition-all active:scale-95 ${
+                  active ? 't-pill-soft opacity-100' : 'opacity-55 hover:opacity-95'
+                }`}
+                style={active ? { color: 'var(--t-accent-soft-text)' } : undefined}
+                title={lbl}
+                aria-label={lbl}
               >
-                <Icon className="w-4 h-4" />
-              </span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={onOpenCamera}
-          className="w-9 h-9 rounded-2xl t-btn-accent flex items-center justify-center shrink-0 active:scale-95 transition"
-          title="拍照"
-          aria-label="拍照"
-        >
-          <Camera className="w-4 h-4" />
-        </button>
-      </div>
-      <button
-        ref={(el) => {
-          btnRefs.current[4] = el;
-        }}
-        type="button"
-        onClick={() => onSelectView('settings')}
-        className={`relative z-10 w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition-opacity ${
-          activeView === 'settings' ? 'opacity-100' : 'opacity-50 hover:opacity-100'
-        }`}
-        style={activeView === 'settings' ? { color: 'var(--t-accent-soft-text)' } : undefined}
-        title="设置"
-        aria-label="设置"
-      >
-        {activeView === 'settings' && (
+                {itemTap && (
+                  <span
+                    key={`rb-halo-${k}-${navAnim.nonce}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0.5 rounded-full nav-tap-ribbon-halo"
+                    style={{ border: '1.5px solid var(--t-accent)' }}
+                  />
+                )}
+                <span
+                  key={active ? `rb-${k}-${navAnim.nonce}` : `rb-${k}`}
+                  className={`inline-flex items-center justify-center ${active ? animClass : ''}`}
+                >
+                  <Icon className="w-[17px] h-[17px]" strokeWidth={active ? 2.25 : 1.8} />
+                </span>
+              </button>
+            );
+          })}
           <span
-            key={navAnim.mode === 'tap' ? `rail-needle-settings-${navAnim.nonce}` : 'rail-needle-settings'}
             aria-hidden="true"
-            className={`pointer-events-none absolute -left-1.5 top-2 bottom-2 w-[2.5px] rounded-full ${
-              navAnim.nonce > 0 && navAnim.mode === 'tap' ? 'nav-tap-rail-needle' : ''
-            }`}
-            style={{ backgroundColor: 'var(--t-accent)' }}
+            className="w-px h-4 mx-0.5 shrink-0"
+            style={{ backgroundColor: 'var(--t-border)' }}
           />
-        )}
-        <span
-          key={activeView === 'settings' ? `rail-settings-${navAnim.nonce}` : 'rail-settings'}
-          className={`inline-flex items-center justify-center ${getIconAnim(activeView === 'settings')}`}
-        >
-          <Settings className="w-4 h-4" />
-        </span>
-      </button>
-    </aside>
+          <button
+            type="button"
+            onClick={() => {
+              setExpanded(false);
+              onOpenCamera();
+            }}
+            className="w-9 h-9 rounded-full t-btn-accent flex items-center justify-center shrink-0 active:scale-95 transition"
+            title="拍照"
+            aria-label="拍照"
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded(false)}
+            className="w-8 h-8 rounded-full flex items-center justify-center opacity-55 hover:opacity-95 shrink-0 active:scale-90 transition"
+            aria-label="收起导航"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </nav>
+      ) : (
+        <div className="pointer-events-auto inline-flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenCamera}
+            className="w-10 h-10 rounded-full t-nav shadow-md flex items-center justify-center shrink-0 active:scale-95 transition"
+            style={{ border: '1px solid var(--t-border)', color: 'var(--t-text-primary)' }}
+            title="拍照"
+            aria-label="拍照"
+          >
+            <Camera className="w-[17px] h-[17px]" />
+          </button>
+          <button
+            ref={pillRef}
+            type="button"
+            onClick={() => setExpanded(true)}
+            aria-expanded="false"
+            aria-label={`展开导航，当前${activeLabel}`}
+            className="relative h-11 pl-3.5 pr-3 rounded-full t-nav shadow-lg inline-flex items-center gap-2 active:scale-95 transition"
+            style={{ border: '1px solid var(--t-border)', willChange: 'transform' }}
+          >
+            {isTap && (
+              <span
+                key={`rb-halo-${activeKey}-${navAnim.nonce}`}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0.5 rounded-full nav-tap-ribbon-halo"
+                style={{ border: '1.5px solid var(--t-accent)' }}
+              />
+            )}
+            <span
+              key={`rb-${activeKey}-${navAnim.nonce}`}
+              className={`inline-flex items-center justify-center ${animClass}`}
+              style={{ color: 'var(--t-accent)' }}
+            >
+              <ActiveIcon className="w-[17px] h-[17px]" strokeWidth={2.2} />
+            </span>
+            <span className="text-xs font-bold leading-none">{activeLabel}</span>
+            <span className="inline-flex items-center gap-0.5 pl-0.5" aria-hidden="true">
+              {RAIL_ORDER.map(([k], i) => (
+                <span
+                  key={k}
+                  className="h-1 rounded-full transition-all duration-200"
+                  style={{
+                    width: i === activeIdx ? '10px' : '4px',
+                    backgroundColor: i === activeIdx ? 'var(--t-accent)' : 'var(--t-text-muted)',
+                    opacity: i === activeIdx ? 1 : 0.35,
+                  }}
+                />
+              ))}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -741,9 +771,8 @@ export const MochaPulseBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>>
 };
 
 /* =====================================================================
- * 6 · 暮灰四环 (carbon_focus)
- * 未选中图标绝对垂直居中，选中图标轻盈上浮 3px + 底部圆点呈现；
- * 点击：图标升起 + 卫星圆点弹射；滑动：120Hz 流星彗尾圆点横向跟滑
+ * 6 · 晶格浮舱 (carbon_focus)
+ * 悬浮玻璃晶格舱坞：点击=棱镜微弹+方框波纹，滑动=120Hz 浮舱底光条跟手横滑+微倾漂移
  * ===================================================================== */
 const CARBON_ITEMS: ReadonlyArray<[NavAppView, typeof Home, string]> = [
   ['home', Home, '今日'],
@@ -761,51 +790,30 @@ export const CarbonFocusBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>
 }) => {
   const navRef = useRef<HTMLElement | null>(null);
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const iconWrapRefs = useRef<Array<HTMLSpanElement | null>>([]);
-  const cometRef = useRef<HTMLSpanElement | null>(null);
+  const podRef = useRef<HTMLSpanElement | null>(null);
   const rectsRef = useRef<ItemRect[]>([]);
   const activeIdx = Math.max(0, CARBON_ITEMS.findIndex(([k]) => k === activeView));
 
-  const placeComet = (pos: number, stretch: number, durMs: number | null, playTapPop: boolean) => {
-    const comet = cometRef.current;
+  const placePod = (pos: number, stretch: number, durMs: number | null) => {
+    const pod = podRef.current;
     const r = interpolateRect(rectsRef.current, pos);
-    if (!comet || !r) return;
-    const w = 4 + stretch * 20;
+    if (!pod || !r) return;
+    const w = Math.max(44, r.width - 6) + stretch * 10;
     const x = r.cx - w / 2;
-    comet.style.opacity = '1';
-    comet.style.transition =
+    const y = r.cy - 20;
+    pod.style.opacity = '1';
+    pod.style.transition =
       durMs !== null
         ? `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), width ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
         : 'none';
-    comet.style.width = `${w.toFixed(1)}px`;
-    comet.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
-
-    const dot = comet.firstElementChild as HTMLElement | null;
-    if (dot && playTapPop) {
-      dot.classList.remove('nav-tap-carbon-orbit');
-      void dot.offsetWidth;
-      dot.classList.add('nav-tap-carbon-orbit');
-    }
-  };
-
-  const syncIconElevations = (pos: number, dragging: boolean, durMs: number | null) => {
-    iconWrapRefs.current.forEach((node, idx) => {
-      if (!node) return;
-      const proximity = Math.max(0, 1 - Math.abs(pos - idx));
-      const liftY = -3 * proximity;
-      const scale = 1 + 0.1 * proximity;
-      node.style.transition = dragging
-        ? 'none'
-        : `transform ${durMs ?? 240}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      node.style.transform = `translate3d(0, ${liftY.toFixed(2)}px, 0) scale(${scale.toFixed(3)})`;
-    });
+    pod.style.width = `${w.toFixed(1)}px`;
+    pod.style.height = '40px';
+    pod.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
   };
 
   useLayoutEffect(() => {
     rectsRef.current = measureButtonRects(navRef.current, btnRefs.current);
-    const isTap = navAnim.nonce > 0 && navAnim.mode === 'tap';
-    placeComet(activeIdx, 0, navAnim.mode === 'swipe' ? 210 : null, isTap);
-    syncIconElevations(activeIdx, false, 240);
+    placePod(activeIdx, 0, navAnim.mode === 'swipe' ? 230 : null);
   }, [activeIdx, navAnim.mode, navAnim.nonce]);
 
   useEffect(() => {
@@ -813,7 +821,7 @@ export const CarbonFocusBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>
     if (!nav) return;
     const remeasure = () => {
       rectsRef.current = measureButtonRects(nav, btnRefs.current);
-      placeComet(activeIdx, 0, null, false);
+      placePod(activeIdx, 0, null);
     };
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(remeasure) : null;
     ro?.observe(nav);
@@ -826,13 +834,11 @@ export const CarbonFocusBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>
 
   useEffect(() => {
     const handler = (p: PagerSwipeProgress) => {
-      placeComet(
+      placePod(
         p.position,
         p.dragging ? p.stretch : 0,
-        p.dragging ? null : (p.snapDurationMs ?? 210),
-        false
+        p.dragging ? null : (p.snapDurationMs ?? 230)
       );
-      syncIconElevations(p.position, p.dragging, p.snapDurationMs ?? 210);
     };
     swipeProgressListenerRef.current = handler;
     return () => {
@@ -841,15 +847,40 @@ export const CarbonFocusBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>
   }, [swipeProgressListenerRef]);
 
   return (
-    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-5 pb-1 safe-bottom flex justify-center">
+    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1.5 safe-bottom flex justify-center">
       <nav
         ref={navRef}
-        className="pointer-events-auto relative t-nav rounded-2xl px-4 py-1.5 flex items-center justify-between w-full max-w-sm"
+        className="pointer-events-auto relative t-nav rounded-[22px] px-2 py-1.5 grid grid-cols-5 items-center w-full max-w-sm shadow-lg"
         style={{ border: '1px solid var(--t-border)' }}
       >
+        <span
+          ref={podRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-0 z-0 rounded-[15px] opacity-0 flex items-end justify-center pb-[3px]"
+          style={{
+            background:
+              'color-mix(in srgb, var(--t-accent) 13%, var(--t-surface))',
+            boxShadow:
+              'inset 0 0 0 1px color-mix(in srgb, var(--t-accent) 30%, transparent)',
+            willChange: 'transform, width',
+          }}
+        >
+          <span
+            className="w-5 h-[3px] rounded-full"
+            style={{ backgroundColor: 'var(--t-accent)' }}
+          />
+        </span>
         {CARBON_ITEMS.map(([k, Icon, lbl], idx) => {
           const active = activeView === k;
-          const tapBounce = active && navAnim.nonce > 0 && navAnim.mode === 'tap';
+          const isTap = active && navAnim.nonce > 0 && navAnim.mode === 'tap';
+          const iconAnim =
+            active && navAnim.nonce > 0
+              ? navAnim.mode === 'tap'
+                ? 'nav-tap-prism-pop'
+                : navAnim.dir > 0
+                  ? 'nav-swipe-prism-drift-r'
+                  : 'nav-swipe-prism-drift-l'
+              : '';
           return (
             <button
               key={k}
@@ -859,41 +890,26 @@ export const CarbonFocusBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>
               type="button"
               onClick={() => onSelectView(k)}
               aria-label={lbl}
-              className="relative h-9 w-10 flex items-center justify-center transition-colors"
+              className="relative z-10 h-10 flex items-center justify-center rounded-[15px] transition-colors"
               style={{ color: active ? 'var(--t-accent)' : 'var(--t-text-muted)' }}
             >
+              {isTap && (
+                <span
+                  key={`pr-ring-${k}-${navAnim.nonce}`}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-1.5 inset-y-0.5 rounded-[15px] nav-tap-prism-ring"
+                  style={{ border: '1.5px solid var(--t-accent)' }}
+                />
+              )}
               <span
-                ref={(el) => {
-                  iconWrapRefs.current[idx] = el;
-                }}
-                key={tapBounce ? `cb-${k}-${navAnim.nonce}` : `cb-${k}`}
-                className={`inline-flex items-center justify-center ${
-                  tapBounce ? 'nav-tap-carbon-lift' : ''
-                }`}
-                style={{
-                  transform: active
-                    ? 'translate3d(0, -3px, 0) scale(1.1)'
-                    : 'translate3d(0, 0, 0) scale(1)',
-                }}
+                key={active ? `pr-${k}-${navAnim.nonce}` : `pr-${k}`}
+                className={`inline-flex items-center justify-center pb-0.5 ${iconAnim}`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.25 : 1.8} />
               </span>
             </button>
           );
         })}
-
-        {/* 底部独立流星圆点（点击卫星弹射，滑动 120Hz 拉尾滚滑） */}
-        <span
-          ref={cometRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-1.5 left-0 h-1 opacity-0"
-          style={{ willChange: 'transform, width' }}
-        >
-          <span
-            className="block w-full h-full rounded-full"
-            style={{ backgroundColor: 'var(--t-accent)' }}
-          />
-        </span>
       </nav>
     </div>
   );
@@ -1049,8 +1065,8 @@ export const HorizonSplitBottomNav: React.FC<CommonNavProps> = ({
 };
 
 /* =====================================================================
- * 8 · 表盘矩阵 (card_stack)
- * 点击：机械表冠棘轮卡位微旋；滑动：120Hz 表盘方框滑块精准扫掠 + 机械阻尼落定
+ * 8 · 折纸画册 (card_stack)
+ * 悬浮玻璃折页底坞：点击=顶轴 3D X 轴折页翻转，滑动=120Hz 柔光方圆浮块跟滑+画页横切
  * ===================================================================== */
 const STACK_ITEMS: ReadonlyArray<[NavAppView, typeof Home, string]> = [
   ['home', Home, '今日'],
@@ -1068,28 +1084,30 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
 }) => {
   const navRef = useRef<HTMLElement | null>(null);
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const frameRef = useRef<HTMLSpanElement | null>(null);
+  const thumbRef = useRef<HTMLSpanElement | null>(null);
   const rectsRef = useRef<ItemRect[]>([]);
   const activeIdx = Math.max(0, STACK_ITEMS.findIndex(([k]) => k === activeView));
 
-  const placeFrame = (pos: number, stretch: number, durMs: number | null) => {
-    const frame = frameRef.current;
+  const placeThumb = (pos: number, stretch: number, durMs: number | null) => {
+    const thumb = thumbRef.current;
     const r = interpolateRect(rectsRef.current, pos);
-    if (!frame || !r) return;
-    const scale = 1 - stretch * 0.10;
-    frame.style.opacity = '1';
-    frame.style.transition =
+    if (!thumb || !r) return;
+    const w = Math.max(46, r.width - 2) + stretch * 10;
+    const x = r.cx - w / 2;
+    const y = r.cy - 21;
+    thumb.style.opacity = '1';
+    thumb.style.transition =
       durMs !== null
-        ? `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+        ? `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), width ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
         : 'none';
-    frame.style.width = `${r.width.toFixed(1)}px`;
-    frame.style.height = `${r.height.toFixed(1)}px`;
-    frame.style.transform = `translate3d(${r.left.toFixed(1)}px, ${r.top.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+    thumb.style.width = `${w.toFixed(1)}px`;
+    thumb.style.height = '42px';
+    thumb.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
   };
 
   useLayoutEffect(() => {
     rectsRef.current = measureButtonRects(navRef.current, btnRefs.current);
-    placeFrame(activeIdx, 0, navAnim.mode === 'swipe' ? 200 : null);
+    placeThumb(activeIdx, 0, navAnim.mode === 'swipe' ? 210 : null);
   }, [activeIdx, navAnim.mode, navAnim.nonce]);
 
   useEffect(() => {
@@ -1097,7 +1115,7 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
     if (!nav) return;
     const remeasure = () => {
       rectsRef.current = measureButtonRects(nav, btnRefs.current);
-      placeFrame(activeIdx, 0, null);
+      placeThumb(activeIdx, 0, null);
     };
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(remeasure) : null;
     ro?.observe(nav);
@@ -1110,7 +1128,11 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
 
   useEffect(() => {
     const handler = (p: PagerSwipeProgress) => {
-      placeFrame(p.position, p.dragging ? p.stretch : 0, p.dragging ? null : (p.snapDurationMs ?? 200));
+      placeThumb(
+        p.position,
+        p.dragging ? p.stretch : 0,
+        p.dragging ? null : (p.snapDurationMs ?? 210)
+      );
     };
     swipeProgressListenerRef.current = handler;
     return () => {
@@ -1119,25 +1141,31 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
   }, [swipeProgressListenerRef]);
 
   return (
-    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1 safe-bottom flex justify-center">
+    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1.5 safe-bottom flex justify-center">
       <nav
         ref={navRef}
-        className="pointer-events-auto relative t-nav rounded-[26px] px-2.5 py-2 grid grid-cols-5 gap-1.5 w-full max-w-md"
+        className="pointer-events-auto relative t-nav rounded-[24px] p-1.5 grid grid-cols-5 items-center w-full max-w-sm shadow-lg"
         style={{ border: '1px solid var(--t-border)' }}
       >
         <span
-          ref={frameRef}
+          ref={thumbRef}
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 left-0 z-0 rounded-2xl t-pill-soft opacity-0"
-          style={{ willChange: 'transform' }}
+          className="pointer-events-none absolute top-0 left-0 z-0 t-pill-soft rounded-[18px] opacity-0"
+          style={{
+            boxShadow:
+              '0 2px 10px color-mix(in srgb, var(--t-accent) 12%, transparent), inset 0 1px 0 color-mix(in srgb, #ffffff 35%, transparent)',
+            willChange: 'transform, width',
+          }}
         />
         {STACK_ITEMS.map(([k, Icon, lbl], idx) => {
           const active = activeView === k;
           const animClass =
             active && navAnim.nonce > 0
               ? navAnim.mode === 'tap'
-                ? 'nav-tap-stack-ratchet'
-                : 'nav-swipe-stack-reticle'
+                ? 'nav-tap-folio-hinge'
+                : navAnim.dir > 0
+                  ? 'nav-swipe-folio-slide-r'
+                  : 'nav-swipe-folio-slide-l'
               : '';
           return (
             <button
@@ -1148,16 +1176,17 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
               type="button"
               onClick={() => onSelectView(k)}
               aria-label={lbl}
-              className={`relative z-10 py-2 rounded-2xl flex items-center justify-center transition-opacity ${
-                active ? 'opacity-100' : 'opacity-55 hover:opacity-90'
-              }`}
-              style={active ? { color: 'var(--t-accent-soft-text)' } : undefined}
+              className="relative z-10 h-[42px] flex items-center justify-center rounded-[18px] transition-colors"
+              style={{
+                color: active ? 'var(--t-accent)' : 'var(--t-text-muted)',
+              }}
             >
               <span
-                key={active ? `cs-${k}-${navAnim.nonce}` : `cs-${k}`}
+                key={active ? `fl-${k}-${navAnim.nonce}` : `fl-${k}`}
                 className={`inline-flex items-center justify-center ${animClass}`}
+                style={{ transformOrigin: '50% 0%' }}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.25 : 1.75} />
               </span>
             </button>
           );
@@ -1174,6 +1203,7 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
 const ZEN_ITEMS: ReadonlyArray<[NavAppView, string]> = [
   ['home', '今日'],
   ['diet', '饮食'],
+  ['exercise', '运动'],
   ['trends', '趋势'],
   ['settings', '设置'],
 ];

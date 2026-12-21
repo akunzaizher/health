@@ -13,7 +13,6 @@ import {
 } from '../data/pinyinDict';
 import {
   getEffectiveKeyboardScaleFactor,
-  getEffectiveKeyScaleFactor,
   resetKeyboardPrefs,
   setKeyboardPrefs,
   useKeyboardPrefs,
@@ -23,6 +22,7 @@ import {
   useImeFreqVersion,
 } from '../services/imeFreqStore';
 import { usePinyinDictVersion } from '../services/imeAssetLoader';
+import { triggerKeyHaptic, type KeyHapticKind } from '../services/hapticFeedback';
 
 /**
  * 移动端幽灵点击（Ghost Click）隔离护盾：
@@ -88,7 +88,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   onClose,
   foods = EMPTY_FOODS,
 }) => {
-  const { keyboardScale, keyScale } = useKeyboardPrefs();
+  const { keyboardScale } = useKeyboardPrefs();
   const [viewportH, setViewportH] = useState<number>(() =>
     typeof window !== 'undefined'
       ? Math.round(window.visualViewport?.height || window.innerHeight || 760)
@@ -142,31 +142,33 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
 
   const dims = useMemo(() => {
     const kb = getEffectiveKeyboardScaleFactor(keyboardScale);
-    const ky = getEffectiveKeyScaleFactor(keyScale);
-    const rawQwertyKeyH = Math.max(30, Math.min(72, 38 * kb * (0.45 + 0.55 * ky)));
-    const rawBottomKeyH = Math.max(32, Math.min(68, 38 * kb * (0.5 + 0.5 * ky)));
-    const rawNumKeyH = Math.max(34, Math.min(74, 42 * kb * (0.45 + 0.55 * ky)));
-    const rawRowGap = Math.max(4, Math.min(13, 6 * kb));
-    const rawDockPadTop = Math.max(4, Math.min(9, 5.5 * kb));
-    const rawDockPadBottom = Math.max(4, Math.min(7, 4.5 * kb));
+    const clampNum = (min: number, max: number, v: number) => Math.max(min, Math.min(max, v));
 
-    // 按当前真实视口高度（兼容手机浏览器地址栏压缩高度）施加安全上限，确保放大至 125% 时底部牢牢锚定且永不裁切
-    const maxRowsBudget = Math.max(152, Math.floor(viewportH * 0.44));
+    // 默认 100% 严格对齐移动端全宽紧凑大图键比例（紧凑 4px 外边距与键距、高大矩形键帽、清晰大字号）
+    const rawQwertyKeyH = clampNum(36, 62, 48 * kb);
+    const rawBottomKeyH = clampNum(36, 58, 46 * kb);
+    const rawNumKeyH = clampNum(38, 60, 48 * kb);
+    const rawRowGap = clampNum(5, 11, 8 * kb);
+    const rawDockPadTop = clampNum(4, 9, 6 * kb);
+    const rawDockPadBottom = clampNum(5, 11, 8 * kb);
+
+    // 按当前真实视口高度施加安全上限，确保放大至 125% 时底部牢牢锚定且不裁切
+    const maxRowsBudget = Math.max(168, Math.floor(viewportH * 0.42));
     const desiredRowsH = rawQwertyKeyH * 3 + rawBottomKeyH + rawRowGap * 3;
     const fitRatio = desiredRowsH > maxRowsBudget ? maxRowsBudget / desiredRowsH : 1;
 
     const qwertyKeyH = Math.round(rawQwertyKeyH * fitRatio);
     const bottomKeyH = Math.round(rawBottomKeyH * fitRatio);
     const numKeyH = Math.round(rawNumKeyH * fitRatio);
-    const keyGapX = Math.max(2, Math.min(8, Math.round(5.5 - (ky - 1) * 10)));
-    const rowGap = Math.max(3, Math.round(rawRowGap * fitRatio));
-    const dockPadX = Math.max(3, Math.min(16, Math.round(10 - (kb - 1) * 12)));
+    const keyGapX = 4;
+    const rowGap = Math.max(4, Math.round(rawRowGap * fitRatio));
+    const dockPadX = 4;
     const dockPadTop = Math.max(4, Math.round(rawDockPadTop * fitRatio));
     const dockPadBottom = Math.max(4, Math.round(rawDockPadBottom * fitRatio));
     const keyFontPx = Number(
-      Math.max(12.5, Math.min(24, 15.5 * (0.35 + 0.65 * ky) * Math.min(1, fitRatio + 0.08))).toFixed(1)
+      clampNum(15, 25, 20 * kb * Math.min(1, fitRatio + 0.06)).toFixed(1)
     );
-    const keyRadius = Math.max(8, Math.min(18, Math.round(11 * (0.5 + 0.5 * ky))));
+    const keyRadius = Math.round(clampNum(6, 10, 8 * kb));
 
     return {
       qwertyKeyH,
@@ -180,7 +182,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
       keyFontPx,
       keyRadius,
     };
-  }, [keyboardScale, keyScale, viewportH]);
+  }, [keyboardScale, viewportH]);
 
   const stopBackspaceRepeat = useCallback(() => {
     if (bsTimeoutRef.current !== null) {
@@ -246,6 +248,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   };
 
   const selectCandidateItem = (item: ImeCandidateItem) => {
+    triggerKeyHaptic('key');
     const curComp = composingRef.current;
     const consumed = Math.max(0, Math.min(curComp.length, item.consumedLen));
     const remaining = curComp.slice(consumed).replace(/^'+/, '');
@@ -321,9 +324,11 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
     e.stopPropagation();
     installGhostClickShield(e.clientX, e.clientY, 360);
     stopBackspaceRepeat();
+    triggerKeyHaptic('delete');
     performBackspaceOnce();
     bsTimeoutRef.current = window.setTimeout(() => {
       bsIntervalRef.current = window.setInterval(() => {
+        triggerKeyHaptic('delete');
         if (composingRef.current.length > 0) {
           setComposing((prev) => prev.slice(0, -1));
         } else if (preCommittedRef.current.length > 0) {
@@ -349,10 +354,11 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
     appendText(' ');
   };
 
-  const tap = (fn: () => void) => (e: React.PointerEvent) => {
+  const tap = (fn: () => void, haptic: KeyHapticKind = 'key') => (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
     installGhostClickShield(e.clientX, e.clientY, 360);
+    triggerKeyHaptic(haptic);
     fn();
   };
 
@@ -388,7 +394,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
       }}
     >
       {/* 精简固定高度顶栏：输入时在左设置与右收起之间原地展示拼音与候选词，键位永不下移 */}
-      <div className="h-[34px] flex items-center gap-1.5 mb-1.5">
+      <div className="h-[36px] flex items-center gap-1.5 mb-1.5 px-0.5">
         <button
           type="button"
           onPointerDown={(e) => {
@@ -401,7 +407,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             installGhostClickShield(e.clientX, e.clientY);
             setShowSizePanel((v) => !v);
           }}
-          aria-label="自定义键盘与键位大小"
+          aria-label="自定义键盘大小"
           className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center transition-colors ${
             showSizePanel ? 't-btn-accent' : 'ime-surface'
           }`}
@@ -479,14 +485,14 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
         </button>
       </div>
 
-      {/* 自定义键盘大小 / 键位大小滑块面板（向上浮层展示，避免顶推下方按键） */}
+      {/* 自定义键盘大小滑块面板（向上浮层展示，避免顶推下方按键） */}
       {showSizePanel && (
         <div
           className="absolute left-2 right-2 bottom-full mb-1.5 rounded-2xl px-3 py-2.5 t-modal-glass shadow-xl space-y-2 text-[11px] tabular-nums z-30"
           style={{ border: '1px solid var(--t-border)' }}
         >
           <div className="flex items-center justify-between">
-            <span className="font-bold opacity-80">键盘尺寸自定义</span>
+            <span className="font-bold opacity-80">键盘大小</span>
             <button
               type="button"
               onClick={(e) => {
@@ -516,21 +522,6 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             />
             <span className="w-10 text-right font-bold">{keyboardScale}%</span>
           </div>
-
-          <div className="flex items-center gap-2">
-            <span className="w-14 shrink-0 opacity-70">键位大小</span>
-            <input
-              type="range"
-              min={80}
-              max={125}
-              step={5}
-              value={keyScale}
-              onChange={(e) => setKeyboardPrefs({ keyScale: Number(e.target.value) })}
-              className="flex-1 h-1.5 rounded-full cursor-pointer"
-              style={{ accentColor: 'var(--t-accent)' }}
-            />
-            <span className="w-10 text-right font-bold">{keyScale}%</span>
-          </div>
         </div>
       )}
 
@@ -545,14 +536,14 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                 onPointerDown={tap(() => handleQwertyKey(k))}
                 onClick={swallowClick}
                 style={keyStyle}
-                className="ime-key font-medium flex items-center justify-center"
+                className="ime-key font-semibold flex items-center justify-center"
               >
                 {lang === 'en' && shift ? k.toUpperCase() : k}
               </button>
             ))}
           </div>
 
-          <div className="grid grid-cols-9 px-2.5" style={{ gap: `${dims.keyGapX}px` }}>
+          <div className="grid grid-cols-9 px-[4.5%]" style={{ gap: `${dims.keyGapX}px` }}>
             {QWERTY_ROWS[1].map((k) => (
               <button
                 key={k}
@@ -560,7 +551,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                 onPointerDown={tap(() => handleQwertyKey(k))}
                 onClick={swallowClick}
                 style={keyStyle}
-                className="ime-key font-medium flex items-center justify-center"
+                className="ime-key font-semibold flex items-center justify-center"
               >
                 {lang === 'en' && shift ? k.toUpperCase() : k}
               </button>
@@ -578,10 +569,10 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                 } else {
                   setLang('en');
                 }
-              })}
+              }, 'fn')}
               onClick={swallowClick}
               style={{ ...keyStyle, fontSize: '12px' }}
-              className={`w-11 shrink-0 font-semibold flex items-center justify-center ${
+              className={`w-[46px] shrink-0 font-semibold flex items-center justify-center ${
                 lang === 'en' && shift ? 't-btn-accent' : 'ime-key-fn'
               }`}
             >
@@ -595,7 +586,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                   onPointerDown={tap(() => handleQwertyKey(k))}
                   onClick={swallowClick}
                   style={keyStyle}
-                  className="ime-key font-medium flex items-center justify-center"
+                  className="ime-key font-semibold flex items-center justify-center"
                 >
                   {lang === 'en' && shift ? k.toUpperCase() : k}
                 </button>
@@ -610,17 +601,17 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
               onClick={swallowClick}
               aria-label="退格"
               style={keyStyle}
-              className="w-11 shrink-0 ime-key-fn flex items-center justify-center"
+              className="w-[46px] shrink-0 ime-key-fn flex items-center justify-center"
             >
-              <Delete className="w-4 h-4" />
+              <Delete className="w-[18px] h-[18px]" />
             </button>
           </div>
 
           {/* 底部功能行（123 / 中文-EN / 宽空格 / 清空） */}
-          <div className="flex items-center" style={{ gap: `${dims.keyGapX + 1}px` }}>
+          <div className="flex items-center" style={{ gap: `${dims.keyGapX}px` }}>
             <button
               type="button"
-              onPointerDown={tap(() => switchMode('numeric'))}
+              onPointerDown={tap(() => switchMode('numeric'), 'fn')}
               onClick={swallowClick}
               style={bottomKeyStyle}
               className="w-13 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
@@ -629,7 +620,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             </button>
             <button
               type="button"
-              onPointerDown={tap(toggleLanguage)}
+              onPointerDown={tap(toggleLanguage, 'fn')}
               onClick={swallowClick}
               style={bottomKeyStyle}
               className="w-12 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
@@ -656,7 +647,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                 } else {
                   onChange('');
                 }
-              })}
+              }, 'delete')}
               onClick={swallowClick}
               style={bottomKeyStyle}
               className="w-14 shrink-0 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
@@ -726,7 +717,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             </button>
             <button
               type="button"
-              onPointerDown={tap(() => onChange(''))}
+              onPointerDown={tap(() => onChange(''), 'delete')}
               onClick={swallowClick}
               style={{ borderRadius: `${dims.keyRadius}px` }}
               className="flex-1 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
@@ -735,7 +726,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             </button>
             <button
               type="button"
-              onPointerDown={tap(() => switchMode('qwerty'))}
+              onPointerDown={tap(() => switchMode('qwerty'), 'fn')}
               onClick={swallowClick}
               style={{ borderRadius: `${dims.keyRadius}px` }}
               className="flex-1 ime-key-fn text-xs font-bold flex items-center justify-center"

@@ -36,6 +36,7 @@ import type { AddWaterEntryInput } from '../utils/hydration';
 import { ElasticScrollView } from './ElasticScrollView';
 import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
 import { TimePickerModal } from './TimePickerModal';
+import { FluidSurface } from './FluidSurface';
 
 interface HydrationModalProps {
   isOpen: boolean;
@@ -403,8 +404,7 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
         {/* 顶部栏（固定高度） */}
         <div
           data-sheet-drag-zone="true"
-          className="px-4 pt-1 pb-2.5 flex items-center justify-between gap-2 shrink-0"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="t-sheet-header pb-2.5 flex items-center justify-between gap-2"
         >
           <h3 className="text-sm font-extrabold flex items-center gap-1.5 shrink-0">
             <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
@@ -427,17 +427,12 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
 
         {/* 上半区锁定操作台：水波进度环 + 常用水杯 + 快捷记水按钮 */}
         <div className="px-4 pt-3 pb-3 space-y-3 shrink-0">
-          {/* 动态水波进度环卡片（固定单行状态槽，不因次数或达标状态变化增高） */}
-          <div
-            className="rounded-2xl p-3 flex items-center gap-3.5"
-            style={{
-              backgroundColor: 'color-mix(in srgb, var(--t-water-soft) 55%, var(--t-card-muted))',
-              border: '1px solid var(--t-border)',
-            }}
-          >
-            <LiquidWaveRing pct={pct} />
+          {/* 动态流体主览卡 */}
+          <div className="t-sheet-hero p-3.5 flex items-center gap-3.5">
+            <FluidSurface percent={pct} tone="water" intensity="vivid" />
+            <div className="relative z-10"><LiquidWaveRing pct={pct} /></div>
 
-            <div className="flex-1 min-w-0 space-y-1.5 tabular-nums">
+            <div className="relative z-10 flex-1 min-w-0 space-y-1.5 tabular-nums">
               <div className="flex items-baseline gap-1">
                 <span
                   className="text-3xl font-black leading-none"
