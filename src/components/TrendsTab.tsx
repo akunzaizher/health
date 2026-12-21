@@ -544,10 +544,23 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         data-nested-swipe-tabs="true"
         data-can-swipe-prev="true"
         data-can-swipe-next="true"
-        className="w-full"
+        className="w-full grid"
         data-swipe-dir={swipeDir}
       >
-        {renderSection(focusSection)}
+        {FOCUS_ORDER.map((sec) => {
+          const isSecActive = focusSection === sec;
+          return (
+            <div
+              key={sec}
+              aria-hidden={!isSecActive}
+              className={`col-start-1 row-start-1 min-w-0 flex flex-col ${
+                isSecActive ? 'relative z-10' : 'invisible pointer-events-none select-none'
+              }`}
+            >
+              {renderSection(sec)}
+            </div>
+          );
+        })}
       </div>
     );
 

@@ -244,7 +244,7 @@ export const BodyTrendPanel: React.FC<{
     latestVal !== undefined && meta.target !== undefined ? round1(latestVal - meta.target) : null;
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 space-y-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
       {/* 标题 + 周期切换 + 快捷记体态 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
@@ -342,7 +342,7 @@ export const BodyTrendPanel: React.FC<{
       </div>
 
       {/* 交互曲线画布（即使仅 0~1 条记录也给出目标锚点可视化，绝不空白占位） */}
-      <div className="t-card-muted rounded-2xl p-2.5">
+      <div className="t-card-muted rounded-2xl p-2.5 flex-1 flex flex-col justify-center">
         {linePts.length >= 2 ? (
           <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-36 overflow-visible">
             <defs>
@@ -630,7 +630,7 @@ export const EnergyBalancePanel: React.FC<{
     : 0;
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 space-y-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-carbs)' }} />
@@ -671,7 +671,7 @@ export const EnergyBalancePanel: React.FC<{
       </div>
 
       {/* 交互柱图：同屏展示 饮食摄入 vs 运动消耗 + 目标虚线 */}
-      <div className="relative h-36 flex items-end justify-between gap-1 pt-3">
+      <div className="relative h-36 my-auto flex items-end justify-between gap-1 pt-3">
         <div
           className="absolute left-0 right-0 border-t border-dashed opacity-50 pointer-events-none"
           style={{ bottom: `${targetLineBottomPct}%`, borderColor: 'var(--t-protein)' }}
@@ -873,7 +873,7 @@ export const SleepVisualPanel: React.FC<{
   }, [days]);
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 space-y-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Moon className="w-4 h-4 shrink-0" style={{ color: 'var(--t-sleep)' }} />
@@ -929,7 +929,7 @@ export const SleepVisualPanel: React.FC<{
 
       {viewMode === 'rhythm' ? (
         /* 昼夜作息节律带（Gantt 睡眠窗口，直观看熬夜与规律性） */
-        <div className="t-card-muted rounded-2xl p-3 space-y-1.5 tabular-nums">
+        <div className="t-card-muted rounded-2xl p-3 space-y-1.5 tabular-nums my-auto">
           <div className="flex items-center justify-between text-[9px] opacity-55 pl-10">
             <span>21:00</span>
             <span>00:00</span>
@@ -1005,7 +1005,7 @@ export const SleepVisualPanel: React.FC<{
         </div>
       ) : (
         /* 时长柱状图 + 国家推荐睡眠区间高亮带 */
-        <div className="relative h-36 flex items-end justify-between gap-2 pt-3 px-1">
+        <div className="relative h-36 my-auto flex items-end justify-between gap-2 pt-3 px-1">
           {/* 国家推荐区间带 */}
           <div
             className="absolute left-0 right-0 rounded-md pointer-events-none"
@@ -1244,7 +1244,7 @@ export const HabitMatrixPanel: React.FC<{
   };
 
   return (
-    <section className="t-card trend-card-perf rounded-[20px] p-3.5 space-y-2.5">
+    <section className="t-card trend-card-perf rounded-[20px] p-3.5 flex-1 flex flex-col gap-2.5">
       {/* 顶栏：标题 + 日期区间 + 连续天数 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1391,7 +1391,7 @@ export const HabitMatrixPanel: React.FC<{
 
       {/* 选中日快照卡（位于滑页隔离区外，便于滑动切页） */}
       {selectedDay && (
-        <div className="t-card-muted rounded-xl px-2.5 py-2 space-y-1.5 tabular-nums">
+        <div className="t-card-muted rounded-xl px-2.5 py-2 space-y-1.5 tabular-nums mt-auto">
           <div className="flex items-center justify-between gap-1.5 text-[11px]">
             <span className="font-extrabold truncate">
               {formatMonthDay(selectedDay.date)} 周{parseDateWeekday(selectedDay.date)}
