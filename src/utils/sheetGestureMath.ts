@@ -8,6 +8,27 @@ export const SHEET_DRAG_ACTIVATE_DY = 8;
 export const SHEET_CLOSE_DISTANCE_THRESHOLD = 46;
 export const SHEET_FLICK_MIN_DISTANCE = 28;
 export const SHEET_FLICK_MIN_VELOCITY = 0.48;
+export const BACKDROP_TAP_MAX_MOVE_PX = 18;
+
+/**
+ * 判断外部蒙层轻点是否有效（允许手指轻微抖动，拦截下拉通知栏等长距离滑动）。
+ */
+export function isValidBackdropTap(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number
+): boolean {
+  if (
+    !Number.isFinite(startX) ||
+    !Number.isFinite(startY) ||
+    !Number.isFinite(endX) ||
+    !Number.isFinite(endY)
+  ) {
+    return false;
+  }
+  return Math.hypot(endX - startX, endY - startY) <= BACKDROP_TAP_MAX_MOVE_PX;
+}
 
 /**
  * 根据手指相对锚点的纵向位移计算抽屉实时位移：

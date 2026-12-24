@@ -48,7 +48,7 @@ interface ExerciseSectionViewProps {
   onDeleteExercise: (id: string) => void;
 }
 
-export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
+export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = React.memo(({
   layoutId,
   profile,
   dayExercises,
@@ -366,15 +366,21 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
     );
   }
 
-  // 2 · 暖砂律动：6:6 步数与专项顶便当 + 四格处方便当 + PR + 明细
+  // 2 · 暖砂律动：紧凑双栏步数与专项（内嵌记运动）+ 处方 + PR + 明细
   if (layoutId === 'sand_bento') {
     return (
-      <div className="space-y-4 tabular-nums">
+      <div className="space-y-3 tabular-nums">
         <div className="grid grid-cols-2 gap-2.5">
-          <button type="button" onClick={onOpenStepsModal} className="relative overflow-hidden t-card rounded-[20px] p-3.5 text-left flex flex-col justify-between min-h-[112px] active:scale-[0.98] transition">
+          <button
+            type="button"
+            onClick={onOpenStepsModal}
+            className="relative overflow-hidden t-card rounded-[20px] p-3 text-left flex flex-col justify-between gap-2 active:scale-[0.98] transition"
+          >
             <FluidSurface percent={stepPct} tone="protein" intensity="medium" />
             <div className="relative z-10 text-[11px] opacity-65 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1"><Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} /> 步数</span>
+              <span className="inline-flex items-center gap-1">
+                <Footprints className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} /> 步数
+              </span>
               <span className="font-bold" style={{ color: 'var(--t-protein)' }}>{stepPct}%</span>
             </div>
             <div className="relative z-10">
@@ -382,29 +388,44 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
               <div className="text-[10px] opacity-55 mt-1">{stepKm} km · {stepKcal} kcal</div>
             </div>
           </button>
-          <div className="t-card rounded-[20px] p-3.5 flex flex-col justify-between min-h-[112px]">
-            <div className="text-[11px] opacity-65 inline-flex items-center gap-1">
-              <Dumbbell className="w-3.5 h-3.5" style={{ color: 'var(--t-fat)' }} /> 专项
+          <div className="t-card rounded-[20px] p-3 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-1 text-[11px]">
+              <span className="opacity-65 inline-flex items-center gap-1">
+                <Dumbbell className="w-3.5 h-3.5" style={{ color: 'var(--t-fat)' }} /> 专项
+              </span>
+              <button
+                type="button"
+                onClick={onOpenExerciseModal}
+                className="px-2 py-0.5 rounded-full t-btn-accent text-[10px] font-bold active:scale-95 transition"
+              >
+                + 记
+              </button>
             </div>
             <div>
-              <div className="text-2xl font-black leading-none">{totalBurned}<span className="text-[10px] font-normal opacity-55 ml-1">kcal</span></div>
+              <div className="text-2xl font-black leading-none">
+                {totalBurned}
+                <span className="text-[10px] font-normal opacity-55 ml-1">kcal</span>
+              </div>
               <div className="text-[10px] opacity-55 mt-1">{totalMin}分 · {totalVol}kg</div>
             </div>
           </div>
         </div>
-        <button type="button" onClick={onOpenExerciseModal} className="w-full h-10 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition">
-          <Plus className="w-3.5 h-3.5" /> 记专项运动
-        </button>
-        <div className="t-card rounded-[20px] p-3.5 space-y-2.5">
+        <div className="t-card rounded-[20px] p-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-bold">
-            <span className="inline-flex items-center gap-1.5"><Flame className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} /> 每日处方</span>
-            {rec.isActive && <span className="text-[10px] px-2 py-0.5 rounded-full" style={intensityTone}>{rec.intensityLabel}</span>}
+            <span className="inline-flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5" style={{ color: 'var(--t-protein)' }} /> 每日处方
+            </span>
+            {rec.isActive && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full" style={intensityTone}>
+                {rec.intensityLabel}
+              </span>
+            )}
           </div>
           {renderRecCells('2x2')}
           {renderAiBlock(true)}
         </div>
         {renderPrStrip()}
-        <div className="t-card rounded-[20px] p-3.5 space-y-2">{renderWorkoutItems()}</div>
+        <div className="t-card rounded-[20px] p-3 space-y-2">{renderWorkoutItems()}</div>
       </div>
     );
   }
@@ -462,20 +483,63 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
     );
   }
 
-  // 4 · 简报视窗：编辑部顶粗墨线完成率 + 细线四列处方 + 细线双栏 + 流水账
+  // 4 · 简报视窗：统一顶墨线活动简报卡 + 处方简报卡 + PR + 账本明细
   if (layoutId === 'top_deck') {
     return (
-      <div className="space-y-5 tabular-nums">
-        <section className="py-3.5 space-y-3" style={{ borderTop: '1.5px solid var(--t-text-primary)', borderBottom: '1px solid var(--t-border)' }}>
-          <div className="flex items-end justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-bold tracking-widest opacity-55">PRESCRIPTION · 处方</div>
-              <div className="text-[36px] font-black leading-none mt-1">{recPct}<span className="text-sm font-semibold opacity-45 ml-0.5">%</span></div>
+      <div className="space-y-3 tabular-nums">
+        <section
+          className="t-card rounded-[18px] p-3.5 grid grid-cols-2 gap-3"
+          style={{ borderTop: '2px solid var(--t-text-primary)' }}
+        >
+          <button
+            type="button"
+            onClick={onOpenStepsModal}
+            className="relative overflow-hidden rounded-[14px] t-card-muted p-2.5 text-left flex flex-col justify-between active:scale-[0.98] transition"
+          >
+            <FluidSurface percent={stepPct} tone="protein" intensity="subtle" />
+            <div className="relative z-10 flex items-center justify-between text-[10px]">
+              <span className="opacity-60">实时步数</span>
+              <span className="font-bold" style={{ color: 'var(--t-protein)' }}>{stepPct}%</span>
             </div>
-            {rec.isActive && <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full" style={intensityTone}>{rec.intensityLabel}</span>}
+            <div className="relative z-10 mt-1.5">
+              <div className="text-2xl font-black leading-none">{steps.toLocaleString()}</div>
+              <div className="text-[10px] opacity-55 mt-1">{stepKm} km · {stepKcal} kcal</div>
+            </div>
+          </button>
+
+          <div className="flex flex-col justify-between gap-2 pl-1">
+            <div>
+              <div className="text-[10px] opacity-55">专项消耗</div>
+              <div className="text-2xl font-black leading-none mt-1" style={{ color: 'var(--t-protein)' }}>
+                {totalBurned}
+                <span className="text-[10px] font-normal opacity-50 ml-0.5">kcal</span>
+              </div>
+              <div className="text-[10px] opacity-50 mt-1">{totalMin}分 · {totalVol}kg</div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenExerciseModal}
+              className="h-8 rounded-xl t-btn-accent text-[11px] font-bold active:scale-95 transition"
+            >
+              + 记运动
+            </button>
+          </div>
+        </section>
+
+        <section className="t-card rounded-[18px] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold">每日处方</span>
+              <span className="text-sm font-black" style={{ color: 'var(--t-protein)' }}>{recPct}%</span>
+            </div>
+            {rec.isActive && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={intensityTone}>
+                {rec.intensityLabel}
+              </span>
+            )}
           </div>
           {rec.isActive ? (
-            <div className="grid grid-cols-4 pt-2.5 text-[10px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+            <div className="grid grid-cols-4 pt-2 text-[10px]" style={{ borderTop: '1px solid var(--t-border)' }}>
               <div><div className="opacity-50">步数</div><div className="font-black text-xs mt-0.5">{rec.recommendedSteps.toLocaleString()}</div></div>
               <div><div className="opacity-50">时长</div><div className="font-black text-xs mt-0.5">{rec.recommendedActiveMin}m</div></div>
               <div><div className="opacity-50">消耗</div><div className="font-black text-xs mt-0.5">{rec.recommendedTotalKcal}</div></div>
@@ -484,25 +548,8 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
           ) : renderInactiveQuickStart()}
           {renderAiBlock(true)}
         </section>
-
-        <section className="grid grid-cols-2 pb-3.5" style={{ borderBottom: '1px solid var(--t-border)' }}>
-          <button type="button" onClick={onOpenStepsModal} className="pr-4 text-left" style={{ borderRight: '1px solid var(--t-border)' }}>
-            <div className="text-[10px] opacity-55">实时步数</div>
-            <div className="text-2xl font-black leading-none mt-1">{steps.toLocaleString()}</div>
-            <div className="text-[10px] opacity-55 mt-1">{stepKm} km · {stepKcal} kcal</div>
-          </button>
-          <div className="pl-4 flex flex-col justify-between">
-            <div>
-              <div className="text-[10px] opacity-55">专项消耗</div>
-              <div className="text-2xl font-black leading-none mt-1" style={{ color: 'var(--t-protein)' }}>{totalBurned}</div>
-            </div>
-            <button type="button" onClick={onOpenExerciseModal} className="mt-2 h-8 rounded-xl t-btn-accent text-[11px] font-bold">
-              + 记运动
-            </button>
-          </div>
-        </section>
         {renderPrStrip()}
-        <div className="divide-y" style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)', borderColor: 'var(--t-border)' }}>
+        <div className="t-card rounded-[18px] px-3.5 divide-y" style={{ borderColor: 'var(--t-border)' }}>
           {renderWorkoutItems('hairline')}
         </div>
       </div>
@@ -625,7 +672,7 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
         <div className="grid grid-cols-12 gap-2.5 items-stretch min-h-[188px]">
           <button type="button" onClick={onOpenStepsModal} className="col-span-5 t-card relative overflow-hidden p-3.5 flex flex-col justify-between text-left active:scale-[0.98] transition">
             <div
-              className="absolute inset-x-0 bottom-0 pointer-events-none transition-all duration-500"
+              className="absolute inset-x-0 bottom-0 pointer-events-none transition-[height] duration-500"
               style={{
                 height: `${Math.max(10, stepPct)}%`,
                 background: 'linear-gradient(180deg, var(--t-protein-soft) 0%, transparent 100%)',
@@ -677,35 +724,47 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
     );
   }
 
-  // 8 · 折纸画册：双分折页顶卡（左流体步数 + 右专项消耗）+ 静态处方卡片 + 明细
+  // 8 · 折纸画册：舒展双折页顶卡 + 宽敞处方卡片 + 呼吸感明细
   if (layoutId === 'card_stack') {
     return (
-      <div className="space-y-4 tabular-nums">
-        <div className="grid grid-cols-12 gap-2.5 items-stretch">
+      <div className="space-y-5 tabular-nums">
+        <div className="grid grid-cols-2 gap-3.5 items-stretch">
           <button
             type="button"
             onClick={onOpenStepsModal}
-            className="col-span-6 relative overflow-hidden t-card rounded-[20px] p-3.5 flex flex-col justify-between min-h-[118px] text-left active:scale-[0.98] transition"
+            className="relative overflow-hidden t-card rounded-[22px] p-4 flex flex-col justify-between gap-3 text-left active:scale-[0.98] transition"
           >
-            <FluidSurface percent={stepPct} tone="protein" intensity="medium" />
-            <div className="relative z-10 text-[10px] font-bold opacity-65">步数 · {stepPct}%</div>
+            <FluidSurface percent={stepPct} tone="protein" intensity="subtle" />
+            <div className="relative z-10 text-[11px] font-bold opacity-60 flex items-center justify-between">
+              <span>步数</span>
+              <span style={{ color: 'var(--t-protein)' }}>{stepPct}%</span>
+            </div>
             <div className="relative z-10">
               <div className="text-2xl font-black leading-none">{steps.toLocaleString()}</div>
-              <div className="text-[10px] opacity-60 mt-1">{stepKm} km · {stepKcal} kcal</div>
+              <div className="text-[10px] opacity-55 mt-1.5">{stepKm} km · {stepKcal} kcal</div>
             </div>
           </button>
-          <div className="col-span-6 t-card rounded-[20px] p-3.5 flex flex-col justify-between gap-2 min-h-[118px]">
-            <div>
-              <div className="text-[10px] font-bold opacity-65">专项训练</div>
-              <div className="text-2xl font-black leading-none mt-1">{totalBurned}</div>
-              <div className="text-[10px] opacity-55 mt-1">{totalMin}分 · {totalVol}kg</div>
+          <div className="t-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-1 text-[11px]">
+              <span className="font-bold opacity-60">专项</span>
+              <button
+                type="button"
+                onClick={onOpenExerciseModal}
+                className="px-2.5 py-0.5 rounded-full t-btn-accent text-[10px] font-bold active:scale-95 transition"
+              >
+                + 记
+              </button>
             </div>
-            <button type="button" onClick={onOpenExerciseModal} className="w-full h-8 rounded-xl t-btn-accent text-[11px] font-bold">
-              + 记运动
-            </button>
+            <div>
+              <div className="text-2xl font-black leading-none">
+                {totalBurned}
+                <span className="text-[10px] font-normal opacity-50 ml-1">kcal</span>
+              </div>
+              <div className="text-[10px] opacity-55 mt-1.5">{totalMin}分 · {totalVol}kg</div>
+            </div>
           </div>
         </div>
-        <div className="t-card rounded-[20px] p-3.5 space-y-2.5">
+        <div className="t-card rounded-[22px] p-4 space-y-3">
           <div className="flex items-center justify-between text-xs font-bold">
             <span>每日处方</span>
             <span style={{ color: 'var(--t-protein)' }}>{recPct}%</span>
@@ -714,7 +773,7 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
           <div>{renderAiBlock(true)}</div>
         </div>
         {renderPrStrip()}
-        <div className="t-card rounded-[20px] p-3.5 space-y-2">{renderWorkoutItems()}</div>
+        <div className="t-card rounded-[22px] p-4 space-y-2.5">{renderWorkoutItems()}</div>
       </div>
     );
   }
@@ -778,4 +837,5 @@ export const ExerciseSectionView: React.FC<ExerciseSectionViewProps> = ({
       )}
     </div>
   );
-};
+});
+ExerciseSectionView.displayName = 'ExerciseSectionView';

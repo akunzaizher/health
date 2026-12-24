@@ -135,6 +135,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
           unit: 'kcal',
           mode: 'keypad',
           value: caloriesManual,
+          displayValue: estimatedKcal,
           min: 0,
           max: 3500,
           step: 20,

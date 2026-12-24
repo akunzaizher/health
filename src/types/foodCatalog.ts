@@ -73,7 +73,7 @@ export type CompactBrandSummary = [
 
 /**
  * 紧凑商品行元组（去掉重复品牌前缀与冗余英文别名，节省 ~45% 体积）：
- * - brandIdx === -1 表示无品牌常规食饮
+ * - brandIdx === -1 表示无品牌常规食品
  * - giIdx === -1 表示未标注 GI
  */
 export type CompactFoodRow = [
@@ -110,6 +110,8 @@ export interface FoodCatalogManifest {
   origins: string[];
   stores: CompactBrandSummary[];
   brands: CompactBrandSummary[];
+  /** 饮品库专用紧凑品牌摘要（合并 store/brand，仅统计分片内非核心饮品条目，避免打开饮品库时拉取全量 32 分片） */
+  drinkBrands?: CompactBrandSummary[];
   regulars: CompactFoodRow[];
 }
 

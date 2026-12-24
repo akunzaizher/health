@@ -70,6 +70,12 @@ const STANDARD_DISCLAIMER =
 const standardCache = new Map<string, AiStandardCheckResult>();
 const toiletCache = new Map<string, AiToiletClinicalResult>();
 
+export function clearStandardVerifierCaches(): void {
+  standardCache.clear();
+  toiletCache.clear();
+  exerciseCache.clear();
+}
+
 function formatNowHm(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

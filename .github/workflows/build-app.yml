@@ -184,8 +184,10 @@ jobs:
           - **iOS IPA（未签名，支持 AltStore / SideStore / TrollStore 安装）**：[VitalLite-Health-iOS.ipa](https://github.com/akunzaizher/health/releases/latest/download/VitalLite-Health-iOS.ipa)
 
           ## 包含内容
-          - 全量 31,847 条官方食品库（436 家门店精选 / 1,000 个品牌好物 / 1,000 项常规食饮 / 29,082 条离线条码，32 分片按需离线可用）
+          - 全量官方食品库与独立饮品库（门店精选 / 品牌好物 / 常规食品与品牌好物 / 常规饮品，32 分片按需离线可用）
+          - 科学健康推荐与营养成分评估、饮品二字标签、卡片去胶囊化视图、快捷饮水量调节
           - 原生硬件后台计步（Android `Sensor.TYPE_STEP_COUNTER` + 健康前台服务 / iOS CoreMotion `CMPedometer`）
+          - 蓝牙体脂秤自动连接与后台记录（Android 低功耗后台守护服务 / iOS CoreBluetooth）
           - 五国官方健康标准（中 / 美 / 英 / 日 / 韩）、多模态 AI 识图与纯净本地数据
           EOF
           gh release delete latest --yes --cleanup-tag || true

@@ -1,4 +1,57 @@
-import type { DailyBodyMetric, WaterLogEntry, WaterLogSource } from '../types/health';
+import type {
+  DailyBodyMetric,
+  NutritionPer100g,
+  WaterDrinkCategory,
+  WaterLogEntry,
+  WaterLogSource,
+  WaterTemperature,
+} from '../types/health';
+
+export const WATER_TEMPERATURE_OPTIONS: ReadonlyArray<{
+  id: WaterTemperature;
+  label: string;
+}> = [
+  { id: 'iced', label: '冰水' },
+  { id: 'cold', label: '冷水' },
+  { id: 'room', label: '室温' },
+  { id: 'warm', label: '温水' },
+  { id: 'hot', label: '热水' },
+];
+
+export const WATER_TEMPERATURE_LABEL_MAP: Record<WaterTemperature, string> = {
+  iced: '冰水',
+  cold: '冷水',
+  room: '室温',
+  warm: '温水',
+  hot: '热水',
+};
+
+export function getWaterTemperatureLabel(temp?: WaterTemperature): string {
+  return WATER_TEMPERATURE_LABEL_MAP[temp ?? 'room'] ?? '室温';
+}
+
+const VALID_WATER_TEMPERATURES: ReadonlySet<WaterTemperature> = new Set([
+  'iced',
+  'cold',
+  'room',
+  'warm',
+  'hot',
+]);
+
+const VALID_DRINK_CATEGORIES: ReadonlySet<WaterDrinkCategory> = new Set([
+  'plain_water',
+  'tea',
+  'coffee',
+  'dairy_plant',
+  'juice',
+  'soda_sports',
+  'alcohol_other',
+]);
+
+function finiteNonNegative(raw: unknown, max: number): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+  return Math.min(max, Math.round(raw * 10) / 10);
+}
 
 const TIME_RE = /^(\d{1,2}):(\d{1,2})$/;
 
@@ -51,7 +104,61 @@ export function normalizeWaterLogs(raw: unknown): WaterLogEntry[] | undefined {
       typeof obj.source === 'string' && validSources.includes(obj.source as WaterLogSource)
         ? (obj.source as WaterLogSource)
         : undefined;
-    cleaned.push({ id, time, ml, cupName, source });
+    const drinkCategory =
+      typeof obj.drinkCategory === 'string' &&
+      VALID_DRINK_CATEGORIES.has(obj.drinkCategory as WaterDrinkCategory)
+        ? (obj.drinkCategory as WaterDrinkCategory)
+        : undefined;
+    const drinkName =
+      typeof obj.drinkName === 'string' && obj.drinkName.trim().length > 0
+        ? obj.drinkName.trim().slice(0, 48)
+        : undefined;
+    const drinkBrand =
+      typeof obj.drinkBrand === 'string' && obj.drinkBrand.trim().length > 0
+        ? obj.drinkBrand.trim().slice(0, 24)
+        : undefined;
+    const drinkFoodId =
+      typeof obj.drinkFoodId === 'string' && obj.drinkFoodId.trim().length > 0
+        ? obj.drinkFoodId.trim().slice(0, 64)
+        : undefined;
+    const temperature =
+      typeof obj.temperature === 'string' &&
+      VALID_WATER_TEMPERATURES.has(obj.temperature as WaterTemperature)
+        ? (obj.temperature as WaterTemperature)
+        : 'room';
+    const calories = finiteNonNegative(obj.calories, 5000);
+    const protein = finiteNonNegative(obj.protein, 500);
+    const carbs = finiteNonNegative(obj.carbs, 500);
+    const fat = finiteNonNegative(obj.fat, 500);
+    const sugar = finiteNonNegative(obj.sugar, 500);
+    const sodiumMg =
+      typeof obj.sodiumMg === 'number' && Number.isFinite(obj.sodiumMg) && obj.sodiumMg >= 0
+        ? Math.min(20000, Math.round(obj.sodiumMg))
+        : undefined;
+    const linkedFoodLogId =
+      typeof obj.linkedFoodLogId === 'string' && obj.linkedFoodLogId.trim().length > 0
+        ? obj.linkedFoodLogId.trim().slice(0, 80)
+        : undefined;
+
+    cleaned.push({
+      id,
+      time,
+      ml,
+      cupName,
+      source,
+      ...(drinkCategory ? { drinkCategory } : {}),
+      ...(drinkName ? { drinkName } : {}),
+      ...(drinkBrand ? { drinkBrand } : {}),
+      ...(drinkFoodId ? { drinkFoodId } : {}),
+      temperature,
+      ...(calories !== undefined ? { calories } : {}),
+      ...(protein !== undefined ? { protein } : {}),
+      ...(carbs !== undefined ? { carbs } : {}),
+      ...(fat !== undefined ? { fat } : {}),
+      ...(sugar !== undefined ? { sugar } : {}),
+      ...(sodiumMg !== undefined ? { sodiumMg } : {}),
+      ...(linkedFoodLogId ? { linkedFoodLogId } : {}),
+    });
   }
   return cleaned.length > 0 ? sortWaterLogsChronological(cleaned) : undefined;
 }
@@ -62,6 +169,20 @@ export interface AddWaterEntryInput {
   time: string;
   cupName?: string;
   source?: WaterLogSource;
+  drinkCategory?: WaterDrinkCategory;
+  drinkName?: string;
+  drinkBrand?: string;
+  drinkFoodId?: string;
+  temperature?: WaterTemperature;
+  calories?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  sugar?: number;
+  sodiumMg?: number;
+  linkedFoodLogId?: string;
+  per100g?: NutritionPer100g;
+  isSnackDrink?: boolean;
 }
 
 export function appendWaterLogEntry(
@@ -72,6 +193,10 @@ export function appendWaterLogEntry(
   if (safeMl <= 0) {
     return { metric, entry: null };
   }
+  const safeTemp: WaterTemperature =
+    input.temperature && VALID_WATER_TEMPERATURES.has(input.temperature)
+      ? input.temperature
+      : 'room';
   const entry: WaterLogEntry = {
     id:
       input.id && input.id.trim().length > 0
@@ -81,6 +206,32 @@ export function appendWaterLogEntry(
     ml: safeMl,
     cupName: input.cupName?.trim().slice(0, 24) || undefined,
     source: input.source,
+    ...(input.drinkCategory ? { drinkCategory: input.drinkCategory } : {}),
+    ...(input.drinkName?.trim() ? { drinkName: input.drinkName.trim().slice(0, 48) } : {}),
+    ...(input.drinkBrand?.trim() ? { drinkBrand: input.drinkBrand.trim().slice(0, 24) } : {}),
+    ...(input.drinkFoodId?.trim() ? { drinkFoodId: input.drinkFoodId.trim().slice(0, 64) } : {}),
+    temperature: safeTemp,
+    ...(finiteNonNegative(input.calories, 5000) !== undefined
+      ? { calories: finiteNonNegative(input.calories, 5000) }
+      : {}),
+    ...(finiteNonNegative(input.protein, 500) !== undefined
+      ? { protein: finiteNonNegative(input.protein, 500) }
+      : {}),
+    ...(finiteNonNegative(input.carbs, 500) !== undefined
+      ? { carbs: finiteNonNegative(input.carbs, 500) }
+      : {}),
+    ...(finiteNonNegative(input.fat, 500) !== undefined
+      ? { fat: finiteNonNegative(input.fat, 500) }
+      : {}),
+    ...(finiteNonNegative(input.sugar, 500) !== undefined
+      ? { sugar: finiteNonNegative(input.sugar, 500) }
+      : {}),
+    ...(typeof input.sodiumMg === 'number' && Number.isFinite(input.sodiumMg) && input.sodiumMg >= 0
+      ? { sodiumMg: Math.min(20000, Math.round(input.sodiumMg)) }
+      : {}),
+    ...(input.linkedFoodLogId?.trim()
+      ? { linkedFoodLogId: input.linkedFoodLogId.trim().slice(0, 80) }
+      : {}),
   };
   const nextLogs = sortWaterLogsChronological([...(metric.waterLogs ?? []), entry]);
   const nextWaterMl = Math.max(0, (metric.waterMl || 0) + safeMl);

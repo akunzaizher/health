@@ -21,7 +21,6 @@ import {
   summarizeFoodLogs,
 } from '../../utils/nutrition';
 import type { LayoutHomeProps } from './types';
-import { HydrationWidget } from '../HydrationWidget';
 import {
   attachGestureInterruptGuards,
   findTouchById,
@@ -576,8 +575,10 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
         front.style.transition = 'none';
         front.style.transform = 'translate3d(0, -6px, 0) scale(0.965)';
         front.style.opacity = '0.72';
-        void front.offsetHeight;
-        resetDeckVisual(true);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          resetDeckVisual(true);
+        });
       }, 135);
     };
 
@@ -673,7 +674,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
               {[0, 1, 2].map((i) => (
                 <span
                   key={i}
-                  className="rounded-full transition-all duration-200"
+                  className="rounded-full transition-[width,background-color,opacity] duration-200"
                   style={{
                     width: stackIdx === i ? '14px' : '5px',
                     height: '5px',
@@ -759,7 +760,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
               >
                 <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
                 <div className="text-sm font-black leading-tight">{p.dayMetric.waterMl}</div>
-                <div className="text-[10px] opacity-55">饮水 {waterPct}%</div>
+                <div className="text-[10px] opacity-55">饮水</div>
               </button>
               <button
                 type="button"
@@ -793,23 +794,39 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
       <div className="grid grid-cols-2 gap-2.5 items-stretch tabular-nums">
         <div className="relative overflow-hidden t-card p-3.5 flex flex-col justify-between gap-2.5">
           <FluidSurface percent={waterPct} tone="water" intensity="medium" />
-          <button type="button" onClick={p.onOpenWaterModal} className="relative z-10 text-left">
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span className="inline-flex items-center gap-1 opacity-70">
+          <div className="relative z-10 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={p.onOpenWaterModal}
+                className="inline-flex items-center gap-1 text-[11px] font-bold opacity-75"
+              >
                 <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
                 饮水
-              </span>
-              <span style={{ color: 'var(--t-water)' }}>{waterPct}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}ml
+              </button>
             </div>
-            <div className="text-xl font-black mt-1.5 leading-none">
-              {p.dayMetric.waterMl}
-              <span className="text-[10px] font-semibold opacity-50 ml-1">ml</span>
-            </div>
-          </button>
+            <button type="button" onClick={p.onOpenWaterModal} className="w-full text-left">
+              <div className="text-xl font-black leading-none">
+                {p.dayMetric.waterMl}
+                <span className="text-[11px] font-semibold opacity-55 ml-1">ml</span>
+              </div>
+            </button>
+          </div>
           <div className="relative z-10 flex gap-1.5">
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
               disabled={p.dayMetric.waterMl <= 0}
               className="flex-1 h-8 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
             >
@@ -817,7 +834,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
               className="flex-1 h-8 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
             >
               +
@@ -875,7 +892,7 @@ export const AuraRingLayout: React.FC<LayoutHomeProps> = (p) => {
 
 /* =====================================================================
  * 2 · 暖砂律动 (sand_bento)
- * 7 日横向选周条 + 7:5 非对称便当主区 + 唯一睡眠便当 + 底部拍照/记饮食条
+ * 紧凑 7 日条 + 均衡流体能量卡 + 6:6 饮水/步数如厕双翼 + 睡眠卡 + 双操作条
  * ===================================================================== */
 export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
   const recent7 = getLastNDates(p.todayStr, 7);
@@ -885,16 +902,23 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const budget = p.targets.calories + burned;
   const rem = budget - sum.calories;
-  const pct = Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100));
+  const pct = sum.calories > 0 ? Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100)) : 0;
+  const waterPct =
+    p.dayMetric.waterMl > 0
+      ? Math.min(100, Math.round((p.dayMetric.waterMl / Math.max(1, p.targets.waterMl)) * 100))
+      : 0;
+  const stepsVal = p.dayMetric.steps ?? 0;
+  const stepsPct =
+    stepsVal > 0 ? Math.min(100, Math.round((stepsVal / Math.max(1, p.recommendedSteps)) * 100)) : 0;
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
+    <div className="space-y-3 tabular-nums">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <button
             type="button"
             onClick={p.onOpenDateJump}
-            className="text-xs font-bold tabular-nums inline-flex items-center gap-1 active:opacity-70 transition"
+            className="text-xs font-extrabold inline-flex items-center gap-1 active:opacity-70 transition"
           >
             <span>
               {Number(p.selectedDate.split('-')[0])}年{Number(p.selectedDate.split('-')[1])}月
@@ -915,7 +939,7 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5">
+        <div className="grid grid-cols-7 gap-1">
           {week.map((d) => {
             const active = d === p.selectedDate;
             return (
@@ -923,14 +947,14 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
                 key={d}
                 type="button"
                 onClick={() => p.onChangeDate(d)}
-                className={`py-1.5 rounded-xl text-center transition ${
+                className={`py-1 rounded-xl text-center transition active:scale-95 ${
                   active ? 't-btn-accent' : 't-card opacity-75'
                 }`}
               >
-                <div className="text-[10px] opacity-75">
+                <div className="text-[9px] opacity-75 leading-tight">
                   {d === p.todayStr ? '今' : getWeekdayLabel(d).replace('周', '')}
                 </div>
-                <div className="text-xs font-extrabold tabular-nums mt-0.5">
+                <div className="text-xs font-extrabold leading-tight mt-0.5">
                   {Number(d.split('-')[2])}
                 </div>
               </button>
@@ -939,25 +963,22 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </div>
 
-      {/* 7:5 非对称便当主区 */}
-      <div className="grid grid-cols-12 gap-3 items-stretch">
-        <button
-          type="button"
-          onClick={() => p.onNavigateView('diet')}
-          className="relative overflow-hidden col-span-7 t-card p-4 flex flex-col justify-between gap-3 text-left active:scale-[0.98] transition tabular-nums"
-        >
-          <FluidSurface percent={pct} tone={rem < 0 ? 'danger' : 'accent'} intensity="subtle" />
-          <div className="relative z-10">
-            <div className="text-[11px] font-bold opacity-55">{rem < 0 ? '超出' : '剩余'} kcal</div>
-            <div
-              className="text-[36px] font-black leading-none tracking-tight mt-1"
-              style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
-            >
-              {Math.abs(rem)}
-            </div>
-            <div className="text-[10px] opacity-60 mt-1">摄入 {sum.calories} · 消耗 {burned}</div>
+      {/* 横向均衡流体能量便当 */}
+      <button
+        type="button"
+        onClick={() => p.onNavigateView('diet')}
+        className="relative overflow-hidden w-full t-card rounded-[20px] p-3.5 grid grid-cols-12 gap-3 items-center text-left active:scale-[0.985] transition"
+      >
+        <FluidSurface percent={pct} tone={rem < 0 ? 'danger' : 'accent'} intensity="subtle" />
+        <div className="relative z-10 col-span-6 space-y-1.5">
+          <div className="text-[10px] font-bold opacity-60">{rem < 0 ? '超出 kcal' : '剩余 kcal'}</div>
+          <div
+            className="text-[32px] font-black leading-none tracking-tight"
+            style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
+          >
+            {Math.abs(rem)}
           </div>
-          <div className="relative z-10 h-1.5 rounded-full t-card-muted overflow-hidden">
+          <div className="h-1.5 rounded-full t-card-muted overflow-hidden">
             <div
               className="h-full rounded-full transition-[width] duration-300"
               style={{
@@ -966,65 +987,129 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
               }}
             />
           </div>
-          <div className="relative z-10 space-y-1.5 text-[11px]">
-            {[
-              { k: '蛋白', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
-              { k: '碳水', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
-              { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
-            ].map((m) => (
-              <div key={m.k} className="flex justify-between">
-                <span className="opacity-60">{m.k}</span>
-                <b>
-                  <span style={{ color: m.c }}>{m.v}</span>/{m.t}
-                </b>
-              </div>
-            ))}
-          </div>
-        </button>
+          <div className="text-[10px] opacity-65">摄入 {sum.calories} · 消耗 {burned}</div>
+        </div>
 
-        <div className="col-span-5 flex flex-col gap-2.5">
-          <HydrationWidget
-            waterMl={p.dayMetric.waterMl}
-            targetMl={p.targets.waterMl}
-            customCupMl={p.customCupMl}
-            variant="bento"
-            onChangeDelta={p.onChangeWaterDelta}
-            onOpenWaterModal={p.onOpenWaterModal}
-          />
-          <div className="grid grid-cols-2 gap-2 tabular-nums">
+        <div className="relative z-10 col-span-6 space-y-2 text-[10px]">
+          {[
+            { k: '蛋白', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
+            { k: '碳水', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
+            { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
+          ].map((m) => {
+            const mp = m.v > 0 ? Math.min(100, Math.round((m.v / Math.max(1, m.t)) * 100)) : 0;
+            return (
+              <div key={m.k} className="space-y-0.5">
+                <div className="flex justify-between">
+                  <span className="opacity-65 font-semibold">{m.k}</span>
+                  <b>
+                    <span style={{ color: m.c }}>{m.v}</span>
+                    <span className="opacity-45 font-normal">/{m.t}g</span>
+                  </b>
+                </div>
+                <div className="h-1 rounded-full t-card-muted overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{ width: `${mp}%`, backgroundColor: m.c }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </button>
+
+      {/* 6:6 均衡体征便当行 */}
+      <div className="grid grid-cols-12 gap-2.5 items-stretch">
+        <div className="relative overflow-hidden col-span-6 t-card rounded-[20px] p-3 flex flex-col justify-between gap-2">
+          <FluidSurface percent={waterPct} tone="water" intensity="medium" />
+          <div className="relative z-10 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={p.onOpenWaterModal}
+                className="inline-flex items-center gap-1 text-[11px] font-bold opacity-75"
+              >
+                <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
+                饮水
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}ml
+              </button>
+            </div>
+            <button type="button" onClick={p.onOpenWaterModal} className="w-full text-left">
+              <div className="text-xl font-black leading-none">
+                {p.dayMetric.waterMl}
+                <span className="text-[10px] font-normal opacity-55 ml-1">ml</span>
+              </div>
+            </button>
+          </div>
+          <div className="relative z-10 flex gap-1.5">
             <button
               type="button"
-              onClick={p.onOpenStepsModal}
-              className="t-card py-2.5 px-1.5 text-center flex flex-col justify-center active:scale-95 transition"
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
+              disabled={p.dayMetric.waterMl <= 0}
+              className="flex-1 h-8 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
+              aria-label="减少饮水"
             >
-              <div className="text-[10px] opacity-55">步数</div>
-              <div className="text-xs font-black mt-0.5 truncate">
-                {(p.dayMetric.steps ?? 0) >= 1000
-                  ? `${((p.dayMetric.steps ?? 0) / 1000).toFixed(1)}k`
-                  : p.dayMetric.steps ?? 0}
-              </div>
+              −
             </button>
             <button
               type="button"
-              onClick={p.onOpenToiletModal}
-              className="t-card py-2.5 px-1.5 text-center flex flex-col justify-center active:scale-95 transition"
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
+              className="flex-1 h-8 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
+              aria-label="增加饮水"
             >
-              <div className="text-[10px] opacity-55">如厕</div>
-              <div className="text-xs font-black mt-0.5">
+              +
+            </button>
+          </div>
+        </div>
+
+        <div className="col-span-6 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={p.onOpenStepsModal}
+            className="relative overflow-hidden flex-1 t-card rounded-[18px] px-3 py-2.5 flex items-center justify-between gap-2 text-left active:scale-[0.98] transition"
+          >
+            <FluidSurface percent={stepsPct} tone="protein" intensity="subtle" />
+            <div className="relative z-10 min-w-0">
+              <div className="text-[10px] opacity-60">步数 · {stepsPct}%</div>
+              <div className="text-base font-black leading-tight mt-0.5 truncate">
+                {stepsVal.toLocaleString()}
+              </div>
+            </div>
+            <Footprints className="relative z-10 w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
+          </button>
+          <button
+            type="button"
+            onClick={p.onOpenToiletModal}
+            className="flex-1 t-card rounded-[18px] px-3 py-2.5 flex items-center justify-between gap-2 text-left active:scale-[0.98] transition"
+          >
+            <div className="min-w-0">
+              <div className="text-[10px] opacity-60">如厕</div>
+              <div className="text-base font-black leading-tight mt-0.5">
                 {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
               </div>
-            </button>
-          </div>
+            </div>
+            <Leaf className="w-4 h-4 shrink-0" style={{ color: 'var(--t-carbs)' }} />
+          </button>
         </div>
       </div>
 
       <UnifiedSleepControl {...p} variant="bento" />
 
-      <div className="grid grid-cols-12 gap-2.5">
+      <div className="grid grid-cols-12 gap-2">
         <button
           type="button"
           onClick={() => p.onOpenDietModal('scan')}
-          className="col-span-7 h-10 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+          className="col-span-7 h-10 rounded-[18px] t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
         >
           <Camera className="w-3.5 h-3.5" />
           拍照识食
@@ -1032,7 +1117,7 @@ export const SandBentoLayout: React.FC<LayoutHomeProps> = (p) => {
         <button
           type="button"
           onClick={() => p.onOpenDietModal('search')}
-          className="col-span-5 h-10 rounded-2xl t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+          className="col-span-5 h-10 rounded-[18px] t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
         >
           <Utensils className="w-3.5 h-3.5" style={{ color: 'var(--t-accent)' }} />
           记饮食
@@ -1116,7 +1201,18 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
           <div className="relative z-10 flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              onClick={(e) => {
+                e.stopPropagation();
+                p.onOpenQuickWaterStep();
+              }}
+              aria-label="修改快捷饮水量"
+              className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+            >
+              ±{p.quickWaterStepMl}
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
               disabled={p.dayMetric.waterMl <= 0}
               className="w-8 h-8 rounded-full t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
               aria-label="减少饮水"
@@ -1125,10 +1221,10 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
               className="h-8 px-3 rounded-full t-btn-accent text-xs font-bold active:scale-95 transition"
             >
-              +{p.customCupMl}
+              +{p.quickWaterStepMl}
             </button>
           </div>
         </div>
@@ -1179,176 +1275,217 @@ export const SideRailLayout: React.FC<LayoutHomeProps> = (p) => {
 
 /* =====================================================================
  * 4 · 简报视窗 (top_deck)
- * 瑞士编辑部细线排版：顶粗墨线巨幅剩余热量 + 2×2 细线体征矩阵 + 唯一细线睡眠控制
+ * 紧凑结构化简报卡（顶墨线点缀）+ 三列等宽体征条 + 睡眠卡 + 双操作条
  * ===================================================================== */
 export const TopDeckLayout: React.FC<LayoutHomeProps> = (p) => {
   const sum = summarizeFoodLogs(p.dayFoods);
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const budget = p.targets.calories + burned;
   const rem = budget - sum.calories;
+  const calPct = sum.calories > 0 ? Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100)) : 0;
+  const waterPct =
+    p.dayMetric.waterMl > 0
+      ? Math.min(100, Math.round((p.dayMetric.waterMl / Math.max(1, p.targets.waterMl)) * 100))
+      : 0;
+  const stepsVal = p.dayMetric.steps ?? 0;
+  const stepsPct =
+    stepsVal > 0 ? Math.min(100, Math.round((stepsVal / Math.max(1, p.recommendedSteps)) * 100)) : 0;
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-1.5">
-        <MiniDateStrip
-          variant="zen_text"
-          todayStr={p.todayStr}
-          selectedDate={p.selectedDate}
-          onChangeDate={p.onChangeDate}
-          onOpenDateJump={p.onOpenDateJump}
-        />
-        <HomeStatusPill {...p} variant="minimal" />
+    <div className="space-y-3 tabular-nums">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0">
+          <MiniDateStrip
+            variant="zen_text"
+            todayStr={p.todayStr}
+            selectedDate={p.selectedDate}
+            onChangeDate={p.onChangeDate}
+            onOpenDateJump={p.onOpenDateJump}
+          />
+        </div>
+        <HomeStatusPill {...p} variant="inline" />
       </div>
 
-      {/* 编辑部克制排版 */}
+      {/* 结构化能量简报卡 */}
       <section
-        className="relative overflow-hidden px-1 py-4 space-y-3.5 tabular-nums"
-        style={{
-          borderTop: '1.5px solid var(--t-text-primary)',
-          borderBottom: '1px solid var(--t-border)',
-        }}
+        className="relative overflow-hidden t-card rounded-[18px] p-3.5 space-y-3"
+        style={{ borderTop: '2px solid var(--t-text-primary)' }}
       >
-        <FluidSurface
-          percent={Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100))}
-          tone={rem < 0 ? 'danger' : 'accent'}
-          intensity="subtle"
-        />
-        <div className="relative z-10 grid grid-cols-[1fr_auto] gap-4 items-center">
+        <FluidSurface percent={calPct} tone={rem < 0 ? 'danger' : 'accent'} intensity="subtle" />
+        <div className="relative z-10 grid grid-cols-[1fr_auto] gap-3 items-center">
           <button
             type="button"
             onClick={() => p.onOpenDietModal('search')}
-            className="text-left active:opacity-75 transition"
+            className="text-left space-y-1.5 active:opacity-75 transition"
           >
-            <div className="text-[10px] font-bold tracking-widest opacity-55">
-              {rem < 0 ? 'EXCEEDED · 超出' : 'REMAINING · 剩余'}
+            <div className="text-[10px] font-bold opacity-55">
+              {rem < 0 ? '超出预算' : '今日剩余'}
             </div>
-            <div className="flex items-baseline gap-1.5 mt-1">
+            <div className="flex items-baseline gap-1">
               <span
-                className="text-[40px] font-black tracking-tight leading-none"
+                className="text-[32px] font-black tracking-tight leading-none"
                 style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
               >
                 {Math.abs(rem)}
               </span>
-              <span className="text-xs font-bold opacity-50">kcal</span>
+              <span className="text-[11px] font-bold opacity-50">kcal</span>
+            </div>
+            <div className="h-1.5 rounded-full t-card-muted overflow-hidden max-w-[160px]">
+              <div
+                className="h-full rounded-full transition-[width] duration-300"
+                style={{
+                  width: `${calPct}%`,
+                  backgroundColor: rem < 0 ? 'var(--t-danger)' : 'var(--t-accent)',
+                }}
+              />
             </div>
           </button>
+
           <div
-            className="pl-4 space-y-1.5 text-xs"
+            className="pl-3 space-y-1 text-[11px] min-w-[92px]"
             style={{ borderLeft: '1px solid var(--t-border)' }}
           >
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
               <span className="opacity-55">摄入</span>
               <b>{sum.calories}</b>
             </div>
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
               <span className="opacity-55">消耗</span>
               <b style={{ color: 'var(--t-protein)' }}>{burned}</b>
             </div>
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
               <span className="opacity-55">预算</span>
-              <span className="opacity-75">{budget}</span>
+              <span className="opacity-80">{budget}</span>
             </div>
           </div>
         </div>
+
         <div
-          className="relative z-10 pt-2.5 grid grid-cols-3 text-[11px]"
+          className="relative z-10 pt-2.5 grid grid-cols-3 gap-2.5 text-[10px]"
           style={{ borderTop: '1px solid var(--t-border)' }}
         >
-          <span>
-            <span className="opacity-55">蛋白 </span>
-            <b style={{ color: 'var(--t-protein)' }}>{sum.protein}g</b>
-          </span>
-          <span className="text-center">
-            <span className="opacity-55">碳水 </span>
-            <b style={{ color: 'var(--t-carbs)' }}>{sum.carbs}g</b>
-          </span>
-          <span className="text-right">
-            <span className="opacity-55">脂肪 </span>
-            <b style={{ color: 'var(--t-fat)' }}>{sum.fat}g</b>
-          </span>
+          {[
+            { k: '蛋白', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
+            { k: '碳水', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
+            { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
+          ].map((m) => {
+            const mp = m.v > 0 ? Math.min(100, Math.round((m.v / Math.max(1, m.t)) * 100)) : 0;
+            return (
+              <div key={m.k} className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="opacity-55">{m.k}</span>
+                  <b style={{ color: m.c }}>{m.v}g</b>
+                </div>
+                <div className="h-1 rounded-full t-card-muted overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{ width: `${mp}%`, backgroundColor: m.c }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 
-      {/* 细线 2×2 体征矩阵 */}
-      <section className="grid grid-cols-2 tabular-nums">
-        <div
-          className="py-3.5 pr-4 flex flex-col justify-between gap-2.5"
-          style={{
-            borderRight: '1px solid var(--t-border)',
-            borderBottom: '1px solid var(--t-border)',
-          }}
-        >
-          <button type="button" onClick={p.onOpenWaterModal} className="text-left">
-            <div className="text-[10px] opacity-55">饮水</div>
-            <div className="text-lg font-black mt-0.5" style={{ color: 'var(--t-water)' }}>
-              {p.dayMetric.waterMl} ml
-            </div>
-          </button>
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
-              disabled={p.dayMetric.waterMl <= 0}
-              className="px-2 py-0.5 rounded-lg t-card-muted text-[10px] font-bold disabled:opacity-30"
-            >
-              −{p.customCupMl}
+      {/* 三列等宽体征简报条 */}
+      <section className="grid grid-cols-3 gap-2">
+        <div className="relative overflow-hidden t-card rounded-[16px] p-2.5 flex flex-col justify-between gap-2">
+          <FluidSurface percent={waterPct} tone="water" intensity="subtle" />
+          <div className="relative z-10 flex items-start justify-between gap-1">
+            <button type="button" onClick={p.onOpenWaterModal} className="text-left min-w-0">
+              <div className="text-[10px] opacity-60">饮水</div>
+              <div className="text-sm font-black mt-0.5 leading-tight" style={{ color: 'var(--t-water)' }}>
+                {p.dayMetric.waterMl}
+                <span className="text-[9px] font-normal opacity-60 ml-0.5">ml</span>
+              </div>
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
-              className="px-2 py-0.5 rounded-lg t-btn-accent text-[10px] font-bold"
+              onClick={(e) => {
+                e.stopPropagation();
+                p.onOpenQuickWaterStep();
+              }}
+              aria-label="修改快捷饮水量"
+              className="px-1 py-0.5 rounded-full t-pill-soft text-[9px] font-bold tabular-nums active:scale-95 transition shrink-0"
             >
-              +{p.customCupMl}
+              ±{p.quickWaterStepMl}
+            </button>
+          </div>
+          <div className="relative z-10 flex gap-1">
+            <button
+              type="button"
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
+              disabled={p.dayMetric.waterMl <= 0}
+              className="flex-1 h-6 rounded-lg t-card-muted text-[11px] font-bold disabled:opacity-30 active:scale-95 transition"
+              aria-label="减少饮水"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
+              className="flex-1 h-6 rounded-lg t-btn-accent text-[11px] font-bold active:scale-95 transition"
+              aria-label="增加饮水"
+            >
+              +
             </button>
           </div>
         </div>
+
         <button
           type="button"
           onClick={p.onOpenStepsModal}
-          className="py-3.5 pl-4 text-left flex flex-col justify-between active:opacity-70 transition"
-          style={{ borderBottom: '1px solid var(--t-border)' }}
+          className="relative overflow-hidden t-card rounded-[16px] p-2.5 text-left flex flex-col justify-between active:scale-[0.98] transition"
         >
-          <div className="text-[10px] opacity-55">步数</div>
-          <div>
-            <div className="text-lg font-black" style={{ color: 'var(--t-protein)' }}>
-              {(p.dayMetric.steps ?? 0).toLocaleString()}
+          <FluidSurface percent={stepsPct} tone="protein" intensity="subtle" />
+          <div className="relative z-10 flex items-center justify-between text-[10px]">
+            <span className="opacity-60">步数</span>
+            <span className="font-bold" style={{ color: 'var(--t-protein)' }}>{stepsPct}%</span>
+          </div>
+          <div className="relative z-10">
+            <div className="text-sm font-black leading-tight" style={{ color: 'var(--t-protein)' }}>
+              {stepsVal.toLocaleString()}
             </div>
-            <div className="text-[10px] opacity-45 mt-0.5">/ {p.recommendedSteps.toLocaleString()}</div>
+            <div className="text-[9px] opacity-50 mt-0.5 truncate">/ {p.recommendedSteps.toLocaleString()}</div>
           </div>
         </button>
+
         <button
           type="button"
           onClick={p.onOpenToiletModal}
-          className="py-3.5 pr-4 text-left active:opacity-70 transition"
-          style={{ borderRight: '1px solid var(--t-border)' }}
+          className="t-card rounded-[16px] p-2.5 text-left flex flex-col justify-between active:scale-[0.98] transition"
         >
-          <div className="text-[10px] opacity-55">如厕节律</div>
-          <div className="text-lg font-black mt-0.5" style={{ color: 'var(--t-carbs)' }}>
-            {p.dayMetric.urinationCount ?? 0} / {p.dayMetric.bowelLogs?.length ?? 0}
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={() => p.onOpenDietModal('search', 'late_night')}
-          className="py-3.5 pl-4 text-left active:opacity-70 transition"
-        >
-          <div className="text-[10px] opacity-55">本月宵夜</div>
-          <div className="text-lg font-black mt-0.5">
-            {p.lateNightAdvice.usedNights}/{p.lateNightAdvice.recommendedMaxNights}
+          <div className="text-[10px] opacity-60">如厕</div>
+          <div>
+            <div className="text-sm font-black leading-tight" style={{ color: 'var(--t-carbs)' }}>
+              {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
+            </div>
+            <div className="text-[9px] opacity-50 mt-0.5">宵夜 {p.lateNightAdvice.usedNights}/{p.lateNightAdvice.recommendedMaxNights}</div>
           </div>
         </button>
       </section>
 
       <UnifiedSleepControl {...p} variant="editorial" />
 
-      <button
-        type="button"
-        onClick={() => p.onOpenDietModal('search')}
-        className="w-full h-10 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
-      >
-        <Plus className="w-3.5 h-3.5" />
-        记饮食
-      </button>
+      <div className="grid grid-cols-12 gap-2">
+        <button
+          type="button"
+          onClick={() => p.onOpenDietModal('scan')}
+          className="col-span-7 h-10 rounded-[16px] t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+        >
+          <Camera className="w-3.5 h-3.5" />
+          拍照识食
+        </button>
+        <button
+          type="button"
+          onClick={() => p.onOpenDietModal('search')}
+          className="col-span-5 h-10 rounded-[16px] t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+        >
+          <Utensils className="w-3.5 h-3.5" style={{ color: 'var(--t-accent)' }} />
+          记饮食
+        </button>
+      </div>
     </div>
   );
 };
@@ -1493,7 +1630,18 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
             <div className="relative z-10 flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}
+              </button>
+              <button
+                type="button"
+                onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
                 disabled={p.dayMetric.waterMl <= 0}
                 className="w-7 h-7 rounded-full t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
               >
@@ -1501,10 +1649,10 @@ export const MochaLedgerLayout: React.FC<LayoutHomeProps> = (p) => {
               </button>
               <button
                 type="button"
-                onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+                onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
                 className="h-7 px-2.5 rounded-full t-pill-soft text-[11px] font-bold active:scale-95 transition"
               >
-                +{p.customCupMl}
+                +{p.quickWaterStepMl}
               </button>
             </div>
           </div>
@@ -1628,7 +1776,7 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
             style={{ backgroundColor: 'color-mix(in srgb, var(--t-border) 70%, transparent)' }}
           >
             <div
-              className="w-full rounded-full transition-all duration-300"
+              className="w-full rounded-full transition-[height] duration-300"
               style={{ height: `${Math.max(6, calPct)}%`, backgroundColor: accentColor }}
             />
           </div>
@@ -1664,7 +1812,7 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
               </div>
               <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'color-mix(in srgb, var(--t-border) 60%, transparent)' }}>
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className="h-full rounded-full transition-[width] duration-300"
                   style={{ width: `${mp}%`, backgroundColor: m.c }}
                 />
               </div>
@@ -1679,22 +1827,38 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
       <div className="grid grid-cols-12 gap-2.5 items-stretch">
         <div className="col-span-7 relative overflow-hidden t-card rounded-[20px] p-3.5 flex flex-col justify-between gap-2.5">
           <FluidSurface percent={waterPct} tone="water" intensity="medium" />
-          <button type="button" onClick={p.onOpenWaterModal} className="relative z-10 text-left space-y-1">
-            <div className="text-[10px] font-bold opacity-70 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1">
+          <div className="relative z-10 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={p.onOpenWaterModal}
+                className="inline-flex items-center gap-1 text-[10px] font-bold opacity-75"
+              >
                 <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} /> 饮水
-              </span>
-              <span style={{ color: 'var(--t-water)' }}>{waterPct}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}ml
+              </button>
             </div>
-            <div className="text-xl font-black leading-none">
-              {p.dayMetric.waterMl}
-              <span className="text-[11px] font-normal opacity-55 ml-0.5">ml</span>
-            </div>
-          </button>
+            <button type="button" onClick={p.onOpenWaterModal} className="w-full text-left">
+              <div className="text-xl font-black leading-none">
+                {p.dayMetric.waterMl}
+                <span className="text-[11px] font-normal opacity-55 ml-0.5">ml</span>
+              </div>
+            </button>
+          </div>
           <div className="relative z-10 flex gap-1.5">
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
               disabled={p.dayMetric.waterMl <= 0}
               className="w-9 h-8 rounded-xl t-card-muted text-xs font-bold disabled:opacity-30 active:scale-95 transition"
             >
@@ -1702,10 +1866,10 @@ export const CarbonFocusLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
               className="flex-1 h-8 rounded-xl t-btn-accent text-xs font-bold active:scale-95 transition"
             >
-              +{p.customCupMl}
+              +{p.quickWaterStepMl}
             </button>
           </div>
         </div>
@@ -1858,7 +2022,18 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
             <div className="relative z-10 flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[9px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}
+              </button>
+              <button
+                type="button"
+                onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
                 disabled={p.dayMetric.waterMl <= 0}
                 className="w-7 h-7 rounded-xl t-card-muted flex items-center justify-center disabled:opacity-30 active:scale-90 transition"
               >
@@ -1866,7 +2041,7 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
               </button>
               <button
                 type="button"
-                onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+                onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
                 className="w-7 h-7 rounded-xl t-btn-accent flex items-center justify-center active:scale-90 transition"
               >
                 <Plus className="w-3 h-3" />
@@ -1912,75 +2087,94 @@ export const HorizonSplitLayout: React.FC<LayoutHomeProps> = (p) => {
 
 /* =====================================================================
  * 8 · 折纸画册 (card_stack)
- * 对称双折页画册：左流体热量页 + 右流体饮水页 + 展开式三宏量条 + 睡眠页 + 步数/如厕底页
+ * 舒展留白双折页画册：精简顶栏 + 对称呼吸感双主卡 + 通透无框三宏量条 + 睡眠与双底翼
  * ===================================================================== */
 export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
   const sum = summarizeFoodLogs(p.dayFoods);
   const burned = p.dayExercises.reduce((s, e) => s + e.caloriesBurned, 0);
   const budget = p.targets.calories + burned;
   const rem = budget - sum.calories;
-  const pct = Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100));
-  const waterPct = Math.min(
-    100,
-    Math.round((p.dayMetric.waterMl / Math.max(1, p.targets.waterMl)) * 100)
-  );
+  const pct = sum.calories > 0 ? Math.min(100, Math.round((sum.calories / Math.max(1, budget)) * 100)) : 0;
+  const waterPct =
+    p.dayMetric.waterMl > 0
+      ? Math.min(100, Math.round((p.dayMetric.waterMl / Math.max(1, p.targets.waterMl)) * 100))
+      : 0;
   const stepsVal = p.dayMetric.steps ?? 0;
-  const stepsPct = Math.min(100, Math.round((stepsVal / Math.max(1, p.recommendedSteps)) * 100));
+  const stepsPct =
+    stepsVal > 0 ? Math.min(100, Math.round((stepsVal / Math.max(1, p.recommendedSteps)) * 100)) : 0;
 
   return (
-    <div className="space-y-4 tabular-nums">
-      <div className="space-y-2">
-        <MiniDateStrip
-          variant="cockpit_bar"
-          todayStr={p.todayStr}
-          selectedDate={p.selectedDate}
-          onChangeDate={p.onChangeDate}
-          onOpenDateJump={p.onOpenDateJump}
-        />
-        <HomeStatusPill {...p} />
+    <div className="space-y-5 tabular-nums">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="min-w-0">
+          <MiniDateStrip
+            variant="zen_text"
+            todayStr={p.todayStr}
+            selectedDate={p.selectedDate}
+            onChangeDate={p.onChangeDate}
+            onOpenDateJump={p.onOpenDateJump}
+          />
+        </div>
+        <HomeStatusPill {...p} variant="inline" />
       </div>
 
-      {/* 对称双折页主区 */}
-      <div className="grid grid-cols-2 gap-2.5 items-stretch">
+      {/* 对称呼吸感双折页主区 */}
+      <div className="grid grid-cols-2 gap-3.5 items-stretch">
         <button
           type="button"
           onClick={() => p.onNavigateView('diet')}
-          className="relative overflow-hidden t-card rounded-[20px] p-3.5 min-h-[140px] flex flex-col justify-between text-left active:scale-[0.98] transition"
+          className="relative overflow-hidden t-card rounded-[22px] p-4 min-h-[144px] flex flex-col justify-between text-left active:scale-[0.98] transition"
         >
-          <FluidSurface percent={pct} tone={rem < 0 ? 'danger' : 'accent'} intensity="medium" />
-          <div className="relative z-10 flex items-center justify-between text-[10px] font-bold opacity-65">
+          <FluidSurface percent={pct} tone={rem < 0 ? 'danger' : 'accent'} intensity="subtle" />
+          <div className="relative z-10 flex items-center justify-between text-[11px] font-bold opacity-60">
             <span>{rem < 0 ? '超出' : '剩余'} kcal</span>
             <span>{pct}%</span>
           </div>
-          <div className="relative z-10">
+          <div className="relative z-10 space-y-1.5">
             <div
-              className="text-[34px] font-black leading-none tracking-tight"
+              className="text-[32px] font-black leading-none tracking-tight"
               style={{ color: rem < 0 ? 'var(--t-danger)' : 'var(--t-text-primary)' }}
             >
               {Math.abs(rem)}
             </div>
-            <div className="text-[10px] opacity-60 mt-1.5">
+            <div className="text-[10px] opacity-55">
               {sum.calories} / {budget}
             </div>
           </div>
         </button>
 
-        <div className="relative overflow-hidden t-card rounded-[20px] p-3.5 min-h-[140px] flex flex-col justify-between">
-          <FluidSurface percent={waterPct} tone="water" intensity="medium" />
-          <button type="button" onClick={p.onOpenWaterModal} className="relative z-10 text-left">
-            <div className="flex items-center justify-between text-[10px] font-bold opacity-65">
-              <span className="inline-flex items-center gap-1">
+        <div className="relative overflow-hidden t-card rounded-[22px] p-4 min-h-[144px] flex flex-col justify-between">
+          <FluidSurface percent={waterPct} tone="water" intensity="subtle" />
+          <div className="relative z-10 space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <button
+                type="button"
+                onClick={p.onOpenWaterModal}
+                className="inline-flex items-center gap-1 text-[11px] font-bold opacity-70"
+              >
                 <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} /> 饮水
-              </span>
-              <span style={{ color: 'var(--t-water)' }}>{waterPct}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenQuickWaterStep();
+                }}
+                aria-label="修改快捷饮水量"
+                className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+              >
+                ±{p.quickWaterStepMl}ml
+              </button>
             </div>
-            <div className="text-2xl font-black leading-none mt-2">{p.dayMetric.waterMl}</div>
-            <div className="text-[10px] opacity-60 mt-1">/ {p.targets.waterMl} ml</div>
-          </button>
-          <div className="relative z-10 flex gap-1.5">
+            <button type="button" onClick={p.onOpenWaterModal} className="w-full text-left space-y-0.5 pt-1">
+              <div className="text-2xl font-black leading-none">{p.dayMetric.waterMl}</div>
+              <div className="text-[10px] opacity-55">/ {p.targets.waterMl} ml</div>
+            </button>
+          </div>
+          <div className="relative z-10 flex gap-2">
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
               disabled={p.dayMetric.waterMl <= 0}
               className="flex-1 h-7 rounded-xl t-card-muted flex items-center justify-center disabled:opacity-30 active:scale-90 transition"
               aria-label="减少饮水"
@@ -1989,7 +2183,7 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
               className="flex-1 h-7 rounded-xl t-btn-accent flex items-center justify-center active:scale-90 transition"
               aria-label="增加饮水"
             >
@@ -1999,27 +2193,29 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
         </div>
       </div>
 
-      {/* 横展开三宏量条页 */}
-      <div className="t-card rounded-[18px] px-3.5 py-3 space-y-1.5">
+      {/* 通透无框三列宏量条 */}
+      <div className="grid grid-cols-3 gap-4 px-1.5">
         {[
           { k: '蛋白', v: sum.protein, t: p.targets.protein, c: 'var(--t-protein)' },
           { k: '碳水', v: sum.carbs, t: p.targets.carbs, c: 'var(--t-carbs)' },
           { k: '脂肪', v: sum.fat, t: p.targets.fat, c: 'var(--t-fat)' },
         ].map((m) => {
-          const mp = Math.min(100, Math.round((m.v / Math.max(1, m.t)) * 100));
+          const mp = m.v > 0 ? Math.min(100, Math.round((m.v / Math.max(1, m.t)) * 100)) : 0;
           return (
-            <div key={m.k} className="flex items-center gap-2.5 text-[11px]">
-              <span className="w-8 font-bold opacity-65 shrink-0">{m.k}</span>
-              <div className="flex-1 h-1.5 rounded-full t-card-muted overflow-hidden">
+            <div key={m.k} className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-1 text-[11px]">
+                <span className="font-bold opacity-60">{m.k}</span>
+                <span className="font-black" style={{ color: m.c }}>
+                  {m.v}
+                  <span className="opacity-40 font-normal text-[10px]">/{m.t}g</span>
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full t-card-muted overflow-hidden">
                 <div
                   className="h-full rounded-full transition-[width] duration-300"
                   style={{ width: `${mp}%`, backgroundColor: m.c }}
                 />
               </div>
-              <span className="w-16 text-right font-black shrink-0" style={{ color: m.c }}>
-                {m.v}
-                <span className="opacity-45 font-normal">/{m.t}g</span>
-              </span>
             </div>
           );
         })}
@@ -2027,38 +2223,39 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
 
       <UnifiedSleepControl {...p} variant="glass" />
 
-      <div className="grid grid-cols-12 gap-2.5">
+      <div className="grid grid-cols-2 gap-3.5">
         <button
           type="button"
           onClick={p.onOpenStepsModal}
-          className="col-span-7 relative overflow-hidden t-card rounded-[18px] px-3.5 py-2.5 flex items-center justify-between text-left active:scale-[0.98] transition"
+          className="relative overflow-hidden t-card rounded-[20px] px-4 py-3 flex items-center justify-between text-left active:scale-[0.98] transition"
         >
           <FluidSurface percent={stepsPct} tone="protein" intensity="subtle" />
-          <div className="relative z-10">
+          <div className="relative z-10 min-w-0">
             <div className="text-[10px] opacity-60">步数 · {stepsPct}%</div>
-            <div className="text-base font-black leading-tight mt-0.5">{stepsVal.toLocaleString()}</div>
+            <div className="text-base font-black leading-tight mt-0.5 truncate">{stepsVal.toLocaleString()}</div>
           </div>
           <Footprints className="relative z-10 w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
         </button>
         <button
           type="button"
           onClick={p.onOpenToiletModal}
-          className="col-span-5 t-card rounded-[18px] px-3.5 py-2.5 flex flex-col justify-between text-left active:scale-[0.98] transition"
+          className="t-card rounded-[20px] px-4 py-3 flex items-center justify-between text-left active:scale-[0.98] transition"
         >
-          <div className="text-[10px] opacity-60 flex items-center gap-1">
-            <Clock className="w-3 h-3" style={{ color: 'var(--t-carbs)' }} /> 如厕
+          <div>
+            <div className="text-[10px] opacity-60">如厕</div>
+            <div className="text-base font-black leading-tight mt-0.5">
+              {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
+            </div>
           </div>
-          <div className="text-base font-black leading-tight mt-0.5">
-            {p.dayMetric.urinationCount ?? 0}/{p.dayMetric.bowelLogs?.length ?? 0}
-          </div>
+          <Clock className="w-4 h-4 shrink-0 opacity-75" style={{ color: 'var(--t-carbs)' }} />
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-3.5">
         <button
           type="button"
           onClick={() => p.onOpenDietModal('scan')}
-          className="h-10 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+          className="h-10 rounded-[18px] t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
         >
           <Camera className="w-3.5 h-3.5" />
           拍照识食
@@ -2066,7 +2263,7 @@ export const CardStackLayout: React.FC<LayoutHomeProps> = (p) => {
         <button
           type="button"
           onClick={() => p.onOpenDietModal('search')}
-          className="h-10 rounded-2xl t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+          className="h-10 rounded-[18px] t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
         >
           <Plus className="w-3.5 h-3.5" />
           记饮食
@@ -2162,7 +2359,18 @@ export const ZenListLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(-p.customCupMl)}
+              onClick={(e) => {
+                e.stopPropagation();
+                p.onOpenQuickWaterStep();
+              }}
+              aria-label="修改快捷饮水量"
+              className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums active:scale-95 transition shrink-0"
+            >
+              ±{p.quickWaterStepMl}
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onChangeWaterDelta(-p.quickWaterStepMl)}
               disabled={p.dayMetric.waterMl <= 0}
               className="w-6 h-6 rounded-full t-card-muted flex items-center justify-center font-bold disabled:opacity-25 active:scale-90 transition"
               aria-label="减少饮水"
@@ -2171,7 +2379,7 @@ export const ZenListLayout: React.FC<LayoutHomeProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onChangeWaterDelta(p.customCupMl)}
+              onClick={() => p.onChangeWaterDelta(p.quickWaterStepMl)}
               className="w-6 h-6 rounded-full t-btn-accent flex items-center justify-center font-bold active:scale-90 transition"
               aria-label="增加饮水"
             >

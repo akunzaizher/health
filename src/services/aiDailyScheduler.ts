@@ -327,6 +327,7 @@ export function hasAnyUserHealthData(params: {
       (m.sensorSteps ?? 0) > 0 ||
       (m.sleepHours ?? 0) > 0 ||
       (m.napLogs?.length ?? 0) > 0 ||
+      (m.urineLogs?.length ?? 0) > 0 ||
       (m.urinationCount ?? 0) > 0 ||
       (m.bowelLogs?.length ?? 0) > 0 ||
       m.weightKg !== undefined ||

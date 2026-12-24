@@ -81,7 +81,16 @@ function mapSubCatToLegacyLibCategory(
   }
 }
 
-type EditNumField = 'kcal' | 'protein' | 'carbs' | 'fat' | 'sodiumMg' | 'defaultServingG';
+type EditNumField =
+  | 'kcal'
+  | 'protein'
+  | 'carbs'
+  | 'fat'
+  | 'saturatedFat'
+  | 'transFat'
+  | 'sugar'
+  | 'sodiumMg'
+  | 'defaultServingG';
 
 /**
  * 食品营养与归属编辑面板（AI 候选编辑与自定义食品二次编辑共用，全程采用应用内置键盘）
@@ -108,11 +117,11 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
           ? '门店精选'
           : resolvedKind === 'brand'
             ? '品牌好物'
-            : '常规食饮';
+            : '常规食品';
   const unit = resolveServingUnit(item);
 
   const handleChangeSection = (nextSection: FoodLibrarySection) => {
-    if (nextSection === '常规食饮') {
+    if (nextSection === '常规食品') {
       onUpdate({
         ...item,
         brand: undefined,
@@ -203,6 +212,45 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
           optional: false,
           defaultFallback: 0,
         };
+      case 'saturatedFat':
+        return {
+          key: `ai-edit-satfat-${item.id}`,
+          label: '每100g 饱和脂肪',
+          unit: 'g',
+          mode: 'keypad',
+          value: item.per100g.saturatedFat,
+          min: 0,
+          max: 100,
+          step: 0.5,
+          allowDecimal: true,
+          optional: true,
+        };
+      case 'transFat':
+        return {
+          key: `ai-edit-transfat-${item.id}`,
+          label: '每100g 反式脂肪(酸)',
+          unit: 'g',
+          mode: 'keypad',
+          value: item.per100g.transFat,
+          min: 0,
+          max: 50,
+          step: 0.1,
+          allowDecimal: true,
+          optional: true,
+        };
+      case 'sugar':
+        return {
+          key: `ai-edit-sugar-${item.id}`,
+          label: '每100g 糖',
+          unit: 'g',
+          mode: 'keypad',
+          value: item.per100g.sugar,
+          min: 0,
+          max: 100,
+          step: 1,
+          allowDecimal: true,
+          optional: true,
+        };
       case 'sodiumMg':
         return {
           key: `ai-edit-sodium-${item.id}`,
@@ -283,7 +331,7 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
         <PenLine className="w-3.5 h-3.5 shrink-0 opacity-55" />
       </button>
 
-      {/* 一级归属：门店精选 / 品牌好物 / 常规食饮 */}
+      {/* 一级归属：门店精选 / 品牌好物 / 常规食品 */}
       <div className="space-y-1.5">
         <span className="text-[10px] block" style={{ color: 'var(--t-text-secondary)' }}>
           归属分组
@@ -302,7 +350,7 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
           ariaLabel="归属分组"
         />
 
-        {currentSection !== '常规食饮' && (
+        {currentSection !== '常规食品' && (
           <button
             type="button"
             onClick={onStartEditBrand}
@@ -379,13 +427,24 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
       </div>
 
       {/* 营养成分数值格（点击弹出 MetricInputModal） */}
-      <div className="grid grid-cols-5 gap-1.5 text-center tabular-nums">
+      <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
         {(
           [
             ['kcal', '热量', `${item.per100g.kcal}`],
             ['protein', '蛋白g', `${item.per100g.protein}`],
             ['carbs', '碳水g', `${item.per100g.carbs}`],
             ['fat', '脂肪g', `${item.per100g.fat}`],
+            [
+              'saturatedFat',
+              '饱和脂肪g',
+              item.per100g.saturatedFat !== undefined ? `${item.per100g.saturatedFat}` : '--',
+            ],
+            [
+              'transFat',
+              '反式脂肪g',
+              item.per100g.transFat !== undefined ? `${item.per100g.transFat}` : '--',
+            ],
+            ['sugar', '糖g', item.per100g.sugar !== undefined ? `${item.per100g.sugar}` : '--'],
             ['sodiumMg', '钠mg', item.per100g.sodiumMg !== undefined ? `${item.per100g.sodiumMg}` : '--'],
           ] as const
         ).map(([field, lbl, val]) => (
@@ -395,7 +454,7 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
             onClick={() => setActiveField(field)}
             className="block text-center"
           >
-            <span className="text-[10px] block mb-0.5" style={{ color: 'var(--t-text-secondary)' }}>
+            <span className="text-[10px] block mb-0.5 truncate" style={{ color: 'var(--t-text-secondary)' }}>
               {lbl}
             </span>
             <div className="w-full t-input rounded-lg px-1 py-1.5 text-xs font-semibold text-center active:scale-95 transition">
@@ -438,6 +497,20 @@ export const AiFoodEditPanel: React.FC<AiFoodEditPanelProps> = ({
               per100g: {
                 ...item.per100g,
                 sodiumMg: val !== undefined ? Math.max(0, Math.round(val)) : undefined,
+              },
+            });
+            return;
+          }
+          if (
+            activeField === 'saturatedFat' ||
+            activeField === 'transFat' ||
+            activeField === 'sugar'
+          ) {
+            onUpdate({
+              ...item,
+              per100g: {
+                ...item.per100g,
+                [activeField]: val !== undefined ? Math.max(0, val) : undefined,
               },
             });
             return;

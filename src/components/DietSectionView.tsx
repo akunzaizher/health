@@ -59,7 +59,7 @@ const MEAL_ORDER: readonly MealType[] = [
 
 const MEAL_LABELS: Record<MealType, string> = MEAL_DISPLAY_LABELS;
 
-export const DietSectionView: React.FC<DietSectionViewProps> = ({
+export const DietSectionView: React.FC<DietSectionViewProps> = React.memo(({
   layoutId,
   countryCode = 'CN',
   dayFoods,
@@ -513,58 +513,50 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
       );
     }
 
-    // 2 · 暖砂律动：7:5 非对称顶便当 + 2×2 餐次磁贴 + 宵夜横条 + 当前餐详情
+    // 2 · 暖砂律动：8:4 紧凑顶便当 + 雕塑感 5 餐瓷砖 + 当前餐详情
     if (layoutId === 'sand_bento') {
       const slotCarbLN = mealCarbStatuses.late_night;
       const lnItems = mealBuckets.late_night;
       const lnKcal = lnItems.reduce((s, x) => s + x.calories, 0);
       return (
-        <div className="space-y-4">
-          <div className="grid grid-cols-12 gap-2.5 items-stretch">
-            <div className="col-span-7 t-card p-4 flex flex-col justify-between gap-2.5 tabular-nums">
-              <div>
-                <div className="text-[10px] font-bold opacity-55">今日摄入</div>
-                <div className="text-2xl font-black leading-none mt-1">
-                  {sum.calories}
-                  <span className="text-[11px] font-normal opacity-50 ml-1">/ {targets.calories}</span>
+        <div className="space-y-3 tabular-nums">
+          <div className="grid grid-cols-12 gap-2 items-stretch">
+            <div className="col-span-8 t-card rounded-[20px] p-3.5 flex flex-col justify-between gap-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold opacity-55">今日摄入</div>
+                  <div className="text-2xl font-black leading-none mt-1">
+                    {sum.calories}
+                    <span className="text-[10px] font-normal opacity-50 ml-1">/ {targets.calories}</span>
+                  </div>
                 </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full t-pill-soft">
+                  {calPct}%
+                </span>
               </div>
-              <div className="space-y-1 text-[11px]">
-                <div className="flex justify-between">
-                  <span className="opacity-55">蛋白</span>
-                  <b style={{ color: 'var(--t-protein)' }}>{sum.protein}/{targets.protein}g</b>
-                </div>
-                <div className="flex justify-between">
-                  <span className="opacity-55">碳水</span>
-                  <b style={{ color: 'var(--t-carbs)' }}>{sum.carbs}/{targets.carbs}g</b>
-                </div>
-                <div className="flex justify-between">
-                  <span className="opacity-55">脂肪</span>
-                  <b style={{ color: 'var(--t-fat)' }}>{sum.fat}/{targets.fat}g</b>
-                </div>
-              </div>
+              {renderMacroBars()}
             </div>
-            <div className="col-span-5 flex flex-col gap-2">
+            <div className="col-span-4 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => onOpenDietModal('scan')}
-                className="flex-1 t-btn-accent rounded-2xl p-3 flex flex-col justify-between text-left active:scale-95 transition"
+                className="flex-1 t-btn-accent rounded-[18px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 active:scale-95 transition"
               >
                 <Camera className="w-4 h-4" />
-                <span className="text-xs font-extrabold">拍照识食</span>
+                <span className="text-[11px] font-extrabold">拍照识食</span>
               </button>
               <button
                 type="button"
                 onClick={onOpenFoodLibrary}
-                className="flex-1 t-card p-3 flex flex-col justify-between text-left active:scale-95 transition"
+                className="flex-1 t-card rounded-[18px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 active:scale-95 transition"
               >
                 <Search className="w-4 h-4" style={{ color: 'var(--t-protein)' }} />
-                <span className="text-xs font-bold">食品库</span>
+                <span className="text-[11px] font-bold">食品库</span>
               </button>
             </div>
           </div>
           {renderMissedRow()}
-          <div className="grid grid-cols-2 gap-2.5 tabular-nums">
+          <div className="grid grid-cols-2 gap-2">
             {(['breakfast', 'lunch', 'dinner', 'snack'] as MealType[]).map((mt) => {
               const items = mealBuckets[mt];
               const kcal = items.reduce((s, x) => s + x.calories, 0);
@@ -575,24 +567,22 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
                   key={mt}
                   type="button"
                   onClick={() => setActiveMeal(mt)}
-                  className={`p-3 text-left flex flex-col justify-between min-h-[78px] transition active:scale-[0.98] ${
-                    act ? 't-glass-active rounded-[20px]' : 't-card'
+                  className={`px-3 py-2.5 rounded-[16px] text-left flex items-center justify-between gap-2 transition active:scale-[0.98] ${
+                    act ? 't-glass-active' : 't-card'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold">{MEAL_LABELS[mt]}</span>
-                    <span className="text-[10px] opacity-55">{items.length}项</span>
-                  </div>
-                  <div>
-                    <div className="text-base font-black leading-none">
-                      {kcal} <span className="text-[10px] font-normal opacity-50">kcal</span>
-                    </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold leading-tight">{MEAL_LABELS[mt]}</div>
                     <div
-                      className="text-[10px] font-bold mt-1"
-                      style={{ color: sc.isOver ? 'var(--t-danger)' : 'var(--t-carbs)' }}
+                      className="text-[10px] font-semibold mt-0.5 truncate"
+                      style={{ color: sc.isOver ? 'var(--t-danger)' : 'var(--t-text-secondary)' }}
                     >
                       碳水 {sc.usedG}/{sc.maxSafeG}g
                     </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-black leading-none">{kcal}</div>
+                    <div className="text-[9px] opacity-50 mt-0.5">{items.length}项</div>
                   </div>
                 </button>
               );
@@ -601,8 +591,8 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveMeal('late_night')}
-            className={`w-full px-3.5 py-2.5 flex items-center justify-between tabular-nums transition ${
-              activeMeal === 'late_night' ? 't-glass-active rounded-[20px]' : 't-card'
+            className={`w-full px-3.5 py-2 rounded-[16px] flex items-center justify-between transition active:scale-[0.99] ${
+              activeMeal === 'late_night' ? 't-glass-active' : 't-card'
             }`}
           >
             <span className="text-xs font-bold inline-flex items-center gap-1.5">
@@ -679,55 +669,52 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
       );
     }
 
-    // 4 · 简报视窗：瑞士编辑部顶粗墨线排版 + 细线五餐目录
+    // 4 · 简报视窗：结构化顶墨线摄入简报卡 + 紧凑双操作 + 餐次账本卡
     if (layoutId === 'top_deck') {
       return (
-        <div className="space-y-5">
+        <div className="space-y-3 tabular-nums">
           <section
-            className="py-3.5 space-y-2.5 tabular-nums"
-            style={{
-              borderTop: '1.5px solid var(--t-text-primary)',
-              borderBottom: '1px solid var(--t-border)',
-            }}
+            className="t-card rounded-[18px] p-3.5 space-y-2.5"
+            style={{ borderTop: '2px solid var(--t-text-primary)' }}
           >
             <div className="flex items-end justify-between gap-2">
               <div>
-                <div className="text-[10px] font-bold tracking-widest opacity-55">INTAKE · 摄入</div>
-                <div className="text-[36px] font-black tracking-tight leading-none mt-1">
+                <div className="text-[10px] font-bold opacity-55">今日摄入</div>
+                <div className="text-[32px] font-black tracking-tight leading-none mt-0.5">
                   {sum.calories}
                   <span className="text-xs font-semibold opacity-45 ml-1">kcal</span>
                 </div>
               </div>
-              <div className="text-right text-xs space-y-0.5">
-                <div className="opacity-60">目标 {targets.calories}</div>
-                <div className="font-bold" style={{ color: remKcal < 0 ? 'var(--t-danger)' : 'var(--t-protein)' }}>
+              <div className="text-right text-[11px] space-y-0.5">
+                <div className="opacity-55">目标 {targets.calories}</div>
+                <div className="font-black" style={{ color: remKcal < 0 ? 'var(--t-danger)' : 'var(--t-protein)' }}>
                   {remKcal < 0 ? `超 ${Math.abs(remKcal)}` : `余 ${remKcal}`}
                 </div>
               </div>
             </div>
             {renderMacroBars()}
-            <div className="pt-1">{renderLateNightBadge()}</div>
+            <div className="pt-0.5">{renderLateNightBadge()}</div>
           </section>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => onOpenDietModal('scan')}
-              className="h-10 rounded-xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+              className="h-9 rounded-[14px] t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
             >
               <Camera className="w-3.5 h-3.5" /> 拍照识食
             </button>
             <button
               type="button"
               onClick={onOpenFoodLibrary}
-              className="h-10 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+              className="h-9 rounded-[14px] t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
             >
               <Search className="w-3.5 h-3.5" /> 食品库
             </button>
           </div>
           {renderMissedRow()}
 
-          <div className="divide-y" style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)', borderColor: 'var(--t-border)' }}>
+          <div className="t-card rounded-[18px] px-3.5 divide-y" style={{ borderColor: 'var(--t-border)' }}>
             {MEAL_ORDER.map((mt) => {
               const items = mealBuckets[mt];
               const kcal = items.reduce((s, x) => s + x.calories, 0);
@@ -735,7 +722,7 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
               const has = items.length > 0;
               const open = isMealExpanded(mt);
               return (
-                <div key={mt} className="py-3" style={{ borderColor: 'var(--t-border)' }}>
+                <div key={mt} className="py-2.5" style={{ borderColor: 'var(--t-border)' }}>
                   <div className="flex items-center justify-between gap-2 tabular-nums">
                     <button
                       type="button"
@@ -942,7 +929,7 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
                       </span>
                     </div>
                     <div className="h-1.5 rounded-full t-card-muted overflow-hidden">
-                      <div className="h-full rounded-full transition-all duration-300" style={{ width: `${mp}%`, backgroundColor: m.c }} />
+                      <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${mp}%`, backgroundColor: m.c }} />
                     </div>
                   </div>
                 );
@@ -1001,7 +988,7 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
           <div className="grid grid-cols-12 gap-2.5 items-stretch">
             <div className="col-span-5 t-card relative overflow-hidden p-3.5 flex flex-col justify-between min-h-[168px] tabular-nums">
               <div
-                className="absolute inset-x-0 bottom-0 pointer-events-none transition-all duration-500"
+                className="absolute inset-x-0 bottom-0 pointer-events-none transition-[height] duration-500"
                 style={{
                   height: `${Math.max(10, calPct)}%`,
                   background:
@@ -1089,131 +1076,117 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
       );
     }
 
-    // 8 · 折纸画册：编号摄入折页 + 编号餐次记录折页（去除重复摘要）
+    // 8 · 折纸画册：舒展留白画册摄入卡 + 轻盈五餐胶囊条 + 独立餐次卡片
     if (layoutId === 'card_stack') {
       const activeItems = mealBuckets[activeMeal];
       const activeKcal = activeItems.reduce((s, x) => s + x.calories, 0);
       const activeCarb = mealCarbStatuses[activeMeal];
       return (
-        <div className="space-y-4 tabular-nums">
-          <section className="relative">
-            <div className="flex items-end px-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-t-xl text-[10px] font-extrabold t-pill-soft border border-b-0" style={{ borderColor: 'var(--t-border)' }}>
-                <span className="opacity-65">01</span> 摄入概览
+        <div className="space-y-5 tabular-nums">
+          <div className="t-card rounded-[22px] p-4 space-y-3.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-bold opacity-55">今日摄入</div>
+                <div className="text-[30px] font-black tracking-tight leading-none mt-1">
+                  {sum.calories}
+                  <span className="text-xs font-normal opacity-45 ml-1.5">/ {targets.calories} kcal</span>
+                </div>
+              </div>
+              <span
+                className="text-xs font-extrabold px-2.5 py-1 rounded-full t-card-muted"
+                style={{ color: remKcal < 0 ? 'var(--t-danger)' : 'var(--t-protein)' }}
+              >
+                {remKcal < 0 ? `超 ${Math.abs(remKcal)}` : `余 ${remKcal}`}
               </span>
             </div>
-            <div className="t-card rounded-tl-none p-4 space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-black leading-none">
-                  {sum.calories}
-                  <span className="text-xs font-normal opacity-50 ml-1">/ {targets.calories} kcal</span>
-                </span>
-                <span className="text-xs font-bold" style={{ color: remKcal < 0 ? 'var(--t-danger)' : 'var(--t-protein)' }}>
-                  {remKcal < 0 ? `超 ${Math.abs(remKcal)}` : `余 ${remKcal}`}
-                </span>
-              </div>
-              {renderMacroBars()}
-              <div className="pt-1">{renderLateNightBadge()}</div>
-            </div>
-          </section>
+            {renderMacroBars()}
+            <div className="pt-0.5">{renderLateNightBadge()}</div>
+          </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-3.5">
             <button
               type="button"
               onClick={() => onOpenDietModal('scan')}
-              className="h-10 rounded-2xl t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+              className="h-10 rounded-[18px] t-btn-accent text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
             >
               <Camera className="w-3.5 h-3.5" /> 拍照识食
             </button>
             <button
               type="button"
               onClick={onOpenFoodLibrary}
-              className="h-10 rounded-2xl t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+              className="h-10 rounded-[18px] t-card text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
             >
               <Search className="w-3.5 h-3.5" /> 食品库
             </button>
           </div>
           {renderMissedRow()}
 
-          <section>
-            <div className="flex items-end px-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-t-xl text-[10px] font-extrabold t-pill-soft border border-b-0" style={{ borderColor: 'var(--t-border)' }}>
-                <span className="opacity-65">02</span> 餐次记录
-              </span>
+          <div className="space-y-3">
+            <div className="grid grid-cols-5 gap-1.5 px-0.5">
+              {MEAL_ORDER.map((mt) => {
+                const act = activeMeal === mt;
+                return (
+                  <button
+                    key={mt}
+                    type="button"
+                    onClick={() => setActiveMeal(mt)}
+                    className={`py-2 rounded-2xl text-[11px] font-bold transition active:scale-95 ${
+                      act ? 't-btn-accent shadow-sm' : 't-card opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {MEAL_LABELS[mt].slice(0, 2)}
+                  </button>
+                );
+              })}
             </div>
-            <div className="t-card rounded-tl-none p-4 space-y-3">
-              <div className="grid grid-cols-5 gap-1">
-                {MEAL_ORDER.map((mt) => {
-                  const act = activeMeal === mt;
-                  return (
-                    <button
-                      key={mt}
-                      type="button"
-                      onClick={() => setActiveMeal(mt)}
-                      className={`py-2 rounded-xl text-[11px] font-bold transition ${
-                        act ? 't-btn-accent' : 't-card-muted opacity-65 hover:opacity-100'
-                      }`}
-                    >
-                      {MEAL_LABELS[mt].slice(0, 2)}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="space-y-2.5 pt-2.5" style={{ borderTop: '1px solid var(--t-border)' }}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-extrabold">{MEAL_LABELS[activeMeal]}</span>
-                    <span className="text-xs opacity-60">{activeKcal} kcal</span>
-                    <span
-                      className="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                      style={{
-                        backgroundColor: activeCarb.isOver ? 'var(--t-danger-soft)' : 'var(--t-card-muted)',
-                        color: activeCarb.isOver ? 'var(--t-danger)' : 'var(--t-carbs)',
-                      }}
-                    >
-                      碳水 {activeCarb.usedG}/{activeCarb.maxSafeG}g
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {activeItems.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveTemplate(activeMeal, activeItems)}
-                        className="p-1.5 rounded-xl t-card-muted opacity-75"
-                        title="存为套餐"
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenDietModal('search', activeMeal)}
-                      className="px-3 py-1.5 rounded-xl t-btn-accent text-[11px] font-bold inline-flex items-center gap-0.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> 添加
-                    </button>
-                  </div>
+
+            <div className="t-card rounded-[22px] p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-extrabold">{MEAL_LABELS[activeMeal]}</span>
+                  <span className="text-xs opacity-55">{activeKcal} kcal</span>
+                  <span
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                    style={{
+                      backgroundColor: activeCarb.isOver ? 'var(--t-danger-soft)' : 'var(--t-card-muted)',
+                      color: activeCarb.isOver ? 'var(--t-danger)' : 'var(--t-carbs)',
+                    }}
+                  >
+                    碳水 {activeCarb.usedG}/{activeCarb.maxSafeG}g
+                  </span>
                 </div>
-                {activeItems.length === 0 ? (
-                  <div className="py-8 flex flex-col items-center justify-center gap-2 text-center">
-                    <div className="w-9 h-9 rounded-full t-card-muted flex items-center justify-center opacity-70">
-                      <Utensils className="w-4 h-4" />
-                    </div>
-                    <div className="text-xs opacity-50">暂无{MEAL_LABELS[activeMeal]}记录</div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeItems.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => onOpenDietModal('search', activeMeal)}
-                      className="t-pill-soft px-3 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition"
+                      onClick={() => handleSaveTemplate(activeMeal, activeItems)}
+                      className="p-1.5 rounded-xl t-card-muted opacity-75"
+                      title="存为套餐"
                     >
-                      <Plus className="w-3 h-3" /> 添加
+                      <BookmarkPlus className="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">{activeItems.map((it) => renderFoodEntryRow(it, activeMeal))}</div>
-                )}
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenDietModal('search', activeMeal)}
+                    className="px-3 py-1.5 rounded-full t-pill-soft text-[11px] font-bold inline-flex items-center gap-0.5 active:scale-95 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加
+                  </button>
+                </div>
               </div>
+              {activeItems.length === 0 ? (
+                <div className="py-7 flex flex-col items-center justify-center gap-2 text-center">
+                  <div className="w-9 h-9 rounded-full t-card-muted flex items-center justify-center opacity-65">
+                    <Utensils className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs opacity-45">暂无{MEAL_LABELS[activeMeal]}记录</div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">{activeItems.map((it) => renderFoodEntryRow(it, activeMeal))}</div>
+              )}
             </div>
-          </section>
+          </div>
         </div>
       );
     }
@@ -1376,4 +1349,5 @@ export const DietSectionView: React.FC<DietSectionViewProps> = ({
       )}
     </>
   );
-};
+});
+DietSectionView.displayName = 'DietSectionView';

@@ -433,19 +433,190 @@ export function getDailyMealCarbStatuses(
   return result;
 }
 
+export interface DailyHealthBudgets {
+  effectiveWaterTargetMl: number;
+  idealFreeSugarG: number;
+  maxFreeSugarG: number;
+  saturatedFatCapG: number;
+  transFatCapG: number;
+  sodiumLimitMg: number;
+  caffeineLimitMg: number;
+  eveningCaffeineCapMg: number;
+  isWeightLossOrHighBmi: boolean;
+  isMinor: boolean;
+  isSenior: boolean;
+}
+
+export interface ScientificWaterTargetInput {
+  baseWaterMl: number;
+  weightKg?: number;
+  age?: number;
+  isMinor?: boolean;
+  isSenior?: boolean;
+  burnedKcal?: number;
+  daySodiumMg?: number;
+  sodiumLimitMg?: number;
+  dayProteinG?: number;
+  proteinTargetG?: number;
+  giCautionActive?: boolean;
+  minBoundMl?: number;
+  maxBoundMl?: number;
+  minSweatAddonMl?: number;
+}
+
+/**
+ * 统一科学饮水目标公式（对齐 IOM/EFSA 30-35 ml/kg 基线 + ACSM 运动汗液补偿 + 高钠/高蛋白渗透压补偿）：
+ * - 基线取「本国分龄饮水目标」与体重基准（adult >= 75kg 适当上浮）的较大值；
+ * - 运动汗液补偿约 0.45–0.55 ml/kcal（按年龄段安全封顶）；
+ * - 膳食高钠（> 85% 限额）+150ml，高蛋白（> 115% 目标）+100ml，肠胃不适 +300ml。
+ */
+export function calculateScientificWaterTargetMl(input: ScientificWaterTargetInput): number {
+  const effectiveAge = Math.max(1, Math.min(120, Math.round(input.age ?? 25)));
+  const isMinor = input.isMinor ?? effectiveAge < 18;
+  const isSenior = input.isSenior ?? effectiveAge >= 65;
+
+  const weightAddonMl =
+    !isMinor && !isSenior && typeof input.weightKg === 'number' && input.weightKg >= 75
+      ? Math.min(250, Math.round(((input.weightKg - 70) * 10) / 50) * 50)
+      : 0;
+
+  const maxSweatAddon = effectiveAge <= 5 ? 200 : isSenior ? 350 : 600;
+  const minSweatAddon = input.minSweatAddonMl ?? 0;
+  const rawSweatMl = Math.round(((Math.max(0, input.burnedKcal ?? 0) * 0.45) / 50)) * 50;
+  const sweatFluidMl = Math.min(maxSweatAddon, Math.max(minSweatAddon, rawSweatMl));
+
+  const sodiumLimit = Math.max(1, input.sodiumLimitMg ?? 2000);
+  const proteinTarget = Math.max(1, input.proteinTargetG ?? 60);
+  const dietFluidMl =
+    ((input.daySodiumMg ?? 0) > sodiumLimit * 0.85 ? 150 : 0) +
+    ((input.dayProteinG ?? 0) > proteinTarget * 1.15 ? 100 : 0);
+  const giFluidMl = input.giCautionActive ? 300 : 0;
+
+  const minBound =
+    input.minBoundMl ?? (effectiveAge <= 3 ? 600 : effectiveAge <= 10 ? 800 : 1200);
+  const maxBound =
+    input.maxBoundMl ??
+    (effectiveAge <= 3 ? 1300 : effectiveAge <= 10 ? 2000 : isMinor || isSenior ? 2800 : 4000);
+
+  const raw = Math.max(0, input.baseWaterMl) + sweatFluidMl + weightAddonMl + dietFluidMl + giFluidMl;
+  const clamped = Math.min(maxBound, Math.max(minBound, raw));
+  return Math.round(clamped / 50) * 50;
+}
+
+/**
+ * 每日综合生理营养限额（遵循 WHO Free Sugars 5%/10%、中国居民膳食指南 2022 / DRIs 2023、FDA/EFSA 咖啡因限额）。
+ */
+export function calculateDailyHealthBudgets(params: {
+  profile: UserProfile;
+  targets: DailyTargets;
+  burnedKcal?: number;
+  daySodiumMg?: number;
+  dayProteinG?: number;
+  currentHour?: number;
+  giCautionActive?: boolean;
+}): DailyHealthBudgets {
+  const {
+    profile,
+    targets,
+    burnedKcal = 0,
+    daySodiumMg = 0,
+    dayProteinG = 0,
+    currentHour = 12,
+    giCautionActive = false,
+  } = params;
+  const ageStd = resolveCountryAgeStandard(profile.countryCode, profile.gender, profile.age);
+  const bmi = calculateBmiAssessment(
+    profile.weightKg,
+    profile.heightCm,
+    profile.countryCode,
+    profile.age
+  );
+  const targetWeight = profile.healthGoals?.targetWeightKg;
+  const isWeightLossOrHighBmi = Boolean(
+    (bmi && (bmi.status === '超重' || bmi.status === '肥胖')) ||
+      (typeof targetWeight === 'number' &&
+        typeof profile.weightKg === 'number' &&
+        targetWeight > 0 &&
+        profile.weightKg > 0 &&
+        targetWeight < profile.weightKg - 0.5)
+  );
+  const isMinor = ageStd.isMinor;
+  const isSenior = (profile.age ?? 25) >= 65;
+
+  const kcalBase = Math.max(1000, targets.calories);
+  const rawMaxSugarG = (kcalBase * 0.1) / 4;
+  const maxFreeSugarG = round1(
+    Math.min(50, Math.max(20, rawMaxSugarG * (isWeightLossOrHighBmi ? 0.8 : 1)))
+  );
+  const idealFreeSugarG = round1(Math.min(25, maxFreeSugarG * 0.5));
+  const saturatedFatCapG = round1(Math.max(10, (kcalBase * 0.1) / 9));
+  const transFatCapG = round1(Math.min(2, Math.max(1, (kcalBase * 0.01) / 9)));
+  const sodiumLimitMg = Math.max(800, targets.sodiumMg);
+
+  const weightCaffeine =
+    typeof profile.weightKg === 'number' && profile.weightKg > 0
+      ? Math.round(profile.weightKg * 5.7)
+      : 400;
+  const caffeineLimitMg = isMinor
+    ? 0
+    : isSenior
+      ? 200
+      : Math.min(400, Math.max(150, weightCaffeine));
+  const eveningCaffeineCapMg =
+    isMinor || currentHour >= 18
+      ? 0
+      : currentHour >= 15
+        ? Math.min(100, caffeineLimitMg)
+        : caffeineLimitMg;
+
+  const effectiveWaterTargetMl = calculateScientificWaterTargetMl({
+    baseWaterMl: targets.waterMl,
+    weightKg: profile.weightKg,
+    age: profile.age,
+    isMinor,
+    isSenior,
+    burnedKcal,
+    daySodiumMg,
+    sodiumLimitMg,
+    dayProteinG,
+    proteinTargetG: targets.protein,
+    giCautionActive,
+  });
+
+  return {
+    effectiveWaterTargetMl,
+    idealFreeSugarG,
+    maxFreeSugarG,
+    saturatedFatCapG,
+    transFatCapG,
+    sodiumLimitMg,
+    caffeineLimitMg,
+    eveningCaffeineCapMg,
+    isWeightLossOrHighBmi,
+    isMinor,
+    isSenior,
+  };
+}
+
 /**
  * 综合推荐食用量：
  * 1) 当日可食用量 (dailyBudgetGrams)：按今日剩余热量、剩余脂肪、剩余碳水、单次钠上限核算
  * 2) 本时段稳糖碳水限制 (slotCarbCapGrams)：按所选国家当前时间点防血糖过山车上限核算
  * 3) 国际标准健康食用量 (intlStandardGrams)：按 WHO/FAO 与国家膳食指南健康单份标准
- * 4) 综合推荐 (recommendedGrams)：三者取安全交集
+ * 4) 可选微量约束 (microLimits)：WHO 游离糖、饱和脂肪与钠余量限制
+ * 5) 综合推荐 (recommendedGrams)：取安全交集
  */
 export function calculateRecommendedServing(
   per100g: NutritionPer100g,
   remaining: { calories: number; protein: number; carbs: number; fat: number },
   isSnack = true,
   intlHealthyServingG?: number,
-  slotRemainingCarbG?: number
+  slotRemainingCarbG?: number,
+  microLimits?: {
+    remainingSugarG?: number;
+    remainingSaturatedFatG?: number;
+    remainingSodiumMg?: number;
+  }
 ): ServingRecommendation {
   const safeCalBudget = Math.max(0, remaining.calories);
   const safeFatBudget = Math.max(0, remaining.fat);
@@ -466,10 +637,30 @@ export function calculateRecommendedServing(
     per100g.sodiumMg && per100g.sodiumMg > 650
       ? Math.floor((550 / per100g.sodiumMg) * 100)
       : 9999;
+  const bySugar =
+    microLimits?.remainingSugarG !== undefined &&
+    typeof per100g.sugar === 'number' &&
+    per100g.sugar > 1
+      ? Math.floor((Math.max(0, microLimits.remainingSugarG) / per100g.sugar) * 100)
+      : 9999;
+  const bySatFat =
+    microLimits?.remainingSaturatedFatG !== undefined &&
+    typeof per100g.saturatedFat === 'number' &&
+    per100g.saturatedFat > 0.5
+      ? Math.floor((Math.max(0, microLimits.remainingSaturatedFatG) / per100g.saturatedFat) * 100)
+      : 9999;
+  const byRemSodium =
+    microLimits?.remainingSodiumMg !== undefined &&
+    typeof per100g.sodiumMg === 'number' &&
+    per100g.sodiumMg > 50
+      ? Math.floor((Math.max(0, microLimits.remainingSodiumMg) / per100g.sodiumMg) * 100)
+      : 9999;
 
-  const rawDaily = Math.min(byCal, byFat, byCarb, bySodium);
+  const rawDaily = Math.min(byCal, byFat, byCarb, bySodium, bySugar, bySatFat, byRemSodium);
   const dailyBudgetGrams =
-    safeCalBudget < 25 ? 0 : Math.max(10, Math.round(Math.min(rawDaily, 450) / 5) * 5);
+    safeCalBudget < 25 || rawDaily <= 0
+      ? 0
+      : Math.max(10, Math.round(Math.min(rawDaily, 450) / 5) * 5);
 
   // 2) 本时段稳糖碳水上限约束（含碳水 > 3g/100g 的食物受本时段稳糖碳水剩余配额约束）
   let slotCarbCapGrams: number | undefined;

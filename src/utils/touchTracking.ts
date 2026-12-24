@@ -108,3 +108,79 @@ export function attachGestureInterruptGuards(onInterrupt: () => void): () => voi
     window.removeEventListener('blur', onBlur);
   };
 }
+
+/**
+ * 弹窗蒙层轻点关闭后的幽灵点击（Ghost Click）隔离护盾：
+ * 拦截紧随 touchend 之后派发到原坐标（或 0,0 合成坐标）的 mousedown / mouseup / click，
+ * 防止弹窗收回后穿透触发底层入口按钮；一旦吞掉幽灵 click、收到新触控/非触控按下或超时即自动卸载。
+ */
+export function installBackdropGhostClickShield(
+  clientX: number,
+  clientY: number,
+  durationMs = 480,
+  target: EventTarget = window
+): () => void {
+  if (typeof window === 'undefined' && target === undefined) {
+    return () => undefined;
+  }
+  let cleaned = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const isNearOrigin = (ev: MouseEvent) => {
+    const isSyntheticZero = ev.clientX === 0 && ev.clientY === 0;
+    const nearOrigin =
+      Math.abs(ev.clientX - clientX) <= 64 && Math.abs(ev.clientY - clientY) <= 64;
+    return isSyntheticZero || nearOrigin;
+  };
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    target.removeEventListener('click', onPointerLike as EventListener, true);
+    target.removeEventListener('mousedown', onPointerLike as EventListener, true);
+    target.removeEventListener('mouseup', onPointerLike as EventListener, true);
+    target.removeEventListener('touchstart', onFreshTouchStart as EventListener, true);
+    target.removeEventListener('pointerdown', onFreshPointerDown as EventListener, true);
+  };
+
+  const onPointerLike = (ev: MouseEvent) => {
+    if (cleaned || !isNearOrigin(ev)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    if (ev.type === 'click') {
+      cleanup();
+    }
+  };
+
+  const onFreshTouchStart = () => {
+    if (cleaned) return;
+    cleanup();
+  };
+
+  const onFreshPointerDown = (ev: PointerEvent) => {
+    if (cleaned) return;
+    if (ev.pointerType !== 'touch') {
+      cleanup();
+    }
+  };
+
+  target.addEventListener('click', onPointerLike as EventListener, true);
+  target.addEventListener('mousedown', onPointerLike as EventListener, true);
+  target.addEventListener('mouseup', onPointerLike as EventListener, true);
+  target.addEventListener('touchstart', onFreshTouchStart as EventListener, {
+    capture: true,
+    passive: true,
+  });
+  target.addEventListener('pointerdown', onFreshPointerDown as EventListener, {
+    capture: true,
+    passive: true,
+  });
+  timerId = setTimeout(cleanup, durationMs);
+
+  return cleanup;
+}

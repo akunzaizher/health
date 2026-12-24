@@ -81,6 +81,275 @@ const NUM_GRID_ROWS = [
   ['.', '0', '-'],
 ];
 
+interface ImeDims {
+  qwertyKeyH: number;
+  bottomKeyH: number;
+  numKeyH: number;
+  keyGapX: number;
+  rowGap: number;
+  dockPadX: number;
+  dockPadTop: number;
+  dockPadBottom: number;
+  keyFontPx: number;
+  keyRadius: number;
+}
+
+interface QwertyGridProps {
+  lang: 'cn' | 'en';
+  shift: boolean;
+  dims: ImeDims;
+  spaceLabel: string;
+  onLetter: (k: string) => void;
+  onLeftFn: () => void;
+  onBackspaceDown: (e: React.PointerEvent) => void;
+  onBackspaceStop: () => void;
+  onSwitchNumeric: () => void;
+  onToggleLang: () => void;
+  onSpace: () => void;
+  onClear: () => void;
+}
+
+const QwertyGrid = memo<QwertyGridProps>(
+  ({
+    lang,
+    shift,
+    dims,
+    spaceLabel,
+    onLetter,
+    onLeftFn,
+    onBackspaceDown,
+    onBackspaceStop,
+    onSwitchNumeric,
+    onToggleLang,
+    onSpace,
+    onClear,
+  }) => {
+    const keyStyle: React.CSSProperties = {
+      height: `${dims.qwertyKeyH}px`,
+      fontSize: `${dims.keyFontPx}px`,
+      borderRadius: `${dims.keyRadius}px`,
+    };
+    const bottomKeyStyle: React.CSSProperties = {
+      height: `${dims.bottomKeyH}px`,
+      borderRadius: `${dims.keyRadius}px`,
+    };
+    const makeTap = (fn: () => void, haptic: KeyHapticKind = 'key') => (e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      installGhostClickShield(e.clientX, e.clientY, 360);
+      triggerKeyHaptic(haptic);
+      fn();
+    };
+    return (
+      <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
+        <div className="grid grid-cols-10" style={{ gap: `${dims.keyGapX}px` }}>
+          {QWERTY_ROWS[0].map((k) => (
+            <button
+              key={k}
+              type="button"
+              onPointerDown={makeTap(() => onLetter(k))}
+              onClick={swallowClick}
+              style={keyStyle}
+              className="ime-key font-semibold flex items-center justify-center"
+            >
+              {lang === 'en' && shift ? k.toUpperCase() : k}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-9 px-[4.5%]" style={{ gap: `${dims.keyGapX}px` }}>
+          {QWERTY_ROWS[1].map((k) => (
+            <button
+              key={k}
+              type="button"
+              onPointerDown={makeTap(() => onLetter(k))}
+              onClick={swallowClick}
+              style={keyStyle}
+              className="ime-key font-semibold flex items-center justify-center"
+            >
+              {lang === 'en' && shift ? k.toUpperCase() : k}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center" style={{ gap: `${dims.keyGapX}px` }}>
+          <button
+            type="button"
+            onPointerDown={makeTap(onLeftFn, 'fn')}
+            onClick={swallowClick}
+            style={{ ...keyStyle, fontSize: '12px' }}
+            className={`w-[46px] shrink-0 font-semibold flex items-center justify-center ${
+              lang === 'en' && shift ? 't-btn-accent' : 'ime-key-fn'
+            }`}
+          >
+            {lang === 'en' ? <ArrowUp className="w-4 h-4" /> : '分词'}
+          </button>
+          <div className="flex-1 grid grid-cols-7" style={{ gap: `${dims.keyGapX}px` }}>
+            {QWERTY_ROWS[2].map((k) => (
+              <button
+                key={k}
+                type="button"
+                onPointerDown={makeTap(() => onLetter(k))}
+                onClick={swallowClick}
+                style={keyStyle}
+                className="ime-key font-semibold flex items-center justify-center"
+              >
+                {lang === 'en' && shift ? k.toUpperCase() : k}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onPointerDown={onBackspaceDown}
+            onPointerUp={onBackspaceStop}
+            onPointerLeave={onBackspaceStop}
+            onPointerCancel={onBackspaceStop}
+            onClick={swallowClick}
+            aria-label="退格"
+            style={keyStyle}
+            className="w-[46px] shrink-0 ime-key-fn flex items-center justify-center"
+          >
+            <Delete className="w-[18px] h-[18px]" />
+          </button>
+        </div>
+
+        <div className="flex items-center" style={{ gap: `${dims.keyGapX}px` }}>
+          <button
+            type="button"
+            onPointerDown={makeTap(onSwitchNumeric, 'fn')}
+            onClick={swallowClick}
+            style={bottomKeyStyle}
+            className="w-13 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
+          >
+            123
+          </button>
+          <button
+            type="button"
+            onPointerDown={makeTap(onToggleLang, 'fn')}
+            onClick={swallowClick}
+            style={bottomKeyStyle}
+            className="w-12 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
+          >
+            {lang === 'cn' ? '中文' : 'EN'}
+          </button>
+          <button
+            type="button"
+            onPointerDown={makeTap(onSpace)}
+            onClick={swallowClick}
+            style={bottomKeyStyle}
+            className="flex-1 ime-key text-xs font-medium opacity-85 flex items-center justify-center"
+          >
+            {spaceLabel}
+          </button>
+          <button
+            type="button"
+            onPointerDown={makeTap(onClear, 'delete')}
+            onClick={swallowClick}
+            style={bottomKeyStyle}
+            className="w-14 shrink-0 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
+          >
+            清空
+          </button>
+        </div>
+      </div>
+    );
+  }
+);
+QwertyGrid.displayName = 'QwertyGrid';
+
+interface NumericGridProps {
+  dims: ImeDims;
+  onAppend: (ch: string) => void;
+  onBackspaceDown: (e: React.PointerEvent) => void;
+  onBackspaceStop: () => void;
+  onClearAll: () => void;
+  onBackQwerty: () => void;
+}
+
+const NumericGrid = memo<NumericGridProps>(
+  ({ dims, onAppend, onBackspaceDown, onBackspaceStop, onClearAll, onBackQwerty }) => {
+    const makeTap = (fn: () => void, haptic: KeyHapticKind = 'key') => (e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      installGhostClickShield(e.clientX, e.clientY, 360);
+      triggerKeyHaptic(haptic);
+      fn();
+    };
+    return (
+      <div className="grid grid-cols-[52px_1fr_56px]" style={{ gap: `${dims.keyGapX + 1}px` }}>
+        <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
+          {NUM_LEFT_SYMBOLS.map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              onPointerDown={makeTap(() => onAppend(sym))}
+              onClick={swallowClick}
+              style={{ height: `${dims.numKeyH}px`, borderRadius: `${dims.keyRadius}px` }}
+              className="ime-key-fn text-xs font-semibold flex items-center justify-center"
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3" style={{ gap: `${dims.keyGapX + 1}px` }}>
+          {NUM_GRID_ROWS.flat().map((num) => (
+            <button
+              key={num}
+              type="button"
+              onPointerDown={makeTap(() => onAppend(num))}
+              onClick={swallowClick}
+              style={{
+                height: `${dims.numKeyH}px`,
+                fontSize: `${dims.keyFontPx + 2}px`,
+                borderRadius: `${dims.keyRadius}px`,
+              }}
+              className="ime-key font-semibold tabular-nums flex items-center justify-center"
+            >
+              {num}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
+          <button
+            type="button"
+            onPointerDown={onBackspaceDown}
+            onPointerUp={onBackspaceStop}
+            onPointerLeave={onBackspaceStop}
+            onPointerCancel={onBackspaceStop}
+            onClick={swallowClick}
+            aria-label="退格"
+            style={{ borderRadius: `${dims.keyRadius}px` }}
+            className="flex-1 ime-key-fn flex items-center justify-center"
+          >
+            <Delete className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onPointerDown={makeTap(onClearAll, 'delete')}
+            onClick={swallowClick}
+            style={{ borderRadius: `${dims.keyRadius}px` }}
+            className="flex-1 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
+          >
+            清空
+          </button>
+          <button
+            type="button"
+            onPointerDown={makeTap(onBackQwerty, 'fn')}
+            onClick={swallowClick}
+            style={{ borderRadius: `${dims.keyRadius}px` }}
+            className="flex-1 ime-key-fn text-xs font-bold flex items-center justify-center"
+          >
+            返回
+          </button>
+        </div>
+      </div>
+    );
+  }
+);
+NumericGrid.displayName = 'NumericGrid';
+
 const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   isOpen,
   value,
@@ -96,7 +365,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (!isOpen || typeof window === 'undefined') return;
     const syncViewport = () => {
       const h = Math.round(window.visualViewport?.height || window.innerHeight || 760);
       setViewportH((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
@@ -108,7 +377,7 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
       window.removeEventListener('resize', syncViewport);
       window.visualViewport?.removeEventListener('resize', syncViewport);
     };
-  }, []);
+  }, [isOpen]);
   const freqVer = useImeFreqVersion();
   const dictVer = usePinyinDictVersion();
 
@@ -132,7 +401,10 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
   const bsTimeoutRef = useRef<number | null>(null);
   const bsIntervalRef = useRef<number | null>(null);
 
-  const phraseIndex = useMemo(() => buildFoodPinyinIndex(foods), [foods]);
+  const phraseIndex = useMemo(
+    () => (isOpen ? buildFoodPinyinIndex(foods) : []),
+    [isOpen, foods]
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -219,93 +491,123 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
     return queryPinyinCandidatesRich(composing, phraseIndex, 100);
   }, [mode, lang, composing, phraseIndex, freqVer, dictVer]);
 
-  if (!isOpen) return null;
+  const appendText = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const next = valueRef.current + text;
+      valueRef.current = next;
+      onChangeRef.current(next);
+    },
+    []
+  );
 
-  const appendText = (text: string) => {
-    if (!text) return;
-    const next = valueRef.current + text;
-    valueRef.current = next;
-    onChange(next);
-  };
-
-  const deleteLastChar = () => {
+  const deleteLastChar = useCallback(() => {
     const cur = valueRef.current;
     if (!cur) return;
     const chars = Array.from(cur);
     chars.pop();
     const next = chars.join('');
     valueRef.current = next;
-    onChange(next);
-  };
+    onChangeRef.current(next);
+  }, []);
 
-  const commitRawText = (text: string, trackUsage = true) => {
-    if (text) {
-      appendText(text);
-      if (trackUsage) recordImeCandidateUsage(text);
-    }
-    setPreCommitted('');
-    setComposing('');
-  };
-
-  const selectCandidateItem = (item: ImeCandidateItem) => {
-    triggerKeyHaptic('key');
-    const curComp = composingRef.current;
-    const consumed = Math.max(0, Math.min(curComp.length, item.consumedLen));
-    const remaining = curComp.slice(consumed).replace(/^'+/, '');
-
-    if (remaining.length > 0) {
-      setPreCommitted((prev) => prev + item.text);
-      setComposing(remaining);
-      return;
-    }
-
-    const fullText = preCommittedRef.current + item.text;
-    commitRawText(fullText, true);
-  };
-
-  const switchMode = (nextMode: ImeMode) => {
-    if (composingRef.current || preCommittedRef.current) {
-      const tail =
-        activeCandidates.length > 0
-          ? activeCandidates[0].text
-          : lang === 'en'
-            ? composingRef.current
-            : '';
-      const flushed = preCommittedRef.current + tail;
-      if (flushed) appendText(flushed);
+  const commitRawText = useCallback(
+    (text: string, trackUsage = true) => {
+      if (text) {
+        appendText(text);
+        if (trackUsage) recordImeCandidateUsage(text);
+      }
       setPreCommitted('');
       setComposing('');
-    }
-    setMode(nextMode);
-  };
+    },
+    [appendText]
+  );
 
-  const toggleLanguage = () => {
+  const selectCandidateItem = useCallback(
+    (item: ImeCandidateItem) => {
+      triggerKeyHaptic('key');
+      const curComp = composingRef.current;
+      const consumed = Math.max(0, Math.min(curComp.length, item.consumedLen));
+      const remaining = curComp.slice(consumed).replace(/^'+/, '');
+
+      if (remaining.length > 0) {
+        setPreCommitted((prev) => prev + item.text);
+        setComposing(remaining);
+        return;
+      }
+
+      const fullText = preCommittedRef.current + item.text;
+      commitRawText(fullText, true);
+    },
+    [commitRawText]
+  );
+
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const activeCandidatesRef = useRef(activeCandidates);
+  activeCandidatesRef.current = activeCandidates;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const shiftRef = useRef(shift);
+  shiftRef.current = shift;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const switchMode = useCallback(
+    (nextMode: ImeMode) => {
+      if (composingRef.current || preCommittedRef.current) {
+        const cands = activeCandidatesRef.current;
+        const tail =
+          cands.length > 0
+            ? cands[0].text
+            : langRef.current === 'en'
+              ? composingRef.current
+              : '';
+        const flushed = preCommittedRef.current + tail;
+        if (flushed) appendText(flushed);
+        setPreCommitted('');
+        setComposing('');
+      }
+      setMode(nextMode);
+    },
+    [appendText]
+  );
+
+  const toggleLanguage = useCallback(() => {
     if (composingRef.current || preCommittedRef.current) {
-      const tail = activeCandidates[0]?.text ?? composingRef.current;
+      const tail = activeCandidatesRef.current[0]?.text ?? composingRef.current;
       appendText(preCommittedRef.current + tail);
       setPreCommitted('');
       setComposing('');
     }
-    if (lang === 'cn') {
-      setLang('en');
-      if (mode === 'numeric') setMode('qwerty');
+    setLang((prev) => (prev === 'cn' ? 'en' : 'cn'));
+    if (modeRef.current === 'numeric') setMode('qwerty');
+  }, [appendText]);
+
+  const handleQwertyKey = useCallback(
+    (rawLetter: string) => {
+      if (langRef.current === 'en') {
+        const ch = shiftRef.current ? rawLetter.toUpperCase() : rawLetter;
+        appendText(ch);
+        if (shiftRef.current) setShift(false);
+        return;
+      }
+      setComposing((prev) => (prev.length < 32 ? prev + rawLetter : prev));
+    },
+    [appendText]
+  );
+
+  const handleLeftFn = useCallback(() => {
+    if (langRef.current === 'en') {
+      setShift((v) => !v);
+    } else if (composingRef.current) {
+      setComposing((p) => (p.endsWith("'") ? p : `${p}'`));
     } else {
-      setLang('cn');
-      if (mode === 'numeric') setMode('qwerty');
+      setLang('en');
     }
-  };
+  }, []);
 
-  const handleQwertyKey = (rawLetter: string) => {
-    if (lang === 'en') {
-      const ch = shift ? rawLetter.toUpperCase() : rawLetter;
-      appendText(ch);
-      if (shift) setShift(false);
-      return;
-    }
-    setComposing((prev) => (prev.length < 32 ? prev + rawLetter : prev));
-  };
-
-  const performBackspaceOnce = () => {
+  const performBackspaceOnce = useCallback(() => {
     if (composingRef.current.length > 0) {
       setComposing((prev) => prev.slice(0, -1));
       return;
@@ -317,61 +619,63 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
       return;
     }
     deleteLastChar();
-  };
+  }, [deleteLastChar]);
 
-  const startBackspaceHold = (e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    installGhostClickShield(e.clientX, e.clientY, 360);
-    stopBackspaceRepeat();
-    triggerKeyHaptic('delete');
-    performBackspaceOnce();
-    bsTimeoutRef.current = window.setTimeout(() => {
-      bsIntervalRef.current = window.setInterval(() => {
-        triggerKeyHaptic('delete');
-        if (composingRef.current.length > 0) {
-          setComposing((prev) => prev.slice(0, -1));
-        } else if (preCommittedRef.current.length > 0) {
-          const chars = Array.from(preCommittedRef.current);
-          chars.pop();
-          setPreCommitted(chars.join(''));
-        } else {
-          deleteLastChar();
-        }
-      }, 65);
-    }, 340);
-  };
+  const startBackspaceHold = useCallback(
+    (e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      installGhostClickShield(e.clientX, e.clientY, 360);
+      stopBackspaceRepeat();
+      triggerKeyHaptic('delete');
+      performBackspaceOnce();
+      bsTimeoutRef.current = window.setTimeout(() => {
+        bsIntervalRef.current = window.setInterval(() => {
+          triggerKeyHaptic('delete');
+          performBackspaceOnce();
+        }, 65);
+      }, 340);
+    },
+    [performBackspaceOnce, stopBackspaceRepeat]
+  );
 
-  const handleSpace = () => {
+  const handleSpace = useCallback(() => {
     if (composingRef.current || preCommittedRef.current) {
-      if (activeCandidates.length > 0) {
-        selectCandidateItem(activeCandidates[0]);
+      const cands = activeCandidatesRef.current;
+      if (cands.length > 0) {
+        selectCandidateItem(cands[0]);
       } else {
         commitRawText(preCommittedRef.current + composingRef.current, false);
       }
       return;
     }
     appendText(' ');
-  };
+  }, [appendText, commitRawText, selectCandidateItem]);
 
-  const tap = (fn: () => void, haptic: KeyHapticKind = 'key') => (e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    installGhostClickShield(e.clientX, e.clientY, 360);
-    triggerKeyHaptic(haptic);
-    fn();
-  };
+  const handleClearQwerty = useCallback(() => {
+    if (composingRef.current || preCommittedRef.current) {
+      setPreCommitted('');
+      setComposing('');
+    } else {
+      valueRef.current = '';
+      onChangeRef.current('');
+    }
+  }, []);
 
-  const keyStyle: React.CSSProperties = {
-    height: `${dims.qwertyKeyH}px`,
-    fontSize: `${dims.keyFontPx}px`,
-    borderRadius: `${dims.keyRadius}px`,
-  };
+  const handleClearAll = useCallback(() => {
+    valueRef.current = '';
+    onChangeRef.current('');
+  }, []);
 
-  const bottomKeyStyle: React.CSSProperties = {
-    height: `${dims.bottomKeyH}px`,
-    borderRadius: `${dims.keyRadius}px`,
-  };
+  const handleSwitchNumeric = useCallback(() => switchMode('numeric'), [switchMode]);
+  const handleBackQwerty = useCallback(() => switchMode('qwerty'), [switchMode]);
+
+  if (!isOpen) return null;
+
+  const spaceLabel =
+    (composing || preCommitted) && activeCandidates[0]
+      ? `选“${preCommitted}${activeCandidates[0].text}”`
+      : '空格';
 
   const showCandidateBar =
     Boolean(composing) || Boolean(preCommitted) || activeCandidates.length > 0;
@@ -420,12 +724,14 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
             {(preCommitted || composing) && (
               <button
                 type="button"
-                onClick={(e) => {
+                onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   installGhostClickShield(e.clientX, e.clientY, 360);
-                  commitRawText(preCommitted + composing, false);
+                  triggerKeyHaptic('key');
+                  commitRawText(preCommittedRef.current + composingRef.current, false);
                 }}
+                onClick={swallowClick}
                 className="shrink-0 max-w-[92px] truncate px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
                 style={{
                   background: 'color-mix(in srgb, var(--t-accent) 16%, transparent)',
@@ -443,12 +749,13 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
                 <button
                   key={`${cand.text}-${idx}`}
                   type="button"
-                  onClick={(e) => {
+                  onPointerDown={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     installGhostClickShield(e.clientX, e.clientY, 360);
                     selectCandidateItem(cand);
                   }}
+                  onClick={swallowClick}
                   className="shrink-0 px-2 py-0.5 rounded-xl text-[13px] font-medium ime-key-fn active:scale-95"
                 >
                   {cand.text}
@@ -525,216 +832,34 @@ const AppImeKeyboardInner: React.FC<AppImeKeyboardProps> = ({
         </div>
       )}
 
-      {/* 1. 拼音/英文 全键盘 */}
+      {/* 1. 拼音/英文 全键盘（React.memo 隔离打字重绘） */}
       {mode === 'qwerty' && (
-        <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
-          <div className="grid grid-cols-10" style={{ gap: `${dims.keyGapX}px` }}>
-            {QWERTY_ROWS[0].map((k) => (
-              <button
-                key={k}
-                type="button"
-                onPointerDown={tap(() => handleQwertyKey(k))}
-                onClick={swallowClick}
-                style={keyStyle}
-                className="ime-key font-semibold flex items-center justify-center"
-              >
-                {lang === 'en' && shift ? k.toUpperCase() : k}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-9 px-[4.5%]" style={{ gap: `${dims.keyGapX}px` }}>
-            {QWERTY_ROWS[1].map((k) => (
-              <button
-                key={k}
-                type="button"
-                onPointerDown={tap(() => handleQwertyKey(k))}
-                onClick={swallowClick}
-                style={keyStyle}
-                className="ime-key font-semibold flex items-center justify-center"
-              >
-                {lang === 'en' && shift ? k.toUpperCase() : k}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center" style={{ gap: `${dims.keyGapX}px` }}>
-            <button
-              type="button"
-              onPointerDown={tap(() => {
-                if (lang === 'en') {
-                  setShift((v) => !v);
-                } else if (composingRef.current) {
-                  setComposing((p) => (p.endsWith("'") ? p : `${p}'`));
-                } else {
-                  setLang('en');
-                }
-              }, 'fn')}
-              onClick={swallowClick}
-              style={{ ...keyStyle, fontSize: '12px' }}
-              className={`w-[46px] shrink-0 font-semibold flex items-center justify-center ${
-                lang === 'en' && shift ? 't-btn-accent' : 'ime-key-fn'
-              }`}
-            >
-              {lang === 'en' ? <ArrowUp className="w-4 h-4" /> : '分词'}
-            </button>
-            <div className="flex-1 grid grid-cols-7" style={{ gap: `${dims.keyGapX}px` }}>
-              {QWERTY_ROWS[2].map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onPointerDown={tap(() => handleQwertyKey(k))}
-                  onClick={swallowClick}
-                  style={keyStyle}
-                  className="ime-key font-semibold flex items-center justify-center"
-                >
-                  {lang === 'en' && shift ? k.toUpperCase() : k}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onPointerDown={startBackspaceHold}
-              onPointerUp={stopBackspaceRepeat}
-              onPointerLeave={stopBackspaceRepeat}
-              onPointerCancel={stopBackspaceRepeat}
-              onClick={swallowClick}
-              aria-label="退格"
-              style={keyStyle}
-              className="w-[46px] shrink-0 ime-key-fn flex items-center justify-center"
-            >
-              <Delete className="w-[18px] h-[18px]" />
-            </button>
-          </div>
-
-          {/* 底部功能行（123 / 中文-EN / 宽空格 / 清空） */}
-          <div className="flex items-center" style={{ gap: `${dims.keyGapX}px` }}>
-            <button
-              type="button"
-              onPointerDown={tap(() => switchMode('numeric'), 'fn')}
-              onClick={swallowClick}
-              style={bottomKeyStyle}
-              className="w-13 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
-            >
-              123
-            </button>
-            <button
-              type="button"
-              onPointerDown={tap(toggleLanguage, 'fn')}
-              onClick={swallowClick}
-              style={bottomKeyStyle}
-              className="w-12 shrink-0 ime-key-fn text-xs font-semibold flex items-center justify-center"
-            >
-              {lang === 'cn' ? '中文' : 'EN'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={tap(handleSpace)}
-              onClick={swallowClick}
-              style={bottomKeyStyle}
-              className="flex-1 ime-key text-xs font-medium opacity-85 flex items-center justify-center"
-            >
-              {(composing || preCommitted) && activeCandidates[0]
-                ? `选“${preCommitted}${activeCandidates[0].text}”`
-                : '空格'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={tap(() => {
-                if (composingRef.current || preCommittedRef.current) {
-                  setPreCommitted('');
-                  setComposing('');
-                } else {
-                  onChange('');
-                }
-              }, 'delete')}
-              onClick={swallowClick}
-              style={bottomKeyStyle}
-              className="w-14 shrink-0 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
-            >
-              清空
-            </button>
-          </div>
-        </div>
+        <QwertyGrid
+          lang={lang}
+          shift={shift}
+          dims={dims}
+          spaceLabel={spaceLabel}
+          onLetter={handleQwertyKey}
+          onLeftFn={handleLeftFn}
+          onBackspaceDown={startBackspaceHold}
+          onBackspaceStop={stopBackspaceRepeat}
+          onSwitchNumeric={handleSwitchNumeric}
+          onToggleLang={toggleLanguage}
+          onSpace={handleSpace}
+          onClear={handleClearQwerty}
+        />
       )}
 
-      {/* 2. 数字与常用单位键盘 */}
+      {/* 2. 数字与常用单位键盘（React.memo 隔离重绘） */}
       {mode === 'numeric' && (
-        <div
-          className="grid grid-cols-[52px_1fr_56px]"
-          style={{ gap: `${dims.keyGapX + 1}px` }}
-        >
-          <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
-            {NUM_LEFT_SYMBOLS.map((sym) => (
-              <button
-                key={sym}
-                type="button"
-                onPointerDown={tap(() => appendText(sym))}
-                onClick={swallowClick}
-                style={{
-                  height: `${dims.numKeyH}px`,
-                  borderRadius: `${dims.keyRadius}px`,
-                }}
-                className="ime-key-fn text-xs font-semibold flex items-center justify-center"
-              >
-                {sym}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-3" style={{ gap: `${dims.keyGapX + 1}px` }}>
-            {NUM_GRID_ROWS.flat().map((num) => (
-              <button
-                key={num}
-                type="button"
-                onPointerDown={tap(() => appendText(num))}
-                onClick={swallowClick}
-                style={{
-                  height: `${dims.numKeyH}px`,
-                  fontSize: `${dims.keyFontPx + 2}px`,
-                  borderRadius: `${dims.keyRadius}px`,
-                }}
-                className="ime-key font-semibold tabular-nums flex items-center justify-center"
-              >
-                {num}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-col" style={{ gap: `${dims.rowGap}px` }}>
-            <button
-              type="button"
-              onPointerDown={startBackspaceHold}
-              onPointerUp={stopBackspaceRepeat}
-              onPointerLeave={stopBackspaceRepeat}
-              onPointerCancel={stopBackspaceRepeat}
-              onClick={swallowClick}
-              aria-label="退格"
-              style={{ borderRadius: `${dims.keyRadius}px` }}
-              className="flex-1 ime-key-fn flex items-center justify-center"
-            >
-              <Delete className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onPointerDown={tap(() => onChange(''), 'delete')}
-              onClick={swallowClick}
-              style={{ borderRadius: `${dims.keyRadius}px` }}
-              className="flex-1 ime-key-fn text-xs font-semibold opacity-75 flex items-center justify-center"
-            >
-              清空
-            </button>
-            <button
-              type="button"
-              onPointerDown={tap(() => switchMode('qwerty'), 'fn')}
-              onClick={swallowClick}
-              style={{ borderRadius: `${dims.keyRadius}px` }}
-              className="flex-1 ime-key-fn text-xs font-bold flex items-center justify-center"
-            >
-              返回
-            </button>
-          </div>
-        </div>
+        <NumericGrid
+          dims={dims}
+          onAppend={appendText}
+          onBackspaceDown={startBackspaceHold}
+          onBackspaceStop={stopBackspaceRepeat}
+          onClearAll={handleClearAll}
+          onBackQwerty={handleBackQwerty}
+        />
       )}
     </div>
   );

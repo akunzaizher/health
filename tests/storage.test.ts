@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildFullBackupPayload,
   clearAllAppStorage,
   createInitialState,
   DEFAULT_WATER_CUPS,
@@ -8,7 +9,10 @@ import {
   MAX_WATER_CUPS,
   normalizeAppState,
   PRESET_WATER_CUPS,
+  restoreExtraPrefsFromBackup,
 } from '../src/services/storage';
+import { getKeyboardPrefs, setKeyboardPrefs } from '../src/services/keyboardPrefs';
+import { getImeCacheCount, recordImeCandidateUsage } from '../src/services/imeFreqStore';
 import {
   appendWaterLogEntry,
   deleteWaterLogEntry,
@@ -30,7 +34,7 @@ import {
   resolveTopSleepPillState,
   summarizeDayNaps,
 } from '../src/utils/sleepTracking';
-import { hasAnyAppStateHealthData } from '../src/services/aiDailyScheduler';
+import { AI_DAILY_SYNC_EVENT, hasAnyAppStateHealthData } from '../src/services/aiDailyScheduler';
 import { resolveEffectiveSleepSchedule, resolveSmartMealClassification } from '../src/data/countries';
 
 class MemoryStorage {
@@ -251,7 +255,7 @@ test('normalizeAppState clears untouched legacy v9 defaults (26/175/68) while pr
 
 test('storage initializes and normalizes preset waterCups while preserving Bristol 1-7 and urine metrics', () => {
   const initial = createInitialState();
-  assert.equal(PRESET_WATER_CUPS.length, 9);
+  assert.equal(PRESET_WATER_CUPS.length, 15);
   assert.equal(initial.profile.waterCups?.length, 3);
   assert.ok(initial.profile.activeWaterCupId);
 
@@ -292,20 +296,49 @@ test('storage initializes and normalizes preset waterCups while preserving Brist
     },
   });
 
-  // 仅保留 9 种预设水杯中的合法项并自动补齐至 3 个，同时锁定官方名称与容量
+  // 仅保留 15 种预设水杯中的合法项并自动补齐至 3 个，同时锁定官方名称与容量
   assert.equal(normalized.profile.waterCups?.length, 3);
   const sportCup = normalized.profile.waterCups?.find((c) => c.id === 'cup-sport-750');
   assert.equal(sportCup?.name, '运动水壶');
   assert.equal(sportCup?.capacityMl, 750);
   assert.equal(normalized.profile.activeWaterCupId, 'cup-sport-750');
   assert.equal(normalized.profile.customWaterCupMl, 750);
+  assert.equal(normalized.profile.quickWaterStepMl, 250);
   assert.equal(normalized.bodyMetrics['2026-12-08'].urineColorLevel, 3);
   assert.deepEqual(normalized.bodyMetrics['2026-12-08'].urineSymptoms, ['foamy']);
   assert.equal(normalized.bodyMetrics['2026-12-08'].bowelLogs?.[0].bristolType, 4);
+
+  const customStep = normalizeAppState({
+    version: 10,
+    profile: {
+      ...createInitialState().profile,
+      customWaterCupMl: 500,
+      quickWaterStepMl: 300,
+    },
+  });
+  assert.equal(customStep.profile.quickWaterStepMl, 300);
+
+  const clampedHigh = normalizeAppState({
+    version: 10,
+    profile: {
+      ...createInitialState().profile,
+      quickWaterStepMl: 9999,
+    },
+  });
+  assert.equal(clampedHigh.profile.quickWaterStepMl, 2000);
+
+  const clampedLow = normalizeAppState({
+    version: 10,
+    profile: {
+      ...createInitialState().profile,
+      quickWaterStepMl: -50,
+    },
+  });
+  assert.equal(clampedLow.profile.quickWaterStepMl, 250);
 });
 
-test('waterCups restricts favorites to 3 of 9 presets (including 2000ml 吨吨桶) and clearAllAppStorage performs full global factory reset', () => {
-  assert.equal(PRESET_WATER_CUPS.length, 9);
+test('waterCups restricts favorites to 3 of 15 presets (including 2000ml 吨吨桶) and clearAllAppStorage preserves UI, keyboard, IME, AI, and BLE settings', () => {
+  assert.equal(PRESET_WATER_CUPS.length, 15);
   assert.equal(DEFAULT_WATER_CUPS.length, 3);
   assert.equal(MAX_WATER_CUPS, 3);
   const jug = PRESET_WATER_CUPS.find((c) => c.name === '吨吨桶');
@@ -334,33 +367,60 @@ test('waterCups restricts favorites to 3 of 9 presets (including 2000ml 吨吨�
   assert.equal(capped.profile.waterCups?.length, 3);
   assert.deepEqual(
     capped.profile.waterCups?.map((c) => c.id),
-    ['cup-paper-180', 'cup-glass-250', 'cup-mug-350']
+    ['cup-shot-50', 'cup-tea-100', 'cup-paper-180']
   );
 
   const storage = new MemoryStorage();
   const prevStorage = (globalThis as Record<string, unknown>).localStorage;
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
   try {
-    storage.setItem('vital_lite_health_v1', JSON.stringify({ version: 10, foodLogs: [{ id: 'f1' }] }));
+    const prev = createInitialState();
+    prev.profile.layoutId = 'card_stack';
+    prev.profile.colorThemeId = 'midnight_ink';
+    prev.profile.fontStyleId = 'xiaowei';
+    prev.profile.visionSettings = {
+      activeModelId: 'm1',
+      enableOpenFoodFacts: true,
+      models: [
+        {
+          id: 'm1',
+          name: 'DeepSeek',
+          provider: 'openai_compatible',
+          endpoint: 'https://api.deepseek.com/chat/completions',
+          model: 'deepseek-chat',
+          apiKey: 'sk-test',
+        },
+      ],
+    };
+    prev.profile.bleScaleSettings = {
+      pairedDeviceId: 'AA:BB:CC:DD',
+      pairedDeviceName: 'AFU-BH-TZ-B1',
+      pairedDeviceBrand: '阿福体脂秤',
+      protocolId: 'afu_boohee_b1',
+    };
+    storage.setItem('vital_lite_health_v1', JSON.stringify({ ...prev, foodLogs: [{ id: 'f1' }] }));
     storage.setItem('vitallite_ai_persistent_cache_v1', '{"x":1}');
     storage.setItem('vitallite_ai_daily_run_v1', '2026-12-08');
     storage.setItem('vital_lite_ime_freq_v1', '{"鸡蛋":{"count":5,"lastUsed":1}}');
-    storage.setItem('vital_lite_keyboard_prefs_v1', '{"keyboardScale":120,"keyScale":115,"lastMode":"qwerty"}');
+    storage.setItem('vital_lite_keyboard_prefs_v2', '{"keyboardScale":120}');
 
-    const fresh = clearAllAppStorage();
+    const fresh = clearAllAppStorage(prev);
     assert.equal(fresh.profile.countryCode, 'CN');
-    assert.equal(fresh.profile.layoutId, 'aura_ring');
-    assert.equal(fresh.profile.colorThemeId, 'pure_alabaster');
+    assert.equal(fresh.profile.layoutId, 'card_stack');
+    assert.equal(fresh.profile.colorThemeId, 'midnight_ink');
+    assert.equal(fresh.profile.fontStyleId, 'xiaowei');
     assert.equal(fresh.profile.waterCups?.length, 3);
     assert.equal(fresh.foodLogs.length, 0);
     assert.equal(fresh.exerciseLogs.length, 0);
     assert.equal(Object.keys(fresh.bodyMetrics).length, 0);
     assert.equal(fresh.customFoods.length, 0);
-    assert.equal(fresh.profile.visionSettings.models.length, 0);
-    assert.equal(storage.getItem('vital_lite_health_v1'), null);
+    assert.equal(fresh.profile.visionSettings.models.length, 1);
+    assert.equal(fresh.profile.bleScaleSettings?.pairedDeviceId, 'AA:BB:CC:DD');
+    assert.ok(storage.getItem('vital_lite_health_v1') !== null);
     assert.equal(storage.getItem('vitallite_ai_persistent_cache_v1'), null);
     assert.equal(storage.getItem('vitallite_ai_daily_run_v1'), null);
-    assert.equal(storage.getItem('vital_lite_ime_freq_v1'), null);
+    assert.equal(storage.getItem('vital_lite_ime_freq_v1'), '{"鸡蛋":{"count":5,"lastUsed":1}}');
+    assert.equal(storage.getItem('vital_lite_keyboard_prefs_v2'), '{"keyboardScale":120}');
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
   }
@@ -743,14 +803,12 @@ test('resolveTopSleepPillState selects 1-tap wake/end-nap/bedtime actions and da
   assert.equal(recordedBoth.label, '7.5h·小睡20分');
 });
 
-test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while sanitizing invalid values', () => {
+test('normalizeAppState preserves valid scaleLogs, bleScaleSettings, and pendingScaleReadings while ignoring legacy relatives', () => {
   const initial = createInitialState();
   assert.deepEqual(initial.profile.bleScaleSettings, {
     protocolId: 'auto',
-    autoListen: true,
-    recordMode: 'confirm',
-    anomalyGuardKg: 5,
   });
+  assert.deepEqual(initial.pendingScaleReadings, []);
 
   const normalized = normalizeAppState({
     version: 10,
@@ -758,13 +816,29 @@ test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while san
       ...initial.profile,
       bleScaleSettings: {
         pairedDeviceId: 'AA:BB:CC:DD:EE:FF',
-        pairedDeviceName: 'AFU-WL-TZ-A1',
-        protocolId: 'afu_welland',
-        autoListen: false,
-        recordMode: 'auto',
-        anomalyGuardKg: 4,
-      },
+        pairedDeviceName: 'AFU-BH-TZ-B1',
+        pairedDeviceBrand: '阿福体脂秤',
+        protocolId: 'afu_boohee_b1',
+        defaultAssignee: 'self',
+        relatives: [{ id: 'mom', name: '妈妈', gender: 'female', heightCm: 162, age: 52 }],
+      } as unknown as typeof initial.profile.bleScaleSettings,
     },
+    pendingScaleReadings: [
+      {
+        id: 'p1',
+        date: '2026-12-23',
+        time: '15:30',
+        recordedAtMs: 1798011000000,
+        weightKg: 70.3,
+      },
+      {
+        id: 'bad',
+        date: '2026-12-23',
+        time: '15:31',
+        recordedAtMs: 1798011001000,
+        weightKg: -5,
+      },
+    ],
     bodyMetrics: {
       '2026-12-21': {
         date: '2026-12-21',
@@ -786,7 +860,7 @@ test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while san
             bodyFatPct: 19.1,
             bmi: 22.3,
             impedanceOhm: 510,
-            deviceName: 'AFU-WL-TZ-A1',
+            deviceName: 'AFU-BH-TZ-B1',
             source: 'ble_scale',
           },
         ],
@@ -796,12 +870,12 @@ test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while san
 
   assert.deepEqual(normalized.profile.bleScaleSettings, {
     pairedDeviceId: 'AA:BB:CC:DD:EE:FF',
-    pairedDeviceName: 'AFU-WL-TZ-A1',
-    protocolId: 'afu_welland',
-    autoListen: false,
-    recordMode: 'auto',
-    anomalyGuardKg: 4,
+    pairedDeviceName: 'AFU-BH-TZ-B1',
+    pairedDeviceBrand: '阿福体脂秤',
+    protocolId: 'afu_boohee_b1',
   });
+  assert.equal(normalized.pendingScaleReadings?.length, 1);
+  assert.equal('relativeScaleLogs' in normalized, false);
   const logs = normalized.bodyMetrics['2026-12-21'].scaleLogs;
   assert.equal(logs?.length, 1);
   assert.equal(logs?.[0].id, 'sc-1');
@@ -809,16 +883,16 @@ test('normalizeAppState preserves valid scaleLogs and bleScaleSettings while san
   assert.equal(logs?.[0].impedanceOhm, 510);
 });
 
-test('normalizeAppState preserves valid stepLocationSettings and strips out-of-range stride', () => {
+test('normalizeAppState forces enabled:true on stepLocationSettings and strips out-of-range stride', () => {
   const initial = createInitialState();
-  assert.deepEqual(initial.profile.stepLocationSettings, { enabled: false });
+  assert.deepEqual(initial.profile.stepLocationSettings, { enabled: true });
 
   const valid = normalizeAppState({
     version: 10,
     profile: {
       ...initial.profile,
       stepLocationSettings: {
-        enabled: true,
+        enabled: false,
         calibratedStrideM: 0.742,
         calibrationSamples: 12,
         lastCalibratedAtMs: 1_760_000_000_000,
@@ -846,4 +920,146 @@ test('normalizeAppState preserves valid stepLocationSettings and strips out-of-r
   assert.deepEqual(sanitized.profile.stepLocationSettings, {
     enabled: true,
   });
+});
+
+test('normalizeAppState normalizes urineLogs and keeps summary fields synced', () => {
+  const initial = createInitialState();
+  const normalized = normalizeAppState({
+    version: 10,
+    profile: initial.profile,
+    bodyMetrics: {
+      '2026-12-23': {
+        date: '2026-12-23',
+        waterMl: 500,
+        urineLogs: [
+          { id: 'u2', time: '14:10', colorLevel: 5, symptoms: ['foamy'] },
+          { id: 'u1', time: '09:05', colorLevel: 2 },
+          { id: 'bad', time: 'bad', colorLevel: 9 as never },
+        ],
+      },
+    },
+  });
+  const m = normalized.bodyMetrics['2026-12-23'];
+  assert.equal(m.urineLogs?.length, 2);
+  assert.equal(m.urineLogs?.[0].id, 'u1');
+  assert.equal(m.urineLogs?.[1].id, 'u2');
+  assert.equal(m.urinationCount, 2);
+  assert.equal(m.urineColorLevel, 5);
+  assert.deepEqual(m.urineSymptoms, ['foamy']);
+});
+
+test('buildFullBackupPayload, restoreExtraPrefsFromBackup, and clearAllAppStorage handle extraPrefs and legacy backups', () => {
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+  try {
+    setKeyboardPrefs({ keyboardScale: 115 });
+    recordImeCandidateUsage('鸡胸肉');
+    storage.setItem('vitallite_body_trend_period_v1', '30');
+    storage.setItem('vitallite_energy_trend_span_v1', '14');
+    storage.setItem('vitallite_sleep_trend_view_v1', 'duration');
+
+    const base = createInitialState();
+    const payload = buildFullBackupPayload(base);
+    assert.equal(payload.extraPrefs.keyboardScale, 115);
+    assert.equal(payload.extraPrefs.imeFreq?.['鸡胸肉']?.count, 1);
+    assert.deepEqual(payload.extraPrefs.trendPrefs, {
+      bodyPeriod: 30,
+      energySpan: 14,
+      sleepView: 'duration',
+    });
+
+    // 清空后健康缓存与趋势偏好归零，但保留键盘尺寸与输入法词频缓存
+    clearAllAppStorage(base);
+    assert.equal(getKeyboardPrefs().keyboardScale, 115);
+    assert.equal(getImeCacheCount(), 1);
+    assert.equal(storage.getItem('vitallite_body_trend_period_v1'), null);
+    assert.equal(storage.getItem('vitallite_energy_trend_span_v1'), null);
+    assert.equal(storage.getItem('vitallite_sleep_trend_view_v1'), null);
+
+    // 恢复完整备份
+    restoreExtraPrefsFromBackup(payload);
+    assert.equal(getKeyboardPrefs().keyboardScale, 115);
+    assert.equal(getImeCacheCount(), 1);
+    assert.equal(storage.getItem('vitallite_body_trend_period_v1'), '30');
+    assert.equal(storage.getItem('vitallite_energy_trend_span_v1'), '14');
+    assert.equal(storage.getItem('vitallite_sleep_trend_view_v1'), 'duration');
+
+    // 旧版无 extraPrefs 备份向后兼容不报错
+    restoreExtraPrefsFromBackup(base);
+    assert.equal(getKeyboardPrefs().keyboardScale, 115);
+  } finally {
+    clearAllAppStorage();
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+  }
+});
+
+test('clearAllAppStorage clears AI persistent/daily caches and dispatches AI_DAILY_SYNC_EVENT while preserving user prefs', () => {
+  const storage = new MemoryStorage();
+  const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const dispatchedEvents: string[] = [];
+
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      dispatchEvent: (evt: Event) => {
+        dispatchedEvents.push(evt.type);
+        return true;
+      },
+    },
+    configurable: true,
+  });
+
+  try {
+    setKeyboardPrefs({ keyboardScale: 108 });
+    recordImeCandidateUsage('燕麦片');
+    const imeCountBeforeClear = getImeCacheCount();
+    storage.setItem('vital_lite_ai_cache_v1', JSON.stringify({ k: { v: { ok: 1 }, exp: Date.now() + 60000, ts: Date.now() } }));
+    storage.setItem('vital_lite_ai_daily_run_v2', '2026-12-24');
+
+    const base = createInitialState();
+    base.profile.layoutId = 'card_stack';
+    base.profile.colorThemeId = 'sage_calm';
+    base.profile.fontStyleId = 'serif';
+    base.profile.bleScaleSettings = {
+      enabled: true,
+      autoWatch: true,
+      boundDeviceId: 'scale-1',
+      boundDeviceName: 'AFU-BH-TZ-B1',
+    };
+    base.profile.visionSettings = {
+      activeModelId: 'm1',
+      enableOpenFoodFacts: true,
+      models: [
+        {
+          id: 'm1',
+          name: 'DeepSeek',
+          provider: 'openai_compatible',
+          endpoint: 'https://api.deepseek.com/chat/completions',
+          model: 'deepseek-flash',
+          apiKey: 'sk-keep',
+          supportsVision: true,
+        },
+      ],
+    };
+
+    const fresh = clearAllAppStorage(base);
+
+    assert.equal(storage.getItem('vital_lite_ai_cache_v1'), null);
+    assert.equal(storage.getItem('vital_lite_ai_daily_run_v2'), null);
+    assert.ok(dispatchedEvents.includes(AI_DAILY_SYNC_EVENT));
+    assert.equal(getKeyboardPrefs().keyboardScale, 108);
+    assert.equal(getImeCacheCount(), imeCountBeforeClear);
+    assert.ok(JSON.parse(storage.getItem('vital_lite_ime_freq_v1') || '{}')['燕麦片']?.count >= 1);
+    assert.equal(fresh.profile.layoutId, 'card_stack');
+    assert.equal(fresh.profile.colorThemeId, 'sage_calm');
+    assert.equal(fresh.profile.fontStyleId, 'serif');
+    assert.equal(fresh.profile.bleScaleSettings?.boundDeviceId, 'scale-1');
+    assert.equal(fresh.profile.visionSettings.models[0].apiKey, 'sk-keep');
+  } finally {
+    Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+  }
 });

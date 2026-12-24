@@ -12,6 +12,7 @@ import type {
   ExerciseLogEntry,
   FoodLogEntry,
   LayoutId,
+  PendingScaleReading,
   UserProfile,
 } from '../types/health';
 import { round1, type MonthlyLateNightAdvice } from '../utils/nutrition';
@@ -44,6 +45,7 @@ interface TrendsTabProps {
   foodLogs: FoodLogEntry[];
   exerciseLogs: ExerciseLogEntry[];
   bodyMetrics: Record<string, DailyBodyMetric>;
+  pendingScaleReadings?: PendingScaleReading[];
   targets: DailyTargets;
   lateNightAdvice: MonthlyLateNightAdvice;
   onOpenSleepModal: () => void;
@@ -51,6 +53,8 @@ interface TrendsTabProps {
   onOpenToiletModal?: () => void;
   onOpenDietModal?: (tab?: 'scan' | 'search') => void;
   onDeleteScaleEntry?: (dateStr: string, entryId: string) => void;
+  onDeletePendingScale?: (readingId: string) => void;
+  onAssignPendingScale?: (reading: PendingScaleReading) => void;
   onSaveBodyMetric: (updated: DailyBodyMetric) => void;
   onJumpToDate: (dateStr: string) => void;
 }
@@ -89,11 +93,14 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
     foodLogs,
     exerciseLogs,
     bodyMetrics,
+    pendingScaleReadings = [],
     targets,
     lateNightAdvice,
     onOpenSleepModal,
     onOpenDietModal,
     onDeleteScaleEntry,
+    onDeletePendingScale,
+    onAssignPendingScale,
     onSaveBodyMetric,
     onJumpToDate,
   }) => {
@@ -304,8 +311,10 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
           area.style.transition = 'none';
           area.style.transform = `translate3d(${dir * 30}px, 0, 0)`;
           area.style.opacity = '0.25';
-          void area.offsetWidth;
-          resetVisual(true);
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            resetVisual(true);
+          });
         }, 110);
       };
 
@@ -327,8 +336,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
       area.addEventListener('click', onClickCapture, true);
       area.addEventListener('touchstart', onTouchStart, { passive: true });
       area.addEventListener('touchmove', onTouchMove, { passive: false });
-      area.addEventListener('touchend', onTouchEnd, { passive: true });
-      area.addEventListener('touchcancel', onTouchCancel, { passive: true });
+      window.addEventListener('touchend', onTouchEnd, { passive: true });
+      window.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
       return () => {
         detachInterrupt();
@@ -336,8 +345,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         area.removeEventListener('click', onClickCapture, true);
         area.removeEventListener('touchstart', onTouchStart);
         area.removeEventListener('touchmove', onTouchMove);
-        area.removeEventListener('touchend', onTouchEnd);
-        area.removeEventListener('touchcancel', onTouchCancel);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchCancel);
       };
     }, [layoutId]);
 
@@ -368,7 +377,6 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
     );
     const intakeValues7 = useMemo(() => analytics.last7.map((d) => d.intake), [analytics.last7]);
     const sleepValues7 = useMemo(() => analytics.last7.map((d) => d.sleepHours), [analytics.last7]);
-    const last7Habits = useMemo(() => analytics.last7, [analytics.last7]);
 
     const latestWeight = weightValues14[weightValues14.length - 1] ?? profile.weightKg;
     const latestFat = fatValues14[fatValues14.length - 1] ?? profile.bodyFatPct;
@@ -528,9 +536,12 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
               todayStr={todayStr}
               profile={profile}
               bodyMetrics={bodyMetrics}
+              pendingScaleReadings={pendingScaleReadings}
               onQuickRecordWeight={handleQuickRecordWeight}
               onQuickRecordMetric={handleQuickRecordMetric}
               onDeleteScaleEntry={onDeleteScaleEntry}
+              onDeletePendingScale={onDeletePendingScale}
+              onAssignPendingScale={onAssignPendingScale}
             />
           );
         case 'habit':
@@ -538,22 +549,32 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
       }
     };
 
-    const renderSwipeableSection = () => (
+    const renderUnifiedSectionGrid = (
+      activeSec: FocusSection,
+      swipeProps?: {
+        ref?: React.Ref<HTMLDivElement>;
+        nestedSwipe?: boolean;
+      }
+    ) => (
       <div
-        ref={swipeAreaRef}
-        data-nested-swipe-tabs="true"
-        data-can-swipe-prev="true"
-        data-can-swipe-next="true"
-        className="w-full grid"
-        data-swipe-dir={swipeDir}
+        ref={swipeProps?.ref}
+        {...(swipeProps?.nestedSwipe
+          ? {
+              'data-nested-swipe-tabs': 'true',
+              'data-can-swipe-prev': 'true',
+              'data-can-swipe-next': 'true',
+              'data-swipe-dir': swipeDir,
+            }
+          : {})}
+        className="w-full grid items-stretch"
       >
         {FOCUS_ORDER.map((sec) => {
-          const isSecActive = focusSection === sec;
+          const isSecActive = activeSec === sec;
           return (
             <div
               key={sec}
               aria-hidden={!isSecActive}
-              className={`col-start-1 row-start-1 min-w-0 flex flex-col ${
+              className={`col-start-1 row-start-1 min-w-0 h-full flex flex-col ${
                 isSecActive ? 'relative z-10' : 'invisible pointer-events-none select-none'
               }`}
             >
@@ -563,6 +584,9 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         })}
       </div>
     );
+
+    const renderSwipeableSection = () =>
+      renderUnifiedSectionGrid(focusSection, { ref: swipeAreaRef, nestedSwipe: true });
 
     const renderTrendsByLayout = () => {
       // 1 · 层境浮坞：顶部精简浮标分段器 + 可横滑图表面板 + 轻细线三格摘要
@@ -610,11 +634,11 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         );
       }
 
-      // 2 · 暖砂律动：2×2 四维微曲线便当选卡 + 可横滑图表面板
+      // 2 · 暖砂律动：紧凑雕塑圆角 2×2 四维便当选卡 + 可横滑图表面板
       if (layoutId === 'sand_bento') {
         return (
-          <div className="space-y-4 tabular-nums">
-            <section className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-3 tabular-nums">
+            <section className="grid grid-cols-2 gap-2">
               {sectionMeta.map((s) => {
                 const act = focusSection === s.id;
                 const Icon = s.Icon;
@@ -623,41 +647,43 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
                     key={s.id}
                     type="button"
                     onClick={() => selectFocus(s.id)}
-                    className={`relative overflow-hidden trend-card-perf p-3.5 text-left space-y-1.5 transition active:scale-[0.98] ${
+                    className={`relative overflow-hidden trend-card-perf px-3 py-2.5 rounded-[18px] text-left flex flex-col justify-between gap-1.5 transition active:scale-[0.98] ${
                       act ? 't-glass-active' : 't-card'
                     }`}
+                    style={
+                      act
+                        ? { borderColor: `color-mix(in srgb, ${s.color} 42%, transparent)` }
+                        : undefined
+                    }
                     aria-pressed={act}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
-                      <span className="truncate">{s.title}</span>
-                      <Icon className="w-3.5 h-3.5 shrink-0" style={{ color: s.color }} />
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1">
-                      <span className="text-lg font-black leading-none truncate">{s.primary}</span>
-                      {s.id === 'body' && weightDelta14 !== undefined && (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-card-muted shrink-0">
-                          {weightDelta14 > 0 ? `+${weightDelta14}` : weightDelta14}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor: `color-mix(in srgb, ${s.color} 15%, transparent)`,
+                            color: s.color,
+                          }}
+                        >
+                          <Icon className="w-3 h-3" />
                         </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] opacity-60 truncate">{s.sub}</div>
-                    {s.id === 'habit' ? (
-                      <div className="grid grid-cols-7 gap-1 pt-0.5" aria-hidden="true">
-                        {last7Habits.map((d) => (
-                          <span
-                            key={d.date}
-                            className="h-3 rounded-[4px]"
-                            style={{
-                              backgroundColor:
-                                d.overallLevel === 0 ? 'var(--t-card-muted)' : 'var(--t-accent)',
-                              opacity: d.overallLevel === 0 ? 1 : [0, 0.28, 0.52, 0.78, 1][d.overallLevel],
-                            }}
-                          />
-                        ))}
+                        <span className="text-[11px] font-bold truncate">{s.title}</span>
                       </div>
-                    ) : (
-                      <MiniSparkline values={s.spark} color={s.color} width={108} height={18} />
-                    )}
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full shrink-0 transition-opacity"
+                        style={{ backgroundColor: s.color, opacity: act ? 1 : 0 }}
+                      />
+                    </div>
+                    <div className="flex items-baseline justify-between gap-1.5 pl-0.5">
+                      <span className="text-sm font-black leading-none truncate">{s.primary}</span>
+                      <span className="text-[10px] opacity-60 truncate shrink-0">
+                        {s.id === 'body' && weightDelta14 !== undefined
+                          ? `${weightDelta14 > 0 ? `+${weightDelta14}` : weightDelta14}kg`
+                          : s.short}
+                      </span>
+                    </div>
                   </button>
                 );
               })}
@@ -710,16 +736,13 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         );
       }
 
-      // 4 · 简报视窗：编辑部顶粗墨线 4 列下划线页签 + 可横滑面板 + 细线三列摘要
+      // 4 · 简报视窗：结构化 4 列简报页签卡 + 可横滑面板 + 紧凑三列摘要卡
       if (layoutId === 'top_deck') {
         return (
-          <div className="space-y-4 tabular-nums">
+          <div className="space-y-3 tabular-nums">
             <div
-              className="grid grid-cols-4"
-              style={{
-                borderTop: '1.5px solid var(--t-text-primary)',
-                borderBottom: '1px solid var(--t-border)',
-              }}
+              className="t-card rounded-[16px] p-1 grid grid-cols-4 gap-0.5"
+              style={{ borderTop: '2px solid var(--t-text-primary)' }}
             >
               {sectionMeta.map((s) => {
                 const act = focusSection === s.id;
@@ -728,16 +751,22 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
                     key={s.id}
                     type="button"
                     onClick={() => selectFocus(s.id)}
-                    className={`relative py-2.5 text-xs transition ${
-                      act ? 'font-black opacity-100' : 'font-medium opacity-45 hover:opacity-80'
+                    className={`relative py-1.5 px-1 rounded-[12px] text-center transition ${
+                      act ? 't-card-muted font-black opacity-100' : 'opacity-55 hover:opacity-85'
                     }`}
                   >
-                    {s.short}
+                    <div className="text-[11px] leading-tight">{s.short}</div>
+                    <div
+                      className="text-[10px] font-bold leading-tight mt-0.5 truncate"
+                      style={act ? { color: s.color } : undefined}
+                    >
+                      {s.primary}
+                    </div>
                     {act && (
                       <span
                         aria-hidden="true"
                         className="absolute bottom-0 inset-x-3 h-[2px] rounded-full"
-                        style={{ backgroundColor: 'var(--t-text-primary)' }}
+                        style={{ backgroundColor: s.color }}
                       />
                     )}
                   </button>
@@ -745,10 +774,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
               })}
             </div>
             {renderSwipeableSection()}
-            <div
-              className="grid grid-cols-3 text-center py-2.5"
-              style={{ borderTop: '1px solid var(--t-border)', borderBottom: '1px solid var(--t-border)' }}
-            >
+            <div className="t-card rounded-[16px] grid grid-cols-3 text-center py-2.5">
               <div>
                 <div className="text-[10px] opacity-50">14日变化</div>
                 <div className="text-sm font-black mt-0.5" style={{ color: 'var(--t-protein)' }}>
@@ -912,11 +938,11 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
         );
       }
 
-      // 8 · 折纸画册：2×2 对称折页切换格 + 无限横滑图表 + 单行轻摘要
+      // 8 · 折纸画册：轻盈四列横排折页条 + 舒展可横滑图表 + 通透底栏摘要
       if (layoutId === 'card_stack') {
         return (
-          <div className="space-y-4 tabular-nums">
-            <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-5 tabular-nums">
+            <div className="grid grid-cols-4 gap-2">
               {sectionMeta.map((s) => {
                 const act = focusSection === s.id;
                 return (
@@ -924,24 +950,31 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
                     key={s.id}
                     type="button"
                     onClick={() => selectFocus(s.id)}
-                    className={`rounded-[18px] px-3 py-2.5 flex items-center justify-between text-left transition active:scale-[0.98] ${
-                      act ? 't-glass-active' : 't-card'
+                    className={`relative py-2 px-1.5 rounded-[16px] text-center transition active:scale-95 ${
+                      act ? 't-glass-active font-extrabold' : 't-card opacity-70 hover:opacity-100'
                     }`}
                     aria-pressed={act}
                   >
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-bold opacity-65">{s.short}</div>
-                      <div className="text-sm font-black mt-0.5 truncate" style={{ color: act ? 'var(--t-accent-soft-text)' : s.color }}>
-                        {s.primary}
-                      </div>
+                    <div className="text-[11px] leading-tight">{s.short}</div>
+                    <div
+                      className="text-[10px] font-bold mt-0.5 truncate leading-tight"
+                      style={{ color: act ? s.color : 'var(--t-text-secondary)' }}
+                    >
+                      {s.primary}
                     </div>
-                    <s.Icon className="w-4 h-4 shrink-0 opacity-65" style={{ color: act ? 'var(--t-accent-soft-text)' : s.color }} />
+                    {act && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 inset-x-3.5 h-[2px] rounded-full"
+                        style={{ backgroundColor: s.color }}
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
             {renderSwipeableSection()}
-            <div className="flex items-center justify-between px-1 py-2 text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
+            <div className="flex items-center justify-between px-1.5 py-3 text-[11px]" style={{ borderTop: '1px solid var(--t-border)' }}>
               <span className="opacity-65">节律总分 <b>{analytics.rhythmScore} 分</b></span>
               <span className="opacity-65">活跃天数 <b style={{ color: 'var(--t-protein)' }}>{analytics.activeDays28}/28</b></span>
             </div>
@@ -997,7 +1030,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = React.memo(
                       />
                     </div>
                   </button>
-                  {expanded && <div className="px-2 pb-3">{renderSection(row.id)}</div>}
+                  {expanded && <div className="px-2 pb-3">{renderUnifiedSectionGrid(row.id)}</div>}
                 </div>
               );
             })}

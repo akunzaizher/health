@@ -263,14 +263,14 @@ export const SandBentoBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
   return (
     <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-3 pb-1 safe-bottom flex justify-center">
       <nav
-        className="pointer-events-auto t-nav rounded-[26px] px-2 py-1.5 w-full"
+        className="pointer-events-auto t-nav rounded-[22px] px-1.5 py-1 w-full"
         style={{ border: '1px solid var(--t-border)' }}
       >
         <div ref={navRef} className="relative grid grid-cols-5 gap-1">
           <span
             ref={pillRef}
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 z-0 rounded-2xl t-pill-soft opacity-0"
+            className="pointer-events-none absolute top-0 left-0 z-0 rounded-[16px] t-pill-soft opacity-0"
             style={{ willChange: 'transform, width' }}
           />
           {SAND_ITEMS.map(([k, Icon, lbl], idx) => {
@@ -289,7 +289,7 @@ export const SandBentoBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
                 }}
                 type="button"
                 onClick={() => onSelectView(k)}
-                className={`relative z-10 flex flex-col items-center gap-0.5 py-1.5 rounded-2xl transition-opacity ${
+                className={`relative z-10 flex flex-col items-center gap-0.5 py-1 rounded-[16px] transition-opacity ${
                   active ? 'opacity-100' : 'opacity-60 hover:opacity-90'
                 }`}
                 style={active ? { color: 'var(--t-accent-soft-text)' } : undefined}
@@ -596,13 +596,13 @@ export const TopDeckHeaderNav: React.FC<CommonNavProps> = ({
 
   return (
     <header
-      className="absolute top-0 inset-x-0 z-30 t-header px-4"
+      className="absolute top-0 inset-x-0 z-30 t-header px-3.5"
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
-        borderBottom: 'none',
+        borderBottom: '1px solid var(--t-border)',
       }}
     >
-      <div className="h-10 flex items-center gap-1.5">
+      <div className="h-[42px] flex items-center gap-2">
         <nav ref={navRef} aria-label="主导航" className="relative flex-1 h-full grid grid-cols-5">
           {EDITORIAL_TABS.map(([k, lbl], idx) => {
             const active = activeView === k;
@@ -1085,14 +1085,14 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
     if (!thumb || !r) return;
     const w = Math.max(46, r.width - 2) + stretch * 10;
     const x = r.cx - w / 2;
-    const y = r.cy - 21;
+    const y = r.cy - 20;
     thumb.style.opacity = '1';
     thumb.style.transition =
       durMs !== null
         ? `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), width ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
         : 'none';
     thumb.style.width = `${w.toFixed(1)}px`;
-    thumb.style.height = '42px';
+    thumb.style.height = '40px';
     thumb.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
   };
 
@@ -1132,10 +1132,10 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
   }, [swipeProgressListenerRef]);
 
   return (
-    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-1.5 safe-bottom flex justify-center">
+    <div className="absolute bottom-0 inset-x-0 z-40 pointer-events-none px-4 pb-2 safe-bottom flex justify-center">
       <nav
         ref={navRef}
-        className="pointer-events-auto relative t-nav rounded-[24px] p-1.5 grid grid-cols-5 items-center w-full max-w-sm shadow-lg"
+        className="pointer-events-auto relative t-nav rounded-[24px] p-1 grid grid-cols-5 items-center w-full max-w-sm shadow-lg"
         style={{ border: '1px solid var(--t-border)' }}
       >
         <span
@@ -1167,7 +1167,7 @@ export const CardStackBottomNav: React.FC<Omit<CommonNavProps, 'onOpenCamera'>> 
               type="button"
               onClick={() => onSelectView(k)}
               aria-label={lbl}
-              className="relative z-10 h-[42px] flex items-center justify-center rounded-[18px] transition-colors"
+              className="relative z-10 h-[40px] flex items-center justify-center rounded-[18px] transition-colors"
               style={{
                 color: active ? 'var(--t-accent)' : 'var(--t-text-muted)',
               }}

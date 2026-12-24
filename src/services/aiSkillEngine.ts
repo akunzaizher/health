@@ -794,11 +794,32 @@ export function writeAiPersistentCache<T>(
 }
 
 /**
- * 实时单次成本熔断与前缀缓存命中率监控（仅内存与控制台诊断日志，不污染应用 UI）
+ * 实时单次成本熔断与静态前缀缓存命中率监控（仅内存与控制台诊断日志，不污染应用 UI）
  */
 export const SINGLE_CALL_COST_ALERT_RMB = 0.008;
 export const CACHE_HIT_ALERT_THRESHOLD = 0.8;
 export const CACHE_HIT_CONSECUTIVE_LIMIT = 3;
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g;
+
+/**
+ * 估算文本 token 数（中文按 0.72 tok/char，英文与符号按 1/3.6 tok/char）。
+ */
+export function estimatePromptTokens(text: string): number {
+  if (!text) return 0;
+  const cjkCount = (text.match(CJK_CHAR_RE) ?? []).length;
+  const otherCount = Math.max(0, text.length - cjkCount);
+  return Math.round(cjkCount * 0.72 + otherCount / 3.6);
+}
+
+/**
+ * 估算当前国家完整静态 Skill 前缀 token 数，并向下对齐 64-token KV cache block 粒度。
+ */
+export function estimateStaticPrefixTokens(countryCode?: CountryCode): number {
+  const { fullPrompt } = getSkillPromptBlocks(countryCode);
+  const raw = estimatePromptTokens(fullPrompt);
+  return Math.max(64, Math.floor(raw / 64) * 64);
+}
 
 export interface AiUsageTelemetry {
   calls: number;
@@ -809,6 +830,8 @@ export interface AiUsageTelemetry {
   reasoningTokens: number;
   lastThinkingLevel?: AiThinkingLevel;
   lastCacheHitRate: number;
+  lastStaticPrefixHitRate: number;
+  lastEstimatedStaticPrefixTokens: number;
   lastCallCostRmb: number;
   totalCostRmb: number;
   lastCallIsPeak: boolean;
@@ -827,6 +850,8 @@ function createEmptyTelemetry(): AiUsageTelemetry {
     completionTokens: 0,
     reasoningTokens: 0,
     lastCacheHitRate: 0,
+    lastStaticPrefixHitRate: 0,
+    lastEstimatedStaticPrefixTokens: 0,
     lastCallCostRmb: 0,
     totalCostRmb: 0,
     lastCallIsPeak: false,
@@ -885,6 +910,10 @@ export function recordProviderUsage(
     const safeHit = Math.min(safePrompt, Math.max(0, cacheHitTokens));
     const safeOut = Math.max(0, completionTokens);
     const hitRate = safePrompt > 0 ? Math.min(1, safeHit / safePrompt) : 0;
+    const estimatedStaticPrefixTokens = estimateStaticPrefixTokens(countryCode);
+    const effectiveStaticPrefixBase = Math.min(safePrompt, estimatedStaticPrefixTokens);
+    const staticPrefixHitRate =
+      effectiveStaticPrefixBase > 0 ? Math.min(1, safeHit / effectiveStaticPrefixBase) : 0;
     const callCost = estimateDeepSeekCostRmb({
       promptTokens: safePrompt,
       cacheHitTokens: safeHit,
@@ -900,11 +929,13 @@ export function recordProviderUsage(
     usageTelemetry.reasoningTokens += Math.max(0, reasoningTokens);
     usageTelemetry.lastThinkingLevel = thinkingLevel;
     usageTelemetry.lastCacheHitRate = hitRate;
+    usageTelemetry.lastStaticPrefixHitRate = staticPrefixHitRate;
+    usageTelemetry.lastEstimatedStaticPrefixTokens = estimatedStaticPrefixTokens;
     usageTelemetry.lastCallCostRmb = callCost;
     usageTelemetry.totalCostRmb += callCost;
     usageTelemetry.lastCallIsPeak = isPeak;
 
-    if (safePrompt >= 1024 && hitRate < CACHE_HIT_ALERT_THRESHOLD) {
+    if (safePrompt >= 1024 && staticPrefixHitRate < CACHE_HIT_ALERT_THRESHOLD) {
       usageTelemetry.consecutiveLowCacheHits += 1;
     } else if (safePrompt >= 1024) {
       usageTelemetry.consecutiveLowCacheHits = 0;
@@ -919,12 +950,12 @@ export function recordProviderUsage(
     } else if (usageTelemetry.consecutiveLowCacheHits >= CACHE_HIT_CONSECUTIVE_LIMIT) {
       usageTelemetry.costAlerts += 1;
       usageTelemetry.circuitBreakerActive = true;
-      usageTelemetry.lastAlertReason = `LOW_CACHE_HIT_3X:${(hitRate * 100).toFixed(1)}%`;
+      usageTelemetry.lastAlertReason = `LOW_CACHE_HIT_3X:${(staticPrefixHitRate * 100).toFixed(1)}%`;
       alerted = true;
     } else if (
       usageTelemetry.circuitBreakerActive &&
       callCost <= SINGLE_CALL_COST_ALERT_RMB &&
-      hitRate >= CACHE_HIT_ALERT_THRESHOLD
+      staticPrefixHitRate >= CACHE_HIT_ALERT_THRESHOLD
     ) {
       usageTelemetry.circuitBreakerActive = false;
       usageTelemetry.lastAlertReason = undefined;
@@ -932,9 +963,10 @@ export function recordProviderUsage(
 
     if (typeof console !== 'undefined') {
       const pct = (hitRate * 100).toFixed(1);
+      const prefixPct = (staticPrefixHitRate * 100).toFixed(1);
       const line = `[VitalLite AI] country=${countryCode ?? 'CN'} task=${task ?? '-'} tier=${thinkingLevel} period=${
         isPeak ? 'peak' : 'off-peak'
-      } cache=${safeHit}/${safePrompt} (${pct}%) out=${safeOut} reasoning=${reasoningTokens} cost=¥${callCost.toFixed(5)}`;
+      } prefixHit=${prefixPct}% totalCache=${safeHit}/${safePrompt} (${pct}%) out=${safeOut} reasoning=${reasoningTokens} cost=¥${callCost.toFixed(5)}`;
       if (alerted && console.warn) {
         console.warn(`${line} [ALERT:${usageTelemetry.lastAlertReason}]`);
       } else if (typeof window !== 'undefined' && console.debug) {

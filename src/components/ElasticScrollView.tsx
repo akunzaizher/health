@@ -9,6 +9,7 @@ import {
   findTouchById,
   resolveVerticalTouchEnd,
 } from '../utils/touchTracking';
+import { clampVsyncDtSec } from '../services/vsyncScheduler';
 
 interface ElasticScrollViewProps {
   as?: 'main' | 'div';
@@ -107,12 +108,14 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     // 当本次手势调用过 preventDefault 后，浏览器会停止原生滚动直至松手，因此由本视图持续无缝驱动 scrollTop 与弹性回弹
     let manualScrollActive = false;
     let lockedHorizontal = false;
+    let lockedVertical = false;
     let ignoreTouch = false;
     let activeTouchId: number | null = null;
     // 通过 ResizeObserver 缓存可滚动高度与外层手势宿主引用，并在接近边界时刷新防止高度动态变化引起假顶底
     let cachedMaxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     let sheetHost: HTMLElement | null = null;
     let pagerHost: HTMLElement | null = null;
+    let swipeBackHost: HTMLElement | null = null;
 
     const refreshMaxScroll = () => {
       cachedMaxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -162,7 +165,6 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         pendingStepY = 0;
         pendingPullY = null;
         if (delta !== 0) {
-          refreshMaxScroll();
           const curTop = scroller.scrollTop;
           const next = stepElasticGesture({
             scrollTop: curTop,
@@ -180,19 +182,19 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       });
     };
 
-    // 基于真实帧间隔 dt 的临界微欠阻尼弹簧，天然自适应 60/90/120/144Hz 系统刷新率
+    // 基于 VSync 帧间隔 dt 的临界微欠阻尼弹簧，首帧无跳变，天然对齐 60/90/120/144Hz
     const runSpringBack = (fromY: number) => {
       stopAnimations();
       let pos = fromY;
       let vel = 0;
-      let lastTs = performance.now();
+      let lastTs: number | null = null;
       const stiffness = 240;
       const damping = 26;
 
       inner.style.willChange = 'transform';
 
       const step = (now: number) => {
-        const dt = Math.min(0.032, Math.max(0.002, (now - lastTs) / 1000));
+        const dt = lastTs === null ? clampVsyncDtSec(0) : clampVsyncDtSec(now - lastTs);
         lastTs = now;
 
         const force = -stiffness * pos - damping * vel;
@@ -222,11 +224,11 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       refreshMaxScroll();
       // scrollTop 变化方向与手指移动方向相反
       let scrollVel = -initialFingerVelY;
-      let lastTs = performance.now();
+      let lastTs: number | null = null;
       const friction = 3.2;
 
       const step = (now: number) => {
-        const dt = Math.min(0.032, Math.max(0.002, (now - lastTs) / 1000));
+        const dt = lastTs === null ? clampVsyncDtSec(0) : clampVsyncDtSec(now - lastTs);
         lastTs = now;
 
         const maxScroll = cachedMaxScroll;
@@ -289,10 +291,13 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       refreshMaxScroll();
       sheetHost = scroller.closest('[data-gesture-sheet-root="true"]');
       pagerHost = scroller.closest('[data-swipe-pager-root="true"]');
+      swipeBackHost = scroller.closest('[data-swipe-back-dragging="true"]') ?? scroller.parentElement;
       activeTouchId = touch.identifier;
       ignoreTouch = false;
       lockedHorizontal = false;
+      lockedVertical = false;
       manualScrollActive = false;
+      delete scroller.dataset.elasticDragging;
       rawOverscroll = 0;
       pullY = 0;
       fingerVelocityY = 0;
@@ -309,12 +314,15 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
 
     const onTouchMove = (e: TouchEvent) => {
       if (ignoreTouch || activeTouchId === null) return;
-      // 外层底部抽屉或主页横向翻页正在跟手拖拽时，内部列表停止弹性接管，保证单一跟手位移
+      // 外层抽屉 / 主页横滑 / 二级右滑返回正在跟手拖拽时，内部列表停止弹性接管
       if (
         sheetHost?.dataset.sheetDragging === 'true' ||
-        pagerHost?.dataset.pagerDragging === 'true'
+        pagerHost?.dataset.pagerDragging === 'true' ||
+        swipeBackHost?.dataset.swipeBackDragging === 'true' ||
+        scroller.parentElement?.dataset.swipeBackDragging === 'true'
       ) {
         manualScrollActive = false;
+        delete scroller.dataset.elasticDragging;
         rawOverscroll = 0;
         if (pullY !== 0) {
           pullY = 0;
@@ -325,7 +333,7 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       }
       const touch = findTouchById(e.touches, activeTouchId);
       if (!touch) {
-        if (e.touches.length === 0) finishVerticalTouch(true);
+        finishVerticalTouch(true);
         return;
       }
       const curX = touch.clientX;
@@ -338,22 +346,16 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       lastY = curY;
       lastMoveTs = now;
 
-      if (!manualScrollActive && !lockedHorizontal && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (!manualScrollActive && !lockedVertical && !lockedHorizontal && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         lockedHorizontal = true;
       }
       if (lockedHorizontal) return;
+      if (!lockedVertical && Math.abs(dy) >= 6 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+        lockedVertical = true;
+      }
       if (stepY === 0) return;
 
       const st = getScrollState();
-
-      // 靠近顶/底 24px 时实时校验真实滚动高度，防止动态展开/图片加载造成假顶底抽搐
-      if (st.top <= 24 || st.top >= st.maxScroll - 24) {
-        refreshMaxScroll();
-        st.maxScroll = cachedMaxScroll;
-        st.fitsOneScreen = st.maxScroll <= ELASTIC_EDGE_EPS;
-        st.atTop = st.top <= ELASTIC_EDGE_EPS;
-        st.atBottom = st.top >= st.maxScroll - ELASTIC_EDGE_EPS;
-      }
 
       // 中段常规滚动快速路径：无接管且未处于弹性位移时立即交还原生 GPU 合成滚动
       if (
@@ -377,23 +379,26 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
         return;
       }
 
-      // 尚未接管前，按当前帧滑动方向判断是否触碰边界或单屏弹性区
+      // 尚未接管前，按当前帧滑动方向判断是否触碰边界或单屏弹性区（须先锁定纵向手势，避免水平右滑在顶部被误劫持）
       const wantsOverscroll =
-        (st.fitsOneScreen && Math.abs(dy) >= 3) ||
-        (st.atTop && stepY > 0) ||
-        (st.atBottom && stepY < 0);
+        lockedVertical &&
+        (st.fitsOneScreen ||
+          (st.atTop && stepY > 0) ||
+          (st.atBottom && stepY < 0));
 
       if (wantsOverscroll) {
         // 原生滚动进行中不可取消时，严禁叠加 transform，杜绝原生 scrollTop 与 JS 位移双向对抗抽搐
         if (!e.cancelable) return;
         e.preventDefault();
         manualScrollActive = true;
+        scroller.dataset.elasticDragging = 'true';
         scheduleManualStep(stepY);
       }
     };
 
     const finishVerticalTouch = (cancelled: boolean) => {
       activeTouchId = null;
+      delete scroller.dataset.elasticDragging;
       if (ignoreTouch) {
         ignoreTouch = false;
         return;
@@ -401,6 +406,8 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
       const wasManual = manualScrollActive;
       const releaseVelY = !cancelled && performance.now() - lastMoveTs < 95 ? fingerVelocityY : 0;
       manualScrollActive = false;
+      lockedHorizontal = false;
+      lockedVertical = false;
       rawOverscroll = 0;
       fingerVelocityY = 0;
 
@@ -431,6 +438,8 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
           lastY = decision.nextTouch.clientY;
           lastMoveTs = performance.now();
           fingerVelocityY = 0;
+          lockedHorizontal = false;
+          lockedVertical = false;
         }
         return;
       }
@@ -459,18 +468,19 @@ export const ElasticScrollView: React.FC<ElasticScrollViewProps> = ({
     scroller.addEventListener('wheel', onWheel, { passive: true });
     scroller.addEventListener('touchstart', onTouchStart, { passive: true });
     scroller.addEventListener('touchmove', onTouchMove, { passive: false });
-    scroller.addEventListener('touchend', onTouchEnd, { passive: true });
-    scroller.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
       sizeObserver?.disconnect();
       detachInterrupt();
       stopAnimations();
+      delete scroller.dataset.elasticDragging;
       scroller.removeEventListener('wheel', onWheel);
       scroller.removeEventListener('touchstart', onTouchStart);
       scroller.removeEventListener('touchmove', onTouchMove);
-      scroller.removeEventListener('touchend', onTouchEnd);
-      scroller.removeEventListener('touchcancel', onTouchCancel);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
   }, []);
 

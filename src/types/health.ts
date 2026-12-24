@@ -15,8 +15,8 @@ export type FoodCategory =
 
 export type BrandEntityKind = 'store' | 'brand';
 
-/** 食品库一级 3 大分组（门店精选 / 品牌好物 / 常规食饮） */
-export type FoodLibrarySection = '门店精选' | '品牌好物' | '常规食饮';
+/** 食品库一级 3 大分组（门店精选 / 品牌好物 / 常规食品） */
+export type FoodLibrarySection = '门店精选' | '品牌好物' | '常规食品';
 
 /** 商品与食材 13 项细化品类（不含快餐） */
 export type FoodSubCategory =
@@ -82,6 +82,9 @@ export interface NutritionPer100g {
   protein: number;
   carbs: number;
   fat: number;
+  saturatedFat?: number;
+  transFat?: number;
+  sugar?: number;
   fiber?: number;
   sodiumMg?: number;
 }
@@ -164,7 +167,8 @@ export interface FoodLogEntry {
     | 'snack_photo'
     | 'food_photo'
     | 'quick_text'
-    | 'global_search';
+    | 'global_search'
+    | 'hydration';
 }
 
 export interface MealTemplateItem {
@@ -248,6 +252,14 @@ export type UrineColorLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export type UrineSymptom = 'foamy' | 'dysuria' | 'hematuria';
 
+export interface UrineLogEntry {
+  id: string;
+  /** 记录时间 HH:mm */
+  time: string;
+  colorLevel: UrineColorLevel;
+  symptoms?: UrineSymptom[];
+}
+
 export interface BowelMovementEntry {
   id: string;
   time: string;
@@ -266,6 +278,17 @@ export interface WaterCupPreset {
 
 export type WaterLogSource = 'cup' | 'half_cup' | 'custom' | 'photo' | 'quick';
 
+export type WaterDrinkCategory =
+  | 'plain_water'
+  | 'tea'
+  | 'coffee'
+  | 'dairy_plant'
+  | 'juice'
+  | 'soda_sports'
+  | 'alcohol_other';
+
+export type WaterTemperature = 'iced' | 'cold' | 'room' | 'warm' | 'hot';
+
 export interface WaterLogEntry {
   id: string;
   /** 记录时间 HH:mm */
@@ -276,11 +299,46 @@ export interface WaterLogEntry {
   cupName?: string;
   /** 记录方式 */
   source?: WaterLogSource;
+  /** 饮水类别 */
+  drinkCategory?: WaterDrinkCategory;
+  /** 饮品名称 */
+  drinkName?: string;
+  /** 饮品品牌 */
+  drinkBrand?: string;
+  /** 关联食品库饮品 ID */
+  drinkFoodId?: string;
+  /** 水温（缺省默认 room 室温） */
+  temperature?: WaterTemperature;
+  /** 本次饮品热量 (kcal) */
+  calories?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  sugar?: number;
+  sodiumMg?: number;
+  /** 同步写入的饮食记录 ID（用于撤销/删除联动清理） */
+  linkedFoodLogId?: string;
 }
 
 export type ScaleMeasurementSource = 'ble_scale' | 'manual';
-export type BleScaleProtocolId = 'auto' | 'afu_welland' | 'chipsea_ca' | 'gatt_standard';
-export type BleScaleRecordMode = 'confirm' | 'auto';
+export type BleScaleProtocolId =
+  | 'auto'
+  | 'afu_boohee_b1'
+  | 'afu_welland'
+  | 'chipsea_ca'
+  | 'xiaomi_mi'
+  | 'gatt_standard';
+
+export interface PendingScaleReading {
+  id: string;
+  date: string;
+  time: string;
+  recordedAtMs: number;
+  weightKg: number;
+  impedanceOhm?: number;
+  bodyFatPct?: number;
+  deviceName?: string;
+}
 
 export interface ScaleMeasurementEntry {
   id: string;
@@ -300,10 +358,8 @@ export interface ScaleMeasurementEntry {
 export interface BleScaleSettings {
   pairedDeviceId?: string;
   pairedDeviceName?: string;
+  pairedDeviceBrand?: string;
   protocolId?: BleScaleProtocolId;
-  autoListen: boolean;
-  recordMode: BleScaleRecordMode;
-  anomalyGuardKg: number;
 }
 
 export type LocationAccuracyLevel = 'precise' | 'approximate' | 'unknown';
@@ -339,7 +395,8 @@ export interface DailyBodyMetric {
   sensorSteps?: number;
   stepsSource?: 'sensor' | 'manual';
   stepsSyncedAt?: string;
-  /** 如厕节律：当日排尿次数、1-8 级尿液色卡、伴随症状与排便详情 */
+  /** 如厕节律：当日排尿明细与兼容汇总字段、排便详情 */
+  urineLogs?: UrineLogEntry[];
   urinationCount?: number;
   urineColorLevel?: UrineColorLevel;
   urineSymptoms?: UrineSymptom[];
@@ -391,6 +448,8 @@ export interface UserProfile {
   name: string;
   countryCode: CountryCode;
   customWaterCupMl: number;
+  /** 今日页饮水卡片 +/- 独立快捷步进值（默认 250ml，范围 10-2000ml，不受单次记录滚轮覆盖） */
+  quickWaterStepMl?: number;
   /** 常用水杯库（供饮水快捷记录与拍水杯液面比例估量） */
   waterCups?: WaterCupPreset[];
   activeWaterCupId?: string;
@@ -471,4 +530,6 @@ export interface AppState {
   favoriteBrands?: string[];
   /** 已记录入睡、待记录起床的进行中睡眠会话 */
   pendingSleep?: PendingSleepSession | null;
+  /** 蓝牙体脂秤待分配的测量记录 */
+  pendingScaleReadings?: PendingScaleReading[];
 }

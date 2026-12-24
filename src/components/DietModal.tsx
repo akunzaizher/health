@@ -30,6 +30,7 @@ import type {
   VisionApiSettings,
 } from '../types/health';
 import {
+  BUILTIN_FOOD_DB,
   GI_BADGE_META,
   fuzzySearchFoods,
   getDynamicMealSuggestions,
@@ -84,6 +85,7 @@ import {
   ensureCatalogManifest,
   getCachedCatalogManifest,
   isAllowedFoodItemByChineseBrand,
+  isFoodLibraryExcludedBeverage,
   searchCatalogAsync,
 } from '../services/foodCatalogLoader';
 import type { FoodCatalogManifest } from '../types/foodCatalog';
@@ -94,6 +96,7 @@ import { AppImeKeyboard } from './AppImeKeyboard';
 import { AiConfigPromptModal } from './AiConfigPromptModal';
 import { AiFoodEditPanel } from './AiFoodEditPanel';
 import { BrandEntityBadgeIcon } from './FoodBrandIcons';
+import { NutritionFactsTable } from './NutritionFactsTable';
 import { ElasticScrollView } from './ElasticScrollView';
 import { GestureSheet } from './GestureSheet';
 import { formatFoodSingleServing, formatServingRecommendationView } from '../utils/servingCopy';
@@ -539,8 +542,27 @@ export const DietModal: React.FC<DietModalProps> = ({
       shardSearchState.query === q && shardSearchState.items.length > 0
         ? shardSearchState.items
         : fuzzySearchFoods(q, scopedPool);
-    return raw.filter((item) => isAllowedFoodItemByChineseBrand(item, customIdSet));
+    return raw.filter(
+      (item) => !isFoodLibraryExcludedBeverage(item) && isAllowedFoodItemByChineseBrand(item, customIdSet)
+    );
   }, [dynamicSuggestions, scopedPool, deferredQuery, shardSearchState, customFoods]);
+
+  const hasBeverageOnlyHit = useMemo(() => {
+    const q = deferredQuery.trim();
+    if (!q || localMatches.length > 0) return false;
+    const customIdSet = new Set(customFoods.map((f) => f.id));
+    if (
+      shardSearchState.query === q &&
+      shardSearchState.items.some(
+        (item) => isFoodLibraryExcludedBeverage(item) && isAllowedFoodItemByChineseBrand(item, customIdSet)
+      )
+    ) {
+      return true;
+    }
+    return fuzzySearchFoods(q, BUILTIN_FOOD_DB).some(
+      (item) => isFoodLibraryExcludedBeverage(item) && isAllowedFoodItemByChineseBrand(item, customIdSet)
+    );
+  }, [deferredQuery, localMatches.length, shardSearchState, customFoods]);
 
   const frequentTopId =
     !deferredQuery.trim() && dynamicSuggestions[0]?.isFrequent ? dynamicSuggestions[0].item.id : null;
@@ -767,10 +789,11 @@ export const DietModal: React.FC<DietModalProps> = ({
     setEditingAiId(null);
     try {
       const res = await searchFoodNutritionWithAI(q, 'all', visionSettings, countryCode);
-      if (res.length === 0) {
-        setAiQueryError('未查到该食品数据');
+      const nonBeverages = res.filter((item) => !isFoodLibraryExcludedBeverage(item));
+      if (nonBeverages.length === 0) {
+        setAiQueryError(res.length > 0 ? '饮品请在记录饮水中记录' : '未查到该食品数据');
       }
-      setAiSearchResults(res);
+      setAiSearchResults(nonBeverages);
     } catch (err) {
       setAiQueryError(err instanceof Error ? err.message : 'AI 查询失败');
     } finally {
@@ -852,6 +875,10 @@ export const DietModal: React.FC<DietModalProps> = ({
       const hit = await lookupFoodByBarcode(clean, customFoods);
       if (!hit) {
         setBarcodeError('未查到该条码商品');
+        return;
+      }
+      if (isFoodLibraryExcludedBeverage(hit)) {
+        setBarcodeError('该条码为饮品，请在记录饮水中记录');
         return;
       }
       if (hit.id.startsWith('barcode-') || hit.origin === '条码库') {
@@ -1611,6 +1638,14 @@ export const DietModal: React.FC<DietModalProps> = ({
                     </div>
                   )}
 
+                  {selectedFood && effectiveSelectedPer100g && selectedFoodRec && (
+                    <NutritionFactsTable
+                      item={selectedFood}
+                      per100g={effectiveSelectedPer100g}
+                      compact
+                    />
+                  )}
+
                   {selectedFood.flavors && selectedFood.flavors.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-bold opacity-70">
@@ -2031,7 +2066,7 @@ export const DietModal: React.FC<DietModalProps> = ({
                                           className="px-1.5 py-0.5 rounded-full t-card-muted"
                                           style={{ color: 'var(--t-text-secondary)' }}
                                         >
-                                          常规食饮
+                                          常规食品
                                         </span>
                                       )}
                                       {item.dataSource && (
@@ -2164,6 +2199,10 @@ export const DietModal: React.FC<DietModalProps> = ({
                               <div className="inline-flex items-center gap-1.5 text-xs font-semibold opacity-65">
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 <span>检索中...</span>
+                              </div>
+                            ) : deferredQuery.trim() && hasBeverageOnlyHit ? (
+                              <div className="text-xs font-semibold opacity-70">
+                                饮品请在记录饮水中记录
                               </div>
                             ) : deferredQuery.trim() && shardSearchState.offlineFallback ? (
                               <div className="text-xs font-semibold" style={{ color: 'var(--t-danger)' }}>

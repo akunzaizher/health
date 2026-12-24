@@ -305,3 +305,13 @@ export function buildTrendsAnalytics(
     rhythmScore,
   };
 }
+
+export type BodyMetricTab = 'weight' | 'bmi' | 'fat' | 'waist';
+
+export const BODY_METRIC_TABS: readonly BodyMetricTab[] = ['weight', 'bmi', 'fat', 'waist'];
+
+export function stepBodyMetricTab(current: BodyMetricTab, delta: -1 | 1): BodyMetricTab {
+  const idx = BODY_METRIC_TABS.indexOf(current);
+  const safeIdx = idx >= 0 ? idx : 0;
+  return BODY_METRIC_TABS[(safeIdx + delta + BODY_METRIC_TABS.length) % BODY_METRIC_TABS.length];
+}

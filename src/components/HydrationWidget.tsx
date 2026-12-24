@@ -8,6 +8,7 @@ interface HydrationWidgetProps {
   variant?: 'compact' | 'bento' | 'full';
   onChangeDelta: (deltaMl: number) => void;
   onOpenWaterModal: () => void;
+  onOpenQuickWaterStep?: () => void;
 }
 
 export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
@@ -17,6 +18,7 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
   variant = 'compact',
   onChangeDelta,
   onOpenWaterModal,
+  onOpenQuickWaterStep,
 }) => {
   const pct = Math.min(100, Math.round((waterMl / Math.max(1, targetMl)) * 100));
 
@@ -61,7 +63,7 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
             style={{ backgroundColor: 'color-mix(in srgb, var(--t-water) 20%, transparent)' }}
           >
             <div
-              className="h-full rounded-full transition-all duration-300"
+              className="h-full rounded-full transition-[width] duration-300"
               style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
             />
           </div>
@@ -106,7 +108,7 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
 
         <div className="h-2 rounded-full overflow-hidden t-card-muted">
           <div
-            className="h-full rounded-full transition-all duration-300"
+            className="h-full rounded-full transition-[width] duration-300"
             style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
           />
         </div>
@@ -158,20 +160,32 @@ export const HydrationWidget: React.FC<HydrationWidgetProps> = ({
         </button>
       </div>
 
-      <button onClick={onOpenWaterModal} className="text-left">
-        <div className="text-lg font-extrabold tabular-nums leading-none">
-          {waterMl}
-          <span className="text-[11px] font-medium ml-1" style={{ color: 'var(--t-text-muted)' }}>
-            ml
-          </span>
+        <div className="flex items-center justify-between gap-1.5">
+          <button onClick={onOpenWaterModal} className="text-left min-w-0">
+            <div className="text-lg font-extrabold tabular-nums leading-none">
+              {waterMl}
+              <span className="text-[11px] font-medium ml-1" style={{ color: 'var(--t-text-muted)' }}>
+                ml
+              </span>
+            </div>
+          </button>
+          {onOpenQuickWaterStep && (
+            <button
+              type="button"
+              onClick={onOpenQuickWaterStep}
+              aria-label="修改快捷饮水量"
+              className="px-1.5 py-0.5 rounded-full t-pill-soft text-[10px] font-bold tabular-nums shrink-0"
+            >
+              ±{customCupMl}ml
+            </button>
+          )}
         </div>
         <div className="h-1.5 rounded-full overflow-hidden t-card-muted mt-2">
           <div
-            className="h-full rounded-full transition-all duration-300"
+            className="h-full rounded-full transition-[width] duration-300"
             style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
           />
         </div>
-      </button>
 
       <div className="flex items-center gap-1.5">
         <button

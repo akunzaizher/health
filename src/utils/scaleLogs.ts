@@ -1,25 +1,29 @@
 import type {
   BleScaleProtocolId,
-  BleScaleRecordMode,
   BleScaleSettings,
   DailyBodyMetric,
+  PendingScaleReading,
   ScaleMeasurementEntry,
   ScaleMeasurementSource,
 } from '../types/health';
 
 const TIME_RE = /^\d{2}:\d{2}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PENDING_READINGS = 50;
+const PENDING_DEDUPE_WINDOW_MS = 15_000;
+const PENDING_DEDUPE_WEIGHT_DELTA_KG = 0.1;
+
 const VALID_PROTOCOLS = new Set<BleScaleProtocolId>([
   'auto',
+  'afu_boohee_b1',
   'afu_welland',
   'chipsea_ca',
+  'xiaomi_mi',
   'gatt_standard',
 ]);
 
 export const DEFAULT_BLE_SCALE_SETTINGS: BleScaleSettings = {
   protocolId: 'auto',
-  autoListen: true,
-  recordMode: 'confirm',
-  anomalyGuardKg: 5,
 };
 
 function isFinitePositiveInRange(v: unknown, min: number, max: number): v is number {
@@ -89,7 +93,9 @@ export function normalizeScaleLogs(raw: unknown): ScaleMeasurementEntry[] | unde
 
 export function normalizeBleScaleSettings(raw: unknown): BleScaleSettings {
   if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_BLE_SCALE_SETTINGS };
+    return {
+      protocolId: 'auto',
+    };
   }
   const obj = raw as Record<string, unknown>;
   const pairedDeviceId =
@@ -100,23 +106,113 @@ export function normalizeBleScaleSettings(raw: unknown): BleScaleSettings {
     typeof obj.pairedDeviceName === 'string' && obj.pairedDeviceName.trim()
       ? obj.pairedDeviceName.trim()
       : undefined;
+  const pairedDeviceBrand =
+    typeof obj.pairedDeviceBrand === 'string' && obj.pairedDeviceBrand.trim()
+      ? obj.pairedDeviceBrand.trim()
+      : undefined;
   const protocolId: BleScaleProtocolId =
     typeof obj.protocolId === 'string' && VALID_PROTOCOLS.has(obj.protocolId as BleScaleProtocolId)
       ? (obj.protocolId as BleScaleProtocolId)
       : 'auto';
-  const recordMode: BleScaleRecordMode = obj.recordMode === 'auto' ? 'auto' : 'confirm';
-  const anomalyGuardKg = isFinitePositiveInRange(obj.anomalyGuardKg, 1, 30)
-    ? Math.round(obj.anomalyGuardKg * 10) / 10
-    : 5;
 
   return {
     ...(pairedDeviceId ? { pairedDeviceId } : {}),
     ...(pairedDeviceName ? { pairedDeviceName } : {}),
+    ...(pairedDeviceBrand ? { pairedDeviceBrand } : {}),
     protocolId,
-    autoListen: typeof obj.autoListen === 'boolean' ? obj.autoListen : true,
-    recordMode,
-    anomalyGuardKg,
   };
+}
+
+export function normalizePendingScaleReadings(raw: unknown): PendingScaleReading[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const out: PendingScaleReading[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (!isFinitePositiveInRange(obj.weightKg, 1, 300)) continue;
+    const recordedAtMs =
+      typeof obj.recordedAtMs === 'number' &&
+      Number.isFinite(obj.recordedAtMs) &&
+      obj.recordedAtMs > 0
+        ? Math.round(obj.recordedAtMs)
+        : 0;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : `pending-${recordedAtMs || i}-${i}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const rawDate = typeof obj.date === 'string' ? obj.date.trim() : '';
+    const rawTime = typeof obj.time === 'string' ? obj.time.trim() : '';
+    const entry: PendingScaleReading = {
+      id,
+      date: DATE_RE.test(rawDate) ? rawDate : '',
+      time: TIME_RE.test(rawTime) ? rawTime : '00:00',
+      recordedAtMs,
+      weightKg: Math.round(obj.weightKg * 100) / 100,
+    };
+    if (isFinitePositiveInRange(obj.impedanceOhm, 50, 3000)) {
+      entry.impedanceOhm = Math.round(obj.impedanceOhm);
+    }
+    if (isFinitePositiveInRange(obj.bodyFatPct, 2, 75)) {
+      entry.bodyFatPct = Math.round(obj.bodyFatPct * 10) / 10;
+    }
+    if (typeof obj.deviceName === 'string' && obj.deviceName.trim()) {
+      entry.deviceName = obj.deviceName.trim();
+    }
+    out.push(entry);
+  }
+  out.sort((a, b) => b.recordedAtMs - a.recordedAtMs || b.time.localeCompare(a.time));
+  return out.slice(0, MAX_PENDING_READINGS);
+}
+
+export function upsertPendingScaleReading(
+  list: PendingScaleReading[],
+  item: PendingScaleReading
+): PendingScaleReading[] {
+  const isDuplicate = list.some(
+    (existing) =>
+      Math.abs(existing.recordedAtMs - item.recordedAtMs) <= PENDING_DEDUPE_WINDOW_MS &&
+      Math.abs(existing.weightKg - item.weightKg) <= PENDING_DEDUPE_WEIGHT_DELTA_KG
+  );
+  if (isDuplicate) {
+    // 若新帧带有阻抗而旧帧没有，则原地补全阻抗与体脂信息
+    let updated = false;
+    const next = list.map((existing) => {
+      if (
+        !updated &&
+        Math.abs(existing.recordedAtMs - item.recordedAtMs) <= PENDING_DEDUPE_WINDOW_MS &&
+        Math.abs(existing.weightKg - item.weightKg) <= PENDING_DEDUPE_WEIGHT_DELTA_KG
+      ) {
+        if (
+          (item.impedanceOhm !== undefined && existing.impedanceOhm === undefined) ||
+          (item.bodyFatPct !== undefined && existing.bodyFatPct === undefined)
+        ) {
+          updated = true;
+          return {
+            ...existing,
+            impedanceOhm: item.impedanceOhm ?? existing.impedanceOhm,
+            bodyFatPct: item.bodyFatPct ?? existing.bodyFatPct,
+          };
+        }
+      }
+      return existing;
+    });
+    return updated ? next : list;
+  }
+  return [item, ...list]
+    .sort((a, b) => b.recordedAtMs - a.recordedAtMs || b.time.localeCompare(a.time))
+    .slice(0, MAX_PENDING_READINGS);
+}
+
+export function removePendingScaleReading(
+  list: PendingScaleReading[],
+  id: string
+): PendingScaleReading[] {
+  return list.filter((it) => it.id !== id);
 }
 
 export function appendScaleMeasurement(

@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DailyBodyMetric, DailyTargets, ExerciseLogEntry, FoodLogEntry } from '../src/types/health';
-import { buildTrendsAnalytics } from '../src/utils/trendsAnalytics';
+import {
+  BODY_METRIC_TABS,
+  buildTrendsAnalytics,
+  stepBodyMetricTab,
+} from '../src/utils/trendsAnalytics';
 
 const BASE_TARGETS: DailyTargets = {
   calories: 2000,
@@ -99,4 +103,16 @@ test('buildTrendsAnalytics aggregates 7/14/28d metrics across body, energy, slee
   assert.equal(res.byDate['2026-12-21']?.weightKg, 68.0);
   assert.equal(res.byDate['2026-12-21']?.bodyFatPct, 18.8);
   assert.equal(res.byDate['2026-12-21']?.waistCm, 80.0);
+});
+
+test('stepBodyMetricTab cycles body metric tabs forward and backward with wrap-around', () => {
+  assert.deepEqual(BODY_METRIC_TABS, ['weight', 'bmi', 'fat', 'waist']);
+  assert.equal(stepBodyMetricTab('weight', 1), 'bmi');
+  assert.equal(stepBodyMetricTab('bmi', 1), 'fat');
+  assert.equal(stepBodyMetricTab('fat', 1), 'waist');
+  assert.equal(stepBodyMetricTab('waist', 1), 'weight');
+  assert.equal(stepBodyMetricTab('weight', -1), 'waist');
+  assert.equal(stepBodyMetricTab('waist', -1), 'fat');
+  assert.equal(stepBodyMetricTab('fat', -1), 'bmi');
+  assert.equal(stepBodyMetricTab('bmi', -1), 'weight');
 });

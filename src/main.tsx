@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import './index.css';
 import App from './App';
+import { initGlobalVsync } from './services/vsyncScheduler';
 import {
   registerCapacitorPedometerPlugin,
   type BackgroundPedometerCapacitorPlugin,
@@ -15,6 +16,8 @@ import {
   registerCapacitorLocationPlugin,
   type PreciseLocationCapacitorPlugin,
 } from './services/nativeLocationBridge';
+
+initGlobalVsync();
 
 if (Capacitor.isNativePlatform()) {
   const nativePedometer = registerPlugin<BackgroundPedometerCapacitorPlugin>('BackgroundPedometer');

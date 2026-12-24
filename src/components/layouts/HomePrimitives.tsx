@@ -208,7 +208,7 @@ export const UnifiedSleepControl: React.FC<
         <button
           type="button"
           onClick={() =>
-            onOpenSleepModalTab(hasActivePending ? 'quick' : hasCompletedSleep ? 'full' : 'full')
+            onOpenSleepModalTab(hasActivePending && isNapActive ? 'nap' : 'main')
           }
           className="inline-flex items-center gap-2 font-semibold text-left min-w-0"
         >
@@ -222,7 +222,7 @@ export const UnifiedSleepControl: React.FC<
           <button
             type="button"
             onClick={() =>
-              onOpenSleepModalTab(hasActivePending ? 'quick' : hasCompletedSleep ? 'full' : 'full')
+              onOpenSleepModalTab(hasActivePending && isNapActive ? 'nap' : 'main')
             }
             className="font-bold opacity-85"
           >
@@ -242,7 +242,7 @@ export const UnifiedSleepControl: React.FC<
               type="button"
               onClick={() =>
                 hasCompletedSleep
-                  ? onOpenSleepModalTab('quick')
+                  ? onOpenSleepModalTab('nap')
                   : onQuickStartSleep('main')
               }
               className="text-[10px] font-bold px-2.5 py-0.5 rounded-full active:scale-95 transition"
@@ -256,7 +256,7 @@ export const UnifiedSleepControl: React.FC<
           ) : (
             <button
               type="button"
-              onClick={() => onOpenSleepModalTab('full')}
+              onClick={() => onOpenSleepModalTab('main')}
               className="text-[10px] font-bold px-2.5 py-0.5 rounded-full active:scale-95 transition"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--t-sleep) 14%, transparent)',
@@ -308,7 +308,7 @@ export const UnifiedSleepControl: React.FC<
       <section className={containerCls} style={activeStyle}>
         <button
           type="button"
-          onClick={() => onOpenSleepModalTab('quick')}
+          onClick={() => onOpenSleepModalTab(isNapActive ? 'nap' : 'main')}
           className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 transition"
         >
           <span
@@ -349,7 +349,7 @@ export const UnifiedSleepControl: React.FC<
       <section className={containerCls} style={activeStyle}>
         <button
           type="button"
-          onClick={() => onOpenSleepModalTab('full')}
+          onClick={() => onOpenSleepModalTab('main')}
           className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 transition"
         >
           <span
@@ -389,7 +389,7 @@ export const UnifiedSleepControl: React.FC<
           {isToday && (
             <button
               type="button"
-              onClick={() => onOpenSleepModalTab('quick')}
+              onClick={() => onOpenSleepModalTab('nap')}
               className="px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-0.5 active:scale-95 transition"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--t-sleep) 14%, transparent)',
@@ -402,7 +402,7 @@ export const UnifiedSleepControl: React.FC<
           )}
           <button
             type="button"
-            onClick={() => onOpenSleepModalTab('full')}
+            onClick={() => onOpenSleepModalTab('main')}
             className="px-2.5 py-1 rounded-full t-card-muted text-[11px] font-bold active:scale-95 transition"
           >
             调整
@@ -416,7 +416,7 @@ export const UnifiedSleepControl: React.FC<
     <section className={containerCls} style={activeStyle}>
       <button
         type="button"
-        onClick={() => onOpenSleepModalTab('full')}
+        onClick={() => onOpenSleepModalTab('main')}
         className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 transition"
       >
         <span
@@ -442,7 +442,7 @@ export const UnifiedSleepControl: React.FC<
           <>
             <button
               type="button"
-              onClick={() => onOpenSleepModalTab('quick')}
+              onClick={() => onOpenSleepModalTab('nap')}
               className="px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--t-sleep) 14%, transparent)',
@@ -465,7 +465,7 @@ export const UnifiedSleepControl: React.FC<
         ) : (
           <button
             type="button"
-            onClick={() => onOpenSleepModalTab('full')}
+            onClick={() => onOpenSleepModalTab('main')}
             className="px-3 py-1 rounded-full text-[11px] font-bold active:scale-95 transition"
             style={{
               backgroundColor: 'color-mix(in srgb, var(--t-sleep) 15%, transparent)',

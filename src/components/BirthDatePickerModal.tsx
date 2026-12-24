@@ -427,7 +427,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
     setInputMode('wheel');
     setWheelSyncNonce((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, value]);
+  }, [isOpen, value, bounds.maxY, bounds.maxM, bounds.maxD]);
 
   // 动态年份列表：严格随所选国家当天日期在 [bounds.minY, bounds.maxY] 之间自动切换
   const years = useMemo(() => {
@@ -442,7 +442,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
   const minDayForMonth = selY === bounds.minY && selM === bounds.minM ? bounds.minD : 1;
   const maxDayForMonth = useMemo(() => {
     if (selM === null) return 31;
-    const refYear = selY ?? 2000;
+    const refYear = selY ?? bounds.maxY;
     const total = new Date(refYear, selM, 0).getDate();
     if (selY === bounds.maxY && selM === bounds.maxM) return Math.min(total, bounds.maxD);
     return total;
@@ -610,7 +610,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
 
     if (nextDStr.length === 2) {
       const d = parseInt(nextDStr, 10);
-      const refYear = nextSelY ?? 2000;
+      const refYear = nextSelY ?? bounds.maxY;
       const monthDays = nextSelM !== null ? new Date(refYear, nextSelM, 0).getDate() : 31;
       const minD = nextSelY === bounds.minY && nextSelM === bounds.minM ? bounds.minD : 1;
       const maxD =
@@ -909,7 +909,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
               label="年"
               items={years}
               value={selY}
-              fallbackValue={Math.min(bounds.maxY, Math.max(bounds.minY, 2000))}
+              fallbackValue={bounds.maxY}
               syncNonce={wheelSyncNonce}
               onChange={(y) => {
                 setSelY(y);
@@ -941,13 +941,13 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
               label="月"
               items={wheelMonths}
               value={selM}
-              fallbackValue={6}
+              fallbackValue={bounds.maxM}
               syncNonce={wheelSyncNonce}
               onChange={(m) => {
                 setSelM(m);
                 let clampedD = selD;
                 if (clampedD !== null) {
-                  const refYear = selY ?? 2000;
+                  const refYear = selY ?? bounds.maxY;
                   const monthDays = new Date(refYear, m, 0).getDate();
                   const nextMinD =
                     selY === bounds.minY && m === bounds.minM ? bounds.minD : 1;
@@ -968,7 +968,7 @@ export const BirthDatePickerModal: React.FC<BirthDatePickerModalProps> = ({
               label="日"
               items={wheelDays}
               value={selD}
-              fallbackValue={15}
+              fallbackValue={bounds.maxD}
               syncNonce={wheelSyncNonce}
               onChange={(d) => {
                 setSelD(d);

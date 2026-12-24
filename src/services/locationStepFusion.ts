@@ -272,23 +272,23 @@ export class LocationStepFusionEngine {
     }
 
     if (prevMode.accepted) {
-      // 1. 乘车/高速防误计门控
-      if (accuracy <= 35 && speedMps >= 4.8) {
+      // 1. 乘车/高速防误计门控（>= 4.5 m/s 持续 6s 屏蔽；<= 2.2 m/s 持续 5s 解除）
+      if (accuracy <= 35 && speedMps >= 4.5) {
         this.lastHighSpeedMs = nowMs;
         this.lowSpeedSinceMs = null;
         if (this.highSpeedSinceMs === null) {
           this.highSpeedSinceMs = nowMs;
         }
-        if (nowMs - this.highSpeedSinceMs >= 8000) {
+        if (nowMs - this.highSpeedSinceMs >= 6000) {
           this.vehicleSuppressed = true;
           this.resetWindow();
         }
-      } else if (speedMps <= 2.5) {
+      } else if (speedMps <= 2.2) {
         this.highSpeedSinceMs = null;
         if (this.vehicleSuppressed) {
           if (this.lowSpeedSinceMs === null) {
             this.lowSpeedSinceMs = nowMs;
-          } else if (nowMs - this.lowSpeedSinceMs >= 6000) {
+          } else if (nowMs - this.lowSpeedSinceMs >= 5000) {
             this.vehicleSuppressed = false;
             this.lowSpeedSinceMs = null;
             this.resetWindow();
@@ -318,7 +318,7 @@ export class LocationStepFusionEngine {
       prevMode.accepted &&
       !this.vehicleSuppressed &&
       accuracy <= 15 &&
-      speedMps >= 0.65 &&
+      speedMps >= 0.75 &&
       speedMps <= 4.3
     ) {
       if (this.windowStartMs === null) {
@@ -326,7 +326,10 @@ export class LocationStepFusionEngine {
         this.windowDistM = 0;
         this.windowHwSteps = 0;
       } else {
-        this.windowDistM += prevMode.stepDistM;
+        // 过滤室内静止 GPS 微漂移
+        if (prevMode.stepDistM >= Math.max(1.5, accuracy * 0.35)) {
+          this.windowDistM += prevMode.stepDistM;
+        }
         const windowMs = nowMs - this.windowStartMs;
 
         // 2. 动态步幅自校准
@@ -341,8 +344,8 @@ export class LocationStepFusionEngine {
             this.windowStartMs = nowMs;
           }
         } else if (
-          // 3. 户外高精度匀速位移下的漏步补正
-          accuracy <= 12 &&
+          // 3. 户外高精度匀速位移下的漏步补正（收紧至 <= 10m 精度）
+          accuracy <= 10 &&
           speedMps >= 0.85 &&
           speedMps <= 3.8 &&
           windowMs >= 10_000 &&

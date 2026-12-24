@@ -254,7 +254,7 @@ export const DailyExerciseRecommendationCard: React.FC<DailyExerciseRecommendati
       <div className="space-y-1">
         <div className="h-1.5 rounded-full t-card-muted overflow-hidden">
           <div
-            className="h-full rounded-full transition-all duration-300"
+            className="h-full rounded-full transition-[width] duration-300"
             style={{
               width: `${rec.overallCompletionPct}%`,
               backgroundColor: 'var(--t-protein)',

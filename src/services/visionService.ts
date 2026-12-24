@@ -379,6 +379,16 @@ export async function searchGlobalFoodsOnline(
             protein: round1(Number(n.proteins_100g ?? 0)),
             carbs: round1(Number(n.carbohydrates_100g ?? 0)),
             fat: round1(Number(n.fat_100g ?? 0)),
+            saturatedFat:
+              typeof n['saturated-fat_100g'] === 'number'
+                ? round1(n['saturated-fat_100g'])
+                : undefined,
+            transFat:
+              typeof n['trans-fat_100g'] === 'number'
+                ? round1(n['trans-fat_100g'])
+                : undefined,
+            sugar:
+              typeof n.sugars_100g === 'number' ? round1(n.sugars_100g) : undefined,
             sodiumMg:
               typeof n.sodium_100g === 'number' ? Math.round(n.sodium_100g * 1000) : undefined,
           },
@@ -446,6 +456,18 @@ export async function searchGlobalFoodsOnline(
               protein: round1(findVal(/^protein$/i) ?? 0),
               carbs: round1(findVal(/^carbohydrate/i) ?? 0),
               fat: round1(findVal(/^total lipid/i) ?? 0),
+              saturatedFat:
+                findVal(/fatty acids, total saturated/i) !== undefined
+                  ? round1(findVal(/fatty acids, total saturated/i)!)
+                  : undefined,
+              transFat:
+                findVal(/fatty acids, total trans/i) !== undefined
+                  ? round1(findVal(/fatty acids, total trans/i)!)
+                  : undefined,
+              sugar:
+                findVal(/^sugars, total|^total sugars/i) !== undefined
+                  ? round1(findVal(/^sugars, total|^total sugars/i)!)
+                  : undefined,
               fiber: findVal(/^fiber/i),
               sodiumMg: findVal(/^sodium/i) !== undefined ? Math.round(findVal(/^sodium/i)!) : undefined,
             },
@@ -530,6 +552,13 @@ export async function lookupFoodByBarcode(
       protein: round1(Number(n.proteins_100g ?? 0)),
       carbs: round1(Number(n.carbohydrates_100g ?? 0)),
       fat: round1(Number(n.fat_100g ?? 0)),
+      saturatedFat:
+        typeof n['saturated-fat_100g'] === 'number'
+          ? round1(n['saturated-fat_100g'])
+          : undefined,
+      transFat:
+        typeof n['trans-fat_100g'] === 'number' ? round1(n['trans-fat_100g']) : undefined,
+      sugar: typeof n.sugars_100g === 'number' ? round1(n.sugars_100g) : undefined,
       fiber: typeof n.fiber_100g === 'number' ? round1(n.fiber_100g) : undefined,
       sodiumMg:
         typeof n.sodium_100g === 'number' ? Math.round(n.sodium_100g * 1000) : undefined,
@@ -652,12 +681,29 @@ export function sanitizeAndVerifyAiNutrition(input: {
   protein: number;
   carbs: number;
   fat: number;
+  saturatedFat?: number;
+  transFat?: number;
+  sugar?: number;
   sodiumMg?: number;
   name: string;
 }): { per100g: NutritionPer100g; energyWarning: boolean } {
   const protein = Math.max(0, Math.min(100, round1(Number(input.protein) || 0)));
   const carbs = Math.max(0, Math.min(100, round1(Number(input.carbs) || 0)));
   const fat = Math.max(0, Math.min(100, round1(Number(input.fat) || 0)));
+  const saturatedFat =
+    typeof input.saturatedFat === 'number' &&
+    Number.isFinite(input.saturatedFat) &&
+    input.saturatedFat >= 0
+      ? Math.min(fat, round1(input.saturatedFat))
+      : undefined;
+  const transFat =
+    typeof input.transFat === 'number' && Number.isFinite(input.transFat) && input.transFat >= 0
+      ? Math.min(Math.max(0, round1(fat - (saturatedFat ?? 0))), round1(input.transFat))
+      : undefined;
+  const sugar =
+    typeof input.sugar === 'number' && Number.isFinite(input.sugar) && input.sugar >= 0
+      ? Math.min(carbs, round1(input.sugar))
+      : undefined;
   const rawKcalNum = Number(input.kcal) || 0;
   const macroKcal = round1(protein * 4 + carbs * 4 + fat * 9);
 
@@ -691,6 +737,9 @@ export function sanitizeAndVerifyAiNutrition(input: {
       protein,
       carbs,
       fat,
+      ...(saturatedFat !== undefined ? { saturatedFat } : {}),
+      ...(transFat !== undefined ? { transFat } : {}),
+      ...(sugar !== undefined ? { sugar } : {}),
       sodiumMg,
     },
     energyWarning,
@@ -913,6 +962,12 @@ export async function searchFoodNutritionWithAI(
     carbs?: number;
     f?: number;
     fat?: number;
+    sf?: number;
+    saturatedFat?: number;
+    tf?: number;
+    transFat?: number;
+    sg?: number;
+    sugar?: number;
     na?: number;
     sodiumMg?: number;
     g?: number;
@@ -973,11 +1028,17 @@ export async function searchFoodNutritionWithAI(
     if (!name) continue;
 
     const rawNa = a.na ?? a.sodiumMg;
+    const rawSf = a.sf ?? a.saturatedFat;
+    const rawTf = a.tf ?? a.transFat;
+    const rawSg = a.sg ?? a.sugar;
     const { per100g, energyWarning } = sanitizeAndVerifyAiNutrition({
       kcal: Number(a.k ?? a.kcal) || 0,
       protein: Number(a.p ?? a.protein) || 0,
       carbs: Number(a.c ?? a.carbs) || 0,
       fat: Number(a.f ?? a.fat) || 0,
+      saturatedFat: typeof rawSf === 'number' ? rawSf : undefined,
+      transFat: typeof rawTf === 'number' ? rawTf : undefined,
+      sugar: typeof rawSg === 'number' ? rawSg : undefined,
       sodiumMg: typeof rawNa === 'number' ? rawNa : undefined,
       name,
     });

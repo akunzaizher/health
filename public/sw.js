@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vitallite-v21';
+const CACHE_NAME = 'vitallite-v22';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -51,7 +51,7 @@ self.addEventListener('fetch', (event) => {
     (url.pathname.startsWith('/food-data/') && url.pathname !== '/food-data/manifest.json');
 
   if (isImmutableAsset) {
-    // 静态构建包、离线词库与带版本号的分片数据：缓存优先，断网无缓存时返回 503 由上层优雅降级
+    // 静态构建包、离线词库与带版本号的分片数据：缓存优先，断网无缓存时尝试 ignoreSearch 匹配预缓存，仍缺失则返回 503
     event.respondWith(
       caches.match(req).then(
         (cached) =>
@@ -64,7 +64,10 @@ self.addEventListener('fetch', (event) => {
               }
               return res;
             })
-            .catch(() => new Response('', { status: 503, statusText: 'Offline' }))
+            .catch(async () => {
+              const fallback = await caches.match(req, { ignoreSearch: true });
+              return fallback || new Response('', { status: 503, statusText: 'Offline' });
+            })
       )
     );
     return;

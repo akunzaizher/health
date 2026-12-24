@@ -1,13 +1,21 @@
 import React from 'react';
-import { Bluetooth, BluetoothOff, Loader2, RefreshCw, Scale, Trash2, Unlink } from 'lucide-react';
+import {
+  Bluetooth,
+  BluetoothOff,
+  Loader2,
+  RefreshCw,
+  Scale,
+  Trash2,
+  Unlink,
+} from 'lucide-react';
 import type {
-  BleScaleRecordMode,
   BleScaleSettings,
+  PendingScaleReading,
   ScaleMeasurementEntry,
 } from '../types/health';
 import {
-  isAfuWellandDeviceName,
-  isLikelySmartScaleDevice,
+  detectSmartScaleBrand,
+  groupSmartScaleDevices,
 } from '../services/bleScaleProtocol';
 import type {
   BleConnectionState,
@@ -15,7 +23,7 @@ import type {
 } from '../services/nativeBleScaleBridge';
 import { GestureSheet } from './GestureSheet';
 import { ElasticScrollView } from './ElasticScrollView';
-import { SegmentedControl } from './SegmentedControl';
+import { PendingScaleStrip } from './PendingScaleStrip';
 
 interface BleScaleModalProps {
   isOpen: boolean;
@@ -25,8 +33,8 @@ interface BleScaleModalProps {
   isScanning: boolean;
   discoveredDevices: BleDiscoveredDevice[];
   liveWeightKg: number | null;
-  latestPreview: ScaleMeasurementEntry | null;
   todayScaleLogs: ScaleMeasurementEntry[];
+  pendingReadings: PendingScaleReading[];
   errorMessage: string | null;
   onStartScan: () => void;
   onStopScan: () => void;
@@ -34,9 +42,9 @@ interface BleScaleModalProps {
   onConnectPaired: () => void;
   onDisconnect: () => void;
   onUnpair: () => void;
-  onUpdateSettings: (patch: Partial<BleScaleSettings>) => void;
-  onSavePreview: () => void;
   onDeleteScaleLog: (entryId: string) => void;
+  onDeletePendingReading: (readingId: string) => void;
+  onAssignPendingReading: (reading: PendingScaleReading) => void;
   onClose: () => void;
 }
 
@@ -87,8 +95,8 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
   isScanning,
   discoveredDevices,
   liveWeightKg,
-  latestPreview,
   todayScaleLogs,
+  pendingReadings,
   errorMessage,
   onStartScan,
   onStopScan,
@@ -96,30 +104,25 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
   onConnectPaired,
   onDisconnect,
   onUnpair,
-  onUpdateSettings,
-  onSavePreview,
   onDeleteScaleLog,
+  onDeletePendingReading,
+  onAssignPendingReading,
   onClose,
 }) => {
   if (!isOpen) return null;
 
   const hasPaired = Boolean(settings.pairedDeviceId);
   const status = getStatusBadge(connectionState, hasPaired);
+  const pairedBrand = hasPaired
+    ? detectSmartScaleBrand({ name: settings.pairedDeviceName })
+    : null;
+  const pairedBadgeLabel =
+    settings.pairedDeviceBrand || pairedBrand?.badgeLabel || undefined;
+  const pairedBadgeBg = pairedBrand?.badgeBg ?? '#0D9488';
+  const pairedBadgeText = pairedBrand?.badgeText ?? '#FFFFFF';
 
-  // 排序：AFU-WL-TZ-A1 / 沃莱款置顶，其次体脂秤特征设备，最后按信号强度降序
-  const sortedDevices = [...discoveredDevices].sort((a, b) => {
-    const aAfu = isAfuWellandDeviceName(a.name) ? 1 : 0;
-    const bAfu = isAfuWellandDeviceName(b.name) ? 1 : 0;
-    if (aAfu !== bAfu) return bAfu - aAfu;
-    const aScale = isLikelySmartScaleDevice(a.name, a.serviceUuids) ? 1 : 0;
-    const bScale = isLikelySmartScaleDevice(b.name, b.serviceUuids) ? 1 : 0;
-    if (aScale !== bScale) return bScale - aScale;
-    return (b.rssi ?? -100) - (a.rssi ?? -100);
-  });
-
-  const displayDevices = sortedDevices.filter(
-    (d) => Boolean(d.name) || isLikelySmartScaleDevice(d.name, d.serviceUuids)
-  );
+  const groupedDevices = groupSmartScaleDevices(discoveredDevices, settings.pairedDeviceId);
+  const totalScaleCount = groupedDevices.reduce((sum, g) => sum + g.devices.length, 0);
 
   return (
     <GestureSheet
@@ -128,7 +131,7 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
       pullToDismiss="drawer"
       closeOnBackdrop
       backLayerKey="ble-scale-modal"
-      sheetClassName="w-full max-w-lg max-h-[84dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
+      sheetClassName="w-full max-w-lg max-h-[86dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
     >
       {/* 顶栏 */}
       <div
@@ -150,7 +153,7 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
       <ElasticScrollView
         as="div"
         className="flex-1 min-h-0"
-        innerClassName="p-4 space-y-3"
+        innerClassName="p-4 space-y-3.5"
       >
         {errorMessage && (
           <div
@@ -178,10 +181,20 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
                 <Scale className="w-4 h-4" />
               </span>
               <div className="min-w-0">
-                <div className="text-xs font-extrabold truncate">
-                  {hasPaired
-                    ? settings.pairedDeviceName || '已绑定体脂秤'
-                    : '未绑定体脂秤'}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-extrabold truncate">
+                    {hasPaired
+                      ? settings.pairedDeviceName || '已绑定体脂秤'
+                      : '未绑定体脂秤'}
+                  </span>
+                  {hasPaired && pairedBadgeLabel && (
+                    <span
+                      className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 shadow-xs"
+                      style={{ backgroundColor: pairedBadgeBg, color: pairedBadgeText }}
+                    >
+                      {pairedBadgeLabel}
+                    </span>
+                  )}
                 </div>
                 {hasPaired && settings.pairedDeviceId && (
                   <div className="text-[10px] opacity-55 font-mono truncate mt-0.5">
@@ -249,151 +262,123 @@ export const BleScaleModal: React.FC<BleScaleModalProps> = ({
           </div>
         </div>
 
-        {/* 实时称重 / 锁秤预览 */}
-        {(liveWeightKg !== null || latestPreview !== null) && (
-          <div className="t-card-muted p-3.5 space-y-2.5 tabular-nums">
-            <div className="flex items-baseline justify-between gap-2">
-              <div className="flex items-baseline gap-1">
-                <span
-                  className="text-3xl font-black leading-none"
-                  style={{ color: 'var(--t-protein)' }}
-                >
-                  {(latestPreview?.weightKg ?? liveWeightKg ?? 0).toFixed(2)}
-                </span>
-                <span className="text-xs font-bold opacity-60">kg</span>
-              </div>
-              {latestPreview && (
-                <button
-                  type="button"
-                  onClick={onSavePreview}
-                  className="px-3 py-1 rounded-full t-btn-accent text-xs font-bold active:scale-95 transition"
-                >
-                  记录
-                </button>
-              )}
+        {/* 实时称重跳动数字 */}
+        {liveWeightKg !== null && (
+          <div className="t-card-muted p-3.5 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-xs font-bold opacity-65">实时称重</span>
+            <div className="flex items-baseline gap-1">
+              <span
+                className="text-3xl font-black leading-none"
+                style={{ color: 'var(--t-protein)' }}
+              >
+                {liveWeightKg.toFixed(2)}
+              </span>
+              <span className="text-xs font-bold opacity-60">kg</span>
             </div>
-
-            {latestPreview && (
-              <div className="grid grid-cols-4 gap-1.5 text-center">
-                {[
-                  { k: 'BMI', v: latestPreview.bmi !== undefined ? `${latestPreview.bmi}` : '--' },
-                  {
-                    k: '体脂',
-                    v:
-                      latestPreview.bodyFatPct !== undefined
-                        ? `${latestPreview.bodyFatPct}%`
-                        : '--',
-                  },
-                  {
-                    k: '肌肉',
-                    v:
-                      latestPreview.musclePct !== undefined
-                        ? `${latestPreview.musclePct}%`
-                        : '--',
-                  },
-                  {
-                    k: '水分',
-                    v:
-                      latestPreview.waterPct !== undefined
-                        ? `${latestPreview.waterPct}%`
-                        : '--',
-                  },
-                ].map((m) => (
-                  <div key={m.k} className="t-card rounded-xl py-1.5 px-1">
-                    <div className="text-[9px] opacity-55">{m.k}</div>
-                    <div className="text-[11px] font-extrabold mt-0.5">{m.v}</div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
 
-        {/* 附近设备列表 */}
-        {displayDevices.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-bold opacity-60 px-0.5">
-              附近设备 ({displayDevices.length})
+        {/* 待分配数据 */}
+        <PendingScaleStrip
+          readings={pendingReadings}
+          onDelete={onDeletePendingReading}
+          onAssign={onAssignPendingReading}
+          compact
+        />
+
+        {/* 附近体脂秤（按品牌归类 + 醒目标记 + 绑定按钮） */}
+        {totalScaleCount > 0 ? (
+          <div className="space-y-2.5">
+            <div className="text-[11px] font-bold opacity-60 px-0.5 tabular-nums">
+              附近体脂秤 ({totalScaleCount})
             </div>
-            <div className="space-y-1.5">
-              {displayDevices.map((dev) => {
-                const isPaired = settings.pairedDeviceId === dev.deviceId;
-                const isAfu = isAfuWellandDeviceName(dev.name);
-                return (
-                  <button
-                    key={dev.deviceId}
-                    type="button"
-                    onClick={() => onSelectDevice(dev)}
-                    className="w-full t-card-muted px-3 py-2.5 flex items-center justify-between gap-2 text-left active:scale-[0.99] transition"
-                    style={isPaired ? { border: '1px solid var(--t-accent)' } : undefined}
+            {groupedDevices.map((group) => (
+              <div key={group.brand.brandKey} className="space-y-1.5">
+                <div className="flex items-center gap-1.5 px-0.5">
+                  <span
+                    className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-xs"
+                    style={{
+                      backgroundColor: group.brand.badgeBg,
+                      color: group.brand.badgeText,
+                    }}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold truncate">
-                          {dev.name || '未命名蓝牙设备'}
-                        </span>
-                        {isAfu && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full t-pill-soft shrink-0">
-                            AFU
+                    {group.brand.badgeLabel}
+                  </span>
+                  <span className="text-[10px] font-bold opacity-55 tabular-nums">
+                    {group.devices.length}
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {group.devices.map((dev) => {
+                    const isPaired = settings.pairedDeviceId === dev.deviceId;
+                    return (
+                      <div
+                        key={dev.deviceId}
+                        className="w-full t-card-muted px-3 py-2.5 flex items-center justify-between gap-2"
+                        style={
+                          isPaired
+                            ? { border: `1.5px solid ${group.brand.badgeBg}` }
+                            : undefined
+                        }
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-extrabold truncate">
+                              {dev.name || group.brand.badgeLabel}
+                            </span>
+                            <span
+                              className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: group.brand.badgeBg,
+                                color: group.brand.badgeText,
+                              }}
+                            >
+                              {group.brand.badgeLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 mt-0.5 text-[10px] opacity-55 tabular-nums">
+                            <span className="font-mono truncate">{dev.deviceId}</span>
+                            {dev.rssi !== undefined && (
+                              <span className="shrink-0">{dev.rssi} dBm</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {isPaired ? (
+                          <span
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--t-protein) 16%, transparent)',
+                              color: 'var(--t-protein)',
+                            }}
+                          >
+                            已绑定
                           </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSelectDevice(dev)}
+                            className="px-3 py-1 rounded-full t-btn-accent text-[11px] font-bold active:scale-95 transition shrink-0"
+                          >
+                            绑定
+                          </button>
                         )}
                       </div>
-                      <div className="text-[10px] opacity-50 font-mono truncate mt-0.5">
-                        {dev.deviceId}
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-bold opacity-60 tabular-nums shrink-0">
-                      {dev.rssi !== undefined ? `${dev.rssi} dBm` : '连接'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
+        ) : (
+          isScanning && (
+            <div className="t-card-muted px-3 py-4 text-center text-xs font-semibold opacity-60">
+              正在扫描附近体脂秤...
+            </div>
+          )
         )}
 
-        {/* 记录策略 */}
-        <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold">上秤记录方式</span>
-            <SegmentedControl<BleScaleRecordMode>
-              options={[
-                { value: 'confirm', label: '确认后记录' },
-                { value: 'auto', label: '自动记录' },
-              ]}
-              value={settings.recordMode}
-              onChange={(recordMode) => onUpdateSettings({ recordMode })}
-              surface="muted"
-              fullWidth={false}
-              radiusClass="rounded-full"
-              thumbRadiusClass="rounded-full"
-              className="p-0.5 gap-0.5"
-              itemClassName="px-2.5 py-1 text-[11px] font-bold"
-              inactiveClassName="opacity-65 hover:opacity-100"
-              ariaLabel="上秤记录方式"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold">自动上秤监听</span>
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ autoListen: !settings.autoListen })}
-              role="switch"
-              aria-checked={settings.autoListen}
-              className={`w-11 h-6 rounded-full p-0.5 transition flex items-center ${
-                settings.autoListen ? 'justify-end' : 'justify-start t-card-muted'
-              }`}
-              style={
-                settings.autoListen ? { backgroundColor: 'var(--t-accent)' } : undefined
-              }
-            >
-              <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
-            </button>
-          </div>
-        </div>
-
-        {/* 今日称重记录 */}
+        {/* 今日称重记录（本人） */}
         {todayScaleLogs.length > 0 && (
           <div className="space-y-1.5 pt-1">
             <div className="text-[11px] font-bold opacity-60 px-0.5 tabular-nums">

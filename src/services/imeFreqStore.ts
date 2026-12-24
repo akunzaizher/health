@@ -92,6 +92,44 @@ export function clearImeCandidateCache(): void {
   notify();
 }
 
+export function exportImeCandidateCache(): Record<string, { count: number; lastUsed: number }> {
+  const out: Record<string, { count: number; lastUsed: number }> = {};
+  for (const [k, v] of Object.entries(freqMap)) {
+    if (
+      v &&
+      typeof v.count === 'number' &&
+      Number.isFinite(v.count) &&
+      v.count > 0 &&
+      typeof v.lastUsed === 'number' &&
+      Number.isFinite(v.lastUsed)
+    ) {
+      out[k] = { count: Math.round(v.count), lastUsed: Math.round(v.lastUsed) };
+    }
+  }
+  return out;
+}
+
+export function importImeCandidateCache(raw: unknown): void {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const next: FreqMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k.trim() || !v || typeof v !== 'object') continue;
+    const rec = v as Record<string, unknown>;
+    if (
+      typeof rec.count === 'number' &&
+      Number.isFinite(rec.count) &&
+      rec.count > 0 &&
+      typeof rec.lastUsed === 'number' &&
+      Number.isFinite(rec.lastUsed)
+    ) {
+      next[k] = { count: Math.round(rec.count), lastUsed: Math.round(rec.lastUsed) };
+    }
+  }
+  freqMap = next;
+  persist();
+  notify();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

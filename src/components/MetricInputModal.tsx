@@ -14,6 +14,8 @@ export interface MetricFieldConfig {
   unit: string;
   mode: 'keypad' | 'slider';
   value?: number;
+  /** 当 value 为空时展示的原本栏位数值（如国标值/估算值），仅用于置灰显示 */
+  displayValue?: number;
   min: number;
   max: number;
   step: number;
@@ -26,6 +28,8 @@ export interface MetricFieldConfig {
   hideStepButtons?: boolean;
   /** 隐藏左下角“已填：xx / 默认：xx”汇总文案 */
   hideFooterSummary?: boolean;
+  /** 隐藏右上角清除按钮 */
+  hideClearButton?: boolean;
 }
 
 interface MetricInputModalProps {
@@ -68,7 +72,8 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
       setSliderVal(round1(init));
       setIsDragging(false);
     } else {
-      setText(config.value !== undefined ? String(config.value) : '');
+      const seedNum = config.value !== undefined ? config.value : config.displayValue;
+      setText(seedNum !== undefined ? String(seedNum) : '');
       setIsFresh(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -106,7 +111,11 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
     }
 
     if (k === 'back') {
-      setIsFresh(false);
+      if (isFresh) {
+        setText('');
+        setIsFresh(false);
+        return;
+      }
       setText((prev) => prev.slice(0, -1));
       return;
     }
@@ -161,6 +170,11 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
     if (isSlider) {
       const clamped = round1(Math.min(config.max, Math.max(config.min, sliderVal)));
       onConfirm(clamped);
+      onClose();
+      return;
+    }
+
+    if (!isSlider && isFresh) {
       onClose();
       return;
     }
@@ -232,7 +246,7 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
             {config.min}–{config.max} {config.unit}
           </span>
         </span>
-        {config.optional && config.value !== undefined && (
+        {config.optional && !config.hideClearButton && config.value !== undefined && (
           <button
             type="button"
             onClick={() => {
@@ -391,10 +405,10 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
                 <div className="flex items-baseline gap-1 min-w-0">
                   <span
                     className={`text-3xl font-black tracking-tight leading-none ${
-                      text ? '' : 'opacity-35'
+                      isFresh || !text ? 'opacity-35' : ''
                     }`}
                   >
-                    {text || (config.recommendedValue !== undefined ? String(config.recommendedValue) : '0')}
+                    {text}
                   </span>
                   <span
                     className="inline-block w-0.5 h-6 rounded-full animate-pulse ml-0.5 self-center"
@@ -404,43 +418,23 @@ export const MetricInputModal: React.FC<MetricInputModalProps> = ({
                 <span className="text-xs font-bold opacity-60 shrink-0">{config.unit}</span>
               </div>
 
-              {/* 步进微调 + 推荐参考胶囊（按字段配置按需展示） */}
-              {(!config.hideStepButtons || config.recommendedValue !== undefined) && (
-                <div className="flex items-center justify-between gap-1.5 tabular-nums">
-                  {!config.hideStepButtons ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => nudgeKeypad(-config.step)}
-                        className="px-2.5 py-1 rounded-xl t-card text-[11px] font-bold active:scale-95 transition"
-                      >
-                        -{config.step}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => nudgeKeypad(config.step)}
-                        className="px-2.5 py-1 rounded-xl t-card text-[11px] font-bold active:scale-95 transition"
-                      >
-                        +{config.step}
-                      </button>
-                    </div>
-                  ) : (
-                    <div />
-                  )}
-
-                  {config.recommendedValue !== undefined && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setText(String(config.recommendedValue));
-                        setIsFresh(false);
-                        setErrorMsg(null);
-                      }}
-                      className="px-2.5 py-1 rounded-xl t-pill-soft text-[11px] font-bold active:scale-95 transition"
-                    >
-                      参考 {config.recommendedValue} {config.unit}
-                    </button>
-                  )}
+              {/* 步进微调 */}
+              {!config.hideStepButtons && (
+                <div className="flex items-center gap-1.5 tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => nudgeKeypad(-config.step)}
+                    className="px-2.5 py-1 rounded-xl t-card text-[11px] font-bold active:scale-95 transition"
+                  >
+                    -{config.step}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeKeypad(config.step)}
+                    className="px-2.5 py-1 rounded-xl t-card text-[11px] font-bold active:scale-95 transition"
+                  >
+                    +{config.step}
+                  </button>
                 </div>
               )}
             </div>

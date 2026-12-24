@@ -1,4 +1,22 @@
 import test from 'node:test';
+import {
+  clampVsyncDtSec,
+  normalizeRefreshRateHz,
+} from '../src/services/vsyncScheduler';
+
+test('normalizeRefreshRateHz and clampVsyncDtSec snap to display rates and clamp physics dt', () => {
+  assert.equal(normalizeRefreshRateHz(59.9), 60);
+  assert.equal(normalizeRefreshRateHz(89.5), 90);
+  assert.equal(normalizeRefreshRateHz(119.8), 120);
+  assert.equal(normalizeRefreshRateHz(143.9), 144);
+  assert.equal(normalizeRefreshRateHz(Number.NaN), 60);
+
+  const fallbackDt = clampVsyncDtSec(0);
+  assert.ok(fallbackDt >= 0.002 && fallbackDt <= 0.032);
+  assert.equal(clampVsyncDtSec(1), 0.002);
+  assert.equal(clampVsyncDtSec(100), 0.032);
+  assert.equal(clampVsyncDtSec(8.33), 0.00833);
+});
 import assert from 'node:assert/strict';
 import { stepElasticGesture } from '../src/utils/elasticScrollMath';
 import {
@@ -7,6 +25,10 @@ import {
   resolveVerticalTouchEnd,
   shouldEndPrimaryTouch,
 } from '../src/utils/touchTracking';
+import {
+  buildFavoriteIndexedList,
+  stepFoodLibrarySection,
+} from '../src/utils/foodLibraryIndex';
 
 test('continuous drag past top edge reverses smoothly into normal scroll and all the way to bottom without lifting finger', () => {
   const maxScroll = 600;
@@ -123,4 +145,37 @@ test('vertical touch tracking relays seamlessly to remaining finger when primary
     resolveVerticalTouchEnd({ touches: [], changedTouches: [f2] }, 2),
     { kind: 'end' }
   );
+});
+
+test('stepFoodLibrarySection cycles circularly across level-1 sections', () => {
+  assert.equal(stepFoodLibrarySection('门店精选', -1), '常规食品');
+  assert.equal(stepFoodLibrarySection('门店精选', 1), '品牌好物');
+  assert.equal(stepFoodLibrarySection('品牌好物', -1), '门店精选');
+  assert.equal(stepFoodLibrarySection('品牌好物', 1), '常规食品');
+  assert.equal(stepFoodLibrarySection('常规食品', -1), '品牌好物');
+  assert.equal(stepFoodLibrarySection('常规食品', 1), '门店精选');
+});
+
+test('buildFavoriteIndexedList with alreadySorted preserves exact order and matches default output', () => {
+  const preSorted = [
+    { id: '1', name: '苹果', fav: false },
+    { id: '2', name: '西瓜', fav: true },
+    { id: '3', name: '香蕉', fav: false },
+    { id: '4', name: '鸭梨', fav: true },
+  ];
+  const mDefault = buildFavoriteIndexedList(preSorted, {
+    getSortName: (x) => x.name,
+    isFavorite: (x) => x.fav,
+  });
+  const mFast = buildFavoriteIndexedList(preSorted, {
+    getSortName: (x) => x.name,
+    isFavorite: (x) => x.fav,
+    alreadySorted: true,
+  });
+  assert.deepEqual(
+    mFast.rows.map((r) => ({ k: r.sectionKey, s: r.isSectionStart, id: r.item.id })),
+    mDefault.rows.map((r) => ({ k: r.sectionKey, s: r.isSectionStart, id: r.item.id }))
+  );
+  assert.deepEqual(Array.from(mFast.availableKeys), Array.from(mDefault.availableKeys));
+  assert.equal(mFast.favoriteCount, 2);
 });

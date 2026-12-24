@@ -24,12 +24,14 @@ export interface LayoutHomeProps {
   targets: DailyTargets;
   lateNightAdvice: MonthlyLateNightAdvice;
   customCupMl: number;
+  quickWaterStepMl: number;
   recommendedSteps: number;
   dayFoods: FoodLogEntry[];
   dayExercises: ExerciseLogEntry[];
   dayMetric: DailyBodyMetric;
   pendingSleep?: PendingSleepSession | null;
   onChangeWaterDelta: (delta: number) => void;
+  onOpenQuickWaterStep: () => void;
   onOpenWaterModal: () => void;
   onOpenSleepModal: () => void;
   onOpenSleepModalTab: (tab?: SleepPanelTab) => void;

@@ -142,6 +142,7 @@ const InfiniteWheelColumn: React.FC<InfiniteWheelColumnProps> = ({
         style={{
           WebkitOverflowScrolling: 'touch',
           overscrollBehavior: 'contain',
+          willChange: 'scroll-position',
           maskImage:
             'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 18%, #000 38%, #000 62%, rgba(0,0,0,0.45) 82%, transparent 100%)',
           WebkitMaskImage:

@@ -20,6 +20,7 @@ import { CATALOG_DRINKS_DAIRY_2000 } from './catalogDrinksDairy2000';
 import { CATALOG_EXPANSION_2000B } from './catalogExpansion2000b';
 import { CATALOG_NATURAL_FOODS_2000 } from './catalogNaturalFoods2000';
 import { CATALOG_STORES_2000 } from './catalogStores2000';
+import { CATALOG_WATERS_BEVERAGES } from './catalogWatersBeverages';
 import { GLOBAL_MEALS_EXTRA } from './globalMealsCatalog';
 import { SNACK_CATALOG } from './snackCatalog';
 import { WORLD_FOODS_EXPANDED } from './worldFoodsExpanded';
@@ -628,6 +629,9 @@ export const BUILTIN_FOOD_DB: FoodItem[] = [
 
   // ================= 国内连锁/国货深度核心库（全量 32,000+ 联网与全球扩充数据已迁至 public/food-data/ 静态分片按需加载） =================
   ...CATALOG_CN_DEEP_10K,
+
+  // ================= 官方饮用水与瓶装水品牌库 =================
+  ...CATALOG_WATERS_BEVERAGES,
 ];
 
 /** 内置同步核心食品库别名（与 BUILTIN_FOOD_DB 指向同一 2,296 条高频核心库） */
@@ -650,11 +654,31 @@ export function isFoodItemSnack(
 }
 
 /**
+ * 判断条目是否为饮品（饮料及液态乳/植物奶饮品，不含奶酪/黄油/希腊酸奶/奶油等固态或调味乳制品）。
+ * 饮品归入「记录饮水」模块，并在「记录餐食」搜索与默认推荐中排除。
+ */
+export function isBeverageFoodItem(item: FoodItem): boolean {
+  const sub = getFoodSubCategory(item);
+  if (sub === '饮料') return true;
+  if (sub !== '乳品') return false;
+  const name = item.name;
+  const hint = item.servingHint ?? '';
+  if (/稀奶油|淡奶油|鲜奶油|炼乳|奶精|咖啡伴侣|奶粉|蛋白粉|奶酪|(?<!去)芝士(?!奶盖)|干酪|乳酪|黄油|奶片|奶贝|凝固|老酸奶|酸奶杯|希腊酸奶|酸奶块|冻干|酸奶油|布丁|双皮奶/.test(name)) {
+    return false;
+  }
+  if (/(?:ml|毫升)/i.test(hint)) return true;
+  if (/\d\s*(?:g|克)(?![a-z])/i.test(hint)) return false;
+  return /牛奶|鲜奶|牛乳|纯奶|发酵乳|酪乳|豆浆|豆奶|燕麦奶|椰奶|杏仁奶|核桃乳|核桃露|杏仁露|巴旦木露|椰乳|养乐多|乳酸菌|益力多|奶昔|乳饮|奶$|乳$|露$/.test(
+    name.replace(/[（(][^）)]*[）)]$/, '').trim()
+  );
+}
+
+/**
  * 餐次可检索食品池：
- * 早餐 / 午餐 / 晚餐 / 宵夜均支持全库检索（包含零食与冰品），记录零食时自动携带 isSnack 标记。
+ * 早餐 / 午餐 / 晚餐 / 宵夜开放全部非饮品食物（含零食与冰品），饮品统一归入记录饮水。
  */
 export function getFoodPoolForMeal(mealType: MealType, customFoods: FoodItem[]): FoodItem[] {
-  const all = [...customFoods, ...BUILTIN_FOOD_DB];
+  const all = [...customFoods, ...BUILTIN_FOOD_DB].filter((item) => !isBeverageFoodItem(item));
   if (mealType === 'snack') {
     return all.filter((item) => isFoodItemSnack(item));
   }
@@ -681,9 +705,6 @@ function shuffleArray<T>(arr: T[]): T[] {
 const CURATED_MEAL_RECOMMENDATION_IDS: Record<MealType, readonly string[]> = {
   breakfast: [
     'egg-boiled',
-    'milk-pure',
-    'milk-skim',
-    'soy-milk-unsweet',
     'whole-wheat-toast',
     'oats',
     'cn-baozi',
@@ -709,7 +730,6 @@ const CURATED_MEAL_RECOMMENDATION_IDS: Record<MealType, readonly string[]> = {
     'bagel',
     'us-club-sandwich',
     'greek-yogurt',
-    'americano-breakfast',
     'banana',
     'jp-onigiri',
     'uk-porridge',
@@ -802,8 +822,6 @@ const CURATED_MEAL_RECOMMENDATION_IDS: Record<MealType, readonly string[]> = {
     'jp-onigiri',
     'kr-sundubu',
     'kr-tteokbokki',
-    'milk-skim',
-    'milk-pure',
     'greek-yogurt',
     'egg-boiled',
     'ing-tremella-soup',
@@ -829,8 +847,6 @@ const CURATED_MEAL_RECOMMENDATION_IDS: Record<MealType, readonly string[]> = {
     'snack-dried-fruit',
     'snack-pastries-cakes',
     'snack-gummy-popcorn',
-    'snack-genki-sparkling',
-    'snack-cola',
     'e2-nut-pistachio',
     'e2-nut-pecan',
     'e2-nut-chestnut',
@@ -909,8 +925,10 @@ export function getDynamicMealSuggestions(
         defaultServingG: top.latest.grams,
         isSnack: mealType === 'snack' || Boolean(top.latest.isSnack),
       };
-      result.push({ item: favItem, isFrequent: true });
-      usedNames.add(favItem.name.toLowerCase());
+      if (!isBeverageFoodItem(favItem)) {
+        result.push({ item: favItem, isFrequent: true });
+        usedNames.add(favItem.name.toLowerCase());
+      }
     }
   }
 
@@ -1039,7 +1057,7 @@ export function resolveFoodGi(item: FoodItem, flavor?: FoodFlavorVariant | null)
 export const FOOD_LIBRARY_SECTIONS: FoodLibrarySection[] = [
   '门店精选',
   '品牌好物',
-  '常规食饮',
+  '常规食品',
 ];
 
 /** 全库商品与食材 13 项细化品类（不含快餐） */
@@ -1305,6 +1323,16 @@ const BRAND_ALIAS_MAP: Record<string, string> = {
   'simple truth': 'Kroger',
   hacendado: 'Mercadona',
   dmbio: 'dm',
+  ganten: '百岁山',
+  cestbon: '怡宝',
+  "c'estbon": '怡宝',
+  evian: '依云',
+  voss: '芙丝',
+  sanpellegrino: '圣培露',
+  'san pellegrino': '圣培露',
+  'acqua panna': '普娜',
+  nongfu: '农夫山泉',
+  'nongfu spring': '农夫山泉',
 };
 
 const CHAIN_RESTAURANT_BRANDS = new Set([
@@ -1616,7 +1644,7 @@ export function resolveFoodEntityKind(
 }
 
 /**
- * 返回食品在食品库中的一级分组：门店精选 / 品牌好物 / 常规食饮
+ * 返回食品在食品库中的一级分组：门店精选 / 品牌好物 / 常规食品
  */
 export function getFoodLibrarySection(
   item: Pick<FoodItem, 'brand' | 'brandKind' | 'name'>
@@ -1624,7 +1652,7 @@ export function getFoodLibrarySection(
   const kind = resolveFoodEntityKind(item);
   if (kind === 'store') return '门店精选';
   if (kind === 'brand') return '品牌好物';
-  return '常规食饮';
+  return '常规食品';
 }
 
 /**
@@ -1946,7 +1974,7 @@ function stripTrailingSpec(name: string): string {
 
 /** 名称以饮品/液态乳品词结尾（如「巧克力牛奶」「燕麦曲奇拿铁」）——中文品名以词尾为本体 */
 const DRINK_TAIL_RE =
-  /(?:奶|牛乳|羊乳|豆浆|米浆|核桃乳|核桃露|杏仁露|巴旦木露|椰汁|发酵乳|乳酸菌|乳饮料|乳饮品|奶昔|乳茶|烤奶|拿铁|摩卡|美式|咖啡|卡布奇诺|玛奇朵|热巧克力|热可可|可可饮|饮料|饮品|果汁|汁|茶|汽水|可乐|苏打水|气泡水|矿泉水|饮用水|电解质水|汤力水|酸梅汤|啤酒|酒|养乐多|开菲尔|甘露|纤体瓶)$/;
+  /(?:奶|牛乳|羊乳|豆浆|米浆|核桃乳|核桃露|杏仁露|巴旦木露|椰汁|发酵乳|乳酸菌|乳饮料|乳饮品|奶昔|乳茶|烤奶|拿铁|摩卡|美式|咖啡|卡布奇诺|玛奇朵|热巧克力|热可可|可可饮|饮料|饮品|果汁|汁|茶|汽水|可乐|苏打水|气泡水|矿泉水|纯净水|天然水|白开水|凉白开|温开水|冰水|熟水|山泉水|蒸馏水|泉水|喝开水|神纤水|饮用水|电解质水|汤力水|酸梅汤|啤酒|酒|养乐多|开菲尔|甘露|纤体瓶)$/;
 /** 饮品词 + 口味后缀（如「牛奶奶昔荷兰巧克力味」） */
 const DRINK_FLAVOR_TAIL_RE =
   /(?:奶昔|牛奶|酸奶(?!油)|豆奶|豆浆|饮料|饮品|奶茶|咖啡|拿铁|茶|汽水|发酵乳)[\u4e00-\u9fa5]{0,6}味$/;
@@ -2017,6 +2045,23 @@ const PURE_DRINK_BRANDS = new Set([
   '隅田川',
   '永璞',
   '阳光',
+  '百岁山',
+  '景田',
+  '昆仑山',
+  '依云',
+  '纯悦',
+  '冰露',
+  '恒大冰泉',
+  '名仁',
+  '圣培露',
+  '普娜',
+  '芙丝',
+  '泉阳泉',
+  '润田',
+  '天地精华',
+  '巴黎水',
+  '娃哈哈',
+  '椰树',
 ]);
 /** 糖果/巧克力/膨化/饼干/坚果等零食核心品牌（高热量条目即便含「牛奶」「酸奶」「可乐」「拿铁」「绿茶」「芝士」等口味词，本体仍是零食） */
 const CONFECTIONERY_SNACK_BRANDS = new Set([
@@ -2233,7 +2278,7 @@ export function getFoodSubCategory(item: FoodItem): FoodSubCategory {
         /酒|威士忌|伏特加|朗姆|白兰地|浓缩|速溶|三合一|预混|奶茶溶|(?:热可可|热巧克力).*(?:粉|预拌|速溶|冲调|冲泡)/.test(
           core
         )) &&
-      (/可乐|雪碧|芬达|七喜|美年达|激浪|汽水|气泡水|苏打水|汤力水|酸梅汤|矿泉水|纯净水|冰露|茶饮|冰茶|奶茶|果茶|轻乳茶|烤奶|柠檬茶|柠檬水|C\.C柠檬|咖啡|冰美式|热美式|美式咖啡|黑咖啡|拿铁|摩卡|卡布奇诺|玛奇朵|馥芮白|澳瑞白|星冰乐|伯牙绝弦|桂馥兰香|花田乌龙|万里木兰|青青糯山|多肉葡萄|多肉芒芒|多肉桃桃|杨枝甘露|甘露|纤体瓶|鲜萃轻轻|东方树叶|纯喫茶|乌龙茶|绿茶|红茶|白茶|花茶|花草茶|茉莉花茶|茉莉蜜茶|普洱|冰红茶|凉茶|王老吉|加多宝|电解质水|脉动|红牛|东鹏|魔爪|佳得乐|宝矿力|椰子水|椰汁|橙汁|桃汁|苹果汁|葡萄汁|芒果汁|西柚汁|蔓越莓汁|蓝莓汁|石榴汁|樱桃汁|柠檬汁|青柠汁|番茄汁|胡萝卜汁|菠萝汁|梨汁|西瓜汁|百香果汁|果蔬汁|蔬果汁|果汁|果饮|果昔|气泡饮|苹果醋|啤酒|微醺|微醉|强零|高球|高杯|葡萄酒|白酒|清酒|米酒|果酒|梅酒|酒饮|饮品|饮料|解茶|胶原蛋白肽饮|抹茶粉冲泡|热巧克力|热可可|可可饮/.test(
+      (/可乐|雪碧|芬达|七喜|美年达|激浪|汽水|气泡水|苏打水|汤力水|酸梅汤|矿泉水|纯净水|冰露|白开水|凉白开|温开水|冰水|开水|天然水|山泉水|熟水|饮用水|蒸馏水|泉水|长白雪|涵养泉|喝开水|神纤水|大麦茶|菊花茶|蜂蜜水|淡盐水|茶饮|冰茶|奶茶|果茶|轻乳茶|烤奶|柠檬茶|柠檬水|C\.C柠檬|咖啡|冰美式|热美式|美式咖啡|黑咖啡|拿铁|摩卡|卡布奇诺|玛奇朵|馥芮白|澳瑞白|星冰乐|伯牙绝弦|桂馥兰香|花田乌龙|万里木兰|青青糯山|多肉葡萄|多肉芒芒|多肉桃桃|杨枝甘露|甘露|纤体瓶|鲜萃轻轻|东方树叶|纯喫茶|乌龙茶|绿茶|红茶|白茶|花茶|花草茶|茉莉花茶|茉莉蜜茶|普洱|冰红茶|凉茶|王老吉|加多宝|电解质水|脉动|红牛|东鹏|魔爪|佳得乐|宝矿力|椰子水|椰汁|橙汁|桃汁|苹果汁|葡萄汁|芒果汁|西柚汁|蔓越莓汁|蓝莓汁|石榴汁|樱桃汁|柠檬汁|青柠汁|番茄汁|胡萝卜汁|菠萝汁|梨汁|西瓜汁|百香果汁|果蔬汁|蔬果汁|果汁|果饮|果昔|气泡饮|苹果醋|啤酒|微醺|微醉|强零|高球|高杯|葡萄酒|白酒|清酒|米酒|果酒|梅酒|酒饮|饮品|饮料|解茶|胶原蛋白肽饮|抹茶粉冲泡|热巧克力|热可可|可可饮/.test(
         core
       ) ||
         /(?:汁|冰茶|饮品|饮料|果昔)$/.test(core)) &&

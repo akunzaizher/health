@@ -30,6 +30,10 @@
   input[type="range"] {
     accent-color: var(--t-accent);
   }
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
 }
 
 .safe-top {
@@ -77,19 +81,20 @@
   background-position: center;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-  transition: color 0.25s ease, background-color 0.3s ease;
+  transition: color 0.22s ease, background-color 0.25s ease;
 }
 
-/* 顶部液态玻璃栏（独立 GPU 合成层，滚动内容穿过顶栏时实时呈现光学磨砂折射且不掉帧） */
+/* 顶部液态玻璃栏（独立 GPU 合成层，适中模糊半径兼顾光学磨砂与高刷满帧） */
 .t-header {
   background-color: var(--t-header-bg);
   background-image: var(--t-glass-sheen);
   border-color: var(--t-border);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(165%);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
   transform: translate3d(0, 0, 0);
-  box-shadow: inset 0 -1px 0 var(--t-border), 0 4px 18px rgba(0, 0, 0, 0.04);
+  will-change: transform;
+  contain: layout style;
+  box-shadow: inset 0 -1px 0 var(--t-border), 0 4px 14px rgba(0, 0, 0, 0.04);
 }
 
 /* 悬浮/贴边导航液态玻璃（独立 GPU 合成层，固定铬条保持光学磨砂） */
@@ -97,9 +102,11 @@
   background-color: var(--t-nav-bg);
   background-image: var(--t-glass-sheen);
   border-color: var(--t-border);
-  backdrop-filter: blur(22px) saturate(190%);
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(14px) saturate(170%);
+  -webkit-backdrop-filter: blur(14px) saturate(170%);
   transform: translate3d(0, 0, 0);
+  will-change: transform;
+  contain: layout style;
   box-shadow: var(--t-glass-rim), var(--t-shadow);
 }
 
@@ -126,7 +133,6 @@
 .t-modal-backdrop {
   background-color: var(--t-backdrop-bg, rgba(15, 22, 34, 0.28));
   overscroll-behavior: none;
-  animation: glass-backdrop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .t-modal-glass {
@@ -136,7 +142,6 @@
   box-shadow: var(--t-glass-rim), 0 -4px 24px rgba(10, 16, 30, 0.10), 0 24px 64px rgba(10, 16, 30, 0.24);
   overscroll-behavior: none;
   color: var(--t-text-primary);
-  animation: glass-sheet-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 主强调液态玻璃胶囊按钮（顶部液态高光折射斜角） */
@@ -229,6 +234,7 @@
   background-image: var(--t-pill-sheen);
   color: var(--t-accent-soft-text);
   border: 1px solid color-mix(in srgb, var(--t-accent) 36%, var(--t-border));
+  border-radius: var(--t-radius);
   box-shadow: var(--t-pill-rim);
 }
 
@@ -356,6 +362,19 @@
     font-weight: 800;
     letter-spacing: 0.01em;
   }
+}
+
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -876,7 +895,56 @@
   .nav-tap-zen-inkwash,
   .nav-tap-zen-stroke,
   .nav-swipe-zen-mist-r,
-  .nav-swipe-zen-mist-l {
+  .nav-swipe-zen-mist-l,
+  .vl-water-bump,
+  .vl-undo-in {
     animation: none !important;
   }
+}
+
+@keyframes vl-water-bump {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.9);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.96);
+  }
+}
+
+@keyframes vl-undo-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.vl-water-bump {
+  animation: vl-water-bump 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.vl-undo-in {
+  animation: vl-undo-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.vl-subpage-surface {
+  background-color: var(--t-modal-bg);
+  background-image: var(--t-glass-sheen);
+  isolation: isolate;
+}
+
+.vl-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }

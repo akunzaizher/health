@@ -8,6 +8,7 @@ import type {
   StoolColor,
   StoolForm,
   UrineColorLevel,
+  UrineLogEntry,
   UrineSymptom,
 } from '../types/health';
 import { getNationalDailyTargets } from '../data/countries';
@@ -169,6 +170,153 @@ export const URINE_SYMPTOM_META: Record<UrineSymptom, { label: string; isRedFlag
   dysuria: { label: '尿痛', isRedFlag: true },
   hematuria: { label: '血尿', isRedFlag: true },
 };
+
+const VALID_URINE_SYMPTOMS = new Set<UrineSymptom>(['foamy', 'dysuria', 'hematuria']);
+
+export function normalizeUrineLogs(raw: unknown): UrineLogEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: UrineLogEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
+    const time = typeof obj.time === 'string' && /^\d{2}:\d{2}$/.test(obj.time.trim())
+      ? obj.time.trim()
+      : '';
+    const lvlNum = Number(obj.colorLevel);
+    if (!id || !time || !Number.isInteger(lvlNum) || lvlNum < 1 || lvlNum > 8) continue;
+    const rawSyms = Array.isArray(obj.symptoms)
+      ? Array.from(
+          new Set(
+            obj.symptoms.filter(
+              (s): s is UrineSymptom =>
+                typeof s === 'string' && VALID_URINE_SYMPTOMS.has(s as UrineSymptom)
+            )
+          )
+        )
+      : [];
+    out.push({
+      id,
+      time,
+      colorLevel: lvlNum as UrineColorLevel,
+      ...(rawSyms.length > 0 ? { symptoms: rawSyms } : {}),
+    });
+  }
+  out.sort((a, b) => a.time.localeCompare(b.time));
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * 根据单次排尿明细生成兼容旧字段的汇总指标：
+ * urinationCount = 明细总数；urineColorLevel = 最新一次色级；urineSymptoms = 当日症状并集。
+ */
+export function summarizeUrineLogs(logs: UrineLogEntry[]): {
+  urinationCount: number;
+  urineColorLevel?: UrineColorLevel;
+  urineSymptoms?: UrineSymptom[];
+} {
+  if (logs.length === 0) {
+    return {
+      urinationCount: 0,
+      urineColorLevel: undefined,
+      urineSymptoms: undefined,
+    };
+  }
+  const sorted = [...logs].sort((a, b) => a.time.localeCompare(b.time));
+  const latest = sorted[sorted.length - 1];
+  const symSet = new Set<UrineSymptom>();
+  for (const entry of sorted) {
+    for (const sym of entry.symptoms ?? []) {
+      symSet.add(sym);
+    }
+  }
+  const urineSymptoms = Array.from(symSet);
+  return {
+    urinationCount: sorted.length,
+    urineColorLevel: latest.colorLevel,
+    urineSymptoms: urineSymptoms.length > 0 ? urineSymptoms : undefined,
+  };
+}
+
+const HH_MM_TIME_RE = /^(\d{1,2}):(\d{1,2})$/;
+
+function normalizeToiletTime(raw: string, fallback: string): string {
+  const m = typeof raw === 'string' ? raw.trim().match(HH_MM_TIME_RE) : null;
+  if (!m) return fallback;
+  const hh = Math.min(23, Math.max(0, Number(m[1])));
+  const mm = Math.min(59, Math.max(0, Number(m[2])));
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function updateUrineLogTime(
+  metric: DailyBodyMetric,
+  entryId: string,
+  nextTime: string
+): DailyBodyMetric {
+  const existing = metric.urineLogs ?? [];
+  const target = existing.find((entry) => entry.id === entryId);
+  if (!target) return metric;
+  const safeTime = normalizeToiletTime(nextTime, target.time);
+  const nextLogs = existing
+    .map((entry) => (entry.id === entryId ? { ...entry, time: safeTime } : entry))
+    .sort((a, b) => a.time.localeCompare(b.time));
+  const summary = summarizeUrineLogs(nextLogs);
+  return {
+    ...metric,
+    urineLogs: nextLogs,
+    urinationCount: summary.urinationCount,
+    urineColorLevel: summary.urineColorLevel,
+    urineSymptoms: summary.urineSymptoms,
+  };
+}
+
+export function updateBowelLogTime(
+  metric: DailyBodyMetric,
+  entryId: string,
+  nextTime: string
+): DailyBodyMetric {
+  const existing = metric.bowelLogs ?? [];
+  const target = existing.find((entry) => entry.id === entryId);
+  if (!target) return metric;
+  const safeTime = normalizeToiletTime(nextTime, target.time);
+  const nextLogs = existing
+    .map((entry) => (entry.id === entryId ? { ...entry, time: safeTime } : entry))
+    .sort((a, b) => a.time.localeCompare(b.time));
+  return {
+    ...metric,
+    bowelLogs: nextLogs,
+  };
+}
+
+function getEffectiveUrineSnapshot(metric?: DailyBodyMetric): {
+  count: number;
+  latestColor?: UrineColorLevel;
+  maxColor?: UrineColorLevel;
+  symptoms: UrineSymptom[];
+} {
+  const logs = metric?.urineLogs;
+  if (logs && logs.length > 0) {
+    const sorted = [...logs].sort((a, b) => a.time.localeCompare(b.time));
+    let maxColor: UrineColorLevel | undefined;
+    const symSet = new Set<UrineSymptom>();
+    for (const e of sorted) {
+      if (maxColor === undefined || e.colorLevel > maxColor) maxColor = e.colorLevel;
+      for (const s of e.symptoms ?? []) symSet.add(s);
+    }
+    return {
+      count: sorted.length,
+      latestColor: sorted[sorted.length - 1].colorLevel,
+      maxColor,
+      symptoms: Array.from(symSet),
+    };
+  }
+  return {
+    count: metric?.urinationCount ?? 0,
+    latestColor: metric?.urineColorLevel,
+    maxColor: metric?.urineColorLevel,
+    symptoms: metric?.urineSymptoms ?? [],
+  };
+}
 
 export interface ClinicalRedFlagReport {
   hasRedFlag: boolean;
@@ -351,8 +499,9 @@ export function detectClinicalRedFlags(params: {
   const { selectedDate, bodyMetrics, recentFoods = [] } = params;
   const today = bodyMetrics[selectedDate];
   const bowelLogs = today?.bowelLogs ?? [];
-  const urineSymptoms = today?.urineSymptoms ?? [];
-  const urineColor = today?.urineColorLevel;
+  const urineSnap = getEffectiveUrineSnapshot(today);
+  const urineSymptoms = urineSnap.symptoms;
+  const urineColor = urineSnap.maxColor;
 
   const reasons: string[] = [];
   const checklist = new Set<string>();
@@ -452,9 +601,10 @@ export function assessToiletAndDietHealth(params: {
   const { countryCode, gender, age, selectedDate, bodyMetrics, dayFoods, prevDayFoods } = params;
   const todayMetric = bodyMetrics[selectedDate];
   const bowelLogs = todayMetric?.bowelLogs ?? [];
-  const urinationCount = todayMetric?.urinationCount ?? 0;
-  const urineColor = todayMetric?.urineColorLevel;
-  const urineSymptoms = todayMetric?.urineSymptoms ?? [];
+  const urineSnap = getEffectiveUrineSnapshot(todayMetric);
+  const urinationCount = urineSnap.count;
+  const urineColor = urineSnap.maxColor;
+  const urineSymptoms = urineSnap.symptoms;
   const waterMl = todayMetric?.waterMl ?? 0;
   const rec = getToiletDailyRecommendation(countryCode, age, selectedDate, bodyMetrics);
   const nationalTargets = getNationalDailyTargets(countryCode, gender, age);

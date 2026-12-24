@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useModalBackLayer } from '../utils/modalBackStack';
 import {
@@ -6,11 +6,13 @@ import {
   computeSheetDragOffset,
   computeSheetExitDurationMs,
   getSheetDismissLineOffset,
+  isValidBackdropTap,
   shouldCommitPullDownClose,
 } from '../utils/sheetGestureMath';
 import {
   attachGestureInterruptGuards,
   findTouchById,
+  installBackdropGhostClickShield,
   shouldEndPrimaryTouch,
 } from '../utils/touchTracking';
 
@@ -152,8 +154,39 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
   const closingRef = useRef(false);
   const exitTimerRef = useRef<number | null>(null);
   const nudgeTimerRef = useRef<number | null>(null);
+  const enterSheetAnimRef = useRef<Animation | null>(null);
+  const enterBackdropAnimRef = useRef<Animation | null>(null);
+  const nudgeAnimRef = useRef<Animation | null>(null);
+  const activeSheetAnimRef = useRef<Animation | null>(null);
+  const activeBackdropAnimRef = useRef<Animation | null>(null);
   const suppressBackdropClickUntilRef = useRef(0);
-  const backdropPointerDownRef = useRef(false);
+  const backdropPointerDownRef = useRef<{ active: boolean; x: number; y: number }>({
+    active: false,
+    x: 0,
+    y: 0,
+  });
+  const backdropTouchRef = useRef<{
+    active: boolean;
+    x: number;
+    y: number;
+    touchId: number | null;
+  }>({
+    active: false,
+    x: 0,
+    y: 0,
+    touchId: null,
+  });
+
+  const cancelEntranceAnimations = useCallback(() => {
+    if (enterSheetAnimRef.current) {
+      enterSheetAnimRef.current.cancel();
+      enterSheetAnimRef.current = null;
+    }
+    if (enterBackdropAnimRef.current) {
+      enterBackdropAnimRef.current.cancel();
+      enterBackdropAnimRef.current = null;
+    }
+  }, []);
 
   const clearExitTimers = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -164,45 +197,102 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
       window.clearTimeout(nudgeTimerRef.current);
       nudgeTimerRef.current = null;
     }
+    if (nudgeAnimRef.current) {
+      nudgeAnimRef.current.cancel();
+      nudgeAnimRef.current = null;
+    }
+    if (activeSheetAnimRef.current) {
+      activeSheetAnimRef.current.cancel();
+      activeSheetAnimRef.current = null;
+    }
+    if (activeBackdropAnimRef.current) {
+      activeBackdropAnimRef.current.cancel();
+      activeBackdropAnimRef.current = null;
+    }
   }, []);
 
   const triggerDirtyNudge = useCallback(() => {
     const sheet = sheetRef.current;
     if (!sheet || closingRef.current) return;
+    cancelEntranceAnimations();
     if (nudgeTimerRef.current !== null) {
       window.clearTimeout(nudgeTimerRef.current);
       nudgeTimerRef.current = null;
     }
-    sheet.classList.remove('vl-sheet-enter', 'vl-sheet-nudge');
-    sheet.style.animation = '';
-    void sheet.offsetWidth;
-    sheet.classList.add('vl-sheet-nudge');
+    if (nudgeAnimRef.current) {
+      nudgeAnimRef.current.cancel();
+      nudgeAnimRef.current = null;
+    }
+    sheet.classList.remove('vl-sheet-nudge');
+    if (typeof sheet.animate === 'function') {
+      try {
+        const anim = sheet.animate(
+          [
+            { transform: 'translate3d(0, 0, 0) scale(1)' },
+            { transform: 'translate3d(0, 9px, 0) scale(0.992)', offset: 0.32 },
+            { transform: 'translate3d(0, -2.5px, 0) scale(1.002)', offset: 0.68 },
+            { transform: 'translate3d(0, 0, 0) scale(1)' },
+          ],
+          { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+        nudgeAnimRef.current = anim;
+        anim.onfinish = () => {
+          if (nudgeAnimRef.current === anim) {
+            nudgeAnimRef.current = null;
+          }
+        };
+        return;
+      } catch {
+        // 回退 CSS 关键帧微弹
+      }
+    }
+    requestAnimationFrame(() => {
+      if (!closingRef.current) {
+        sheet.classList.add('vl-sheet-nudge');
+      }
+    });
     nudgeTimerRef.current = window.setTimeout(() => {
       nudgeTimerRef.current = null;
       sheet.classList.remove('vl-sheet-nudge');
-    }, 280);
-  }, []);
+    }, 300);
+  }, [cancelEntranceAnimations]);
 
   const commitAnimatedClose = useCallback(
     (direction: 'down' | 'fade', releaseVelocity = 0, fromOffset = 0) => {
       if (closingRef.current) return;
       closingRef.current = true;
-      clearExitTimers();
 
       const sheet = sheetRef.current;
       const backdrop = backdropRef.current;
       if (!sheet) {
+        clearExitTimers();
+        cancelEntranceAnimations();
         closingRef.current = false;
         onCloseRef.current();
         return;
       }
 
+      // 先在当前帧采集进场/拖拽过程中的实时 computed 样式，再取消进场动画，避免退场首帧跳变闪烁
+      const computedSheet = window.getComputedStyle(sheet);
+      const startSheetOpacity = Number.parseFloat(computedSheet.opacity);
+      const fromSheetOpacity = Number.isFinite(startSheetOpacity) ? startSheetOpacity : 1;
+      const computedBackdropOpacity = backdrop
+        ? Number.parseFloat(window.getComputedStyle(backdrop).opacity)
+        : 1;
+      const fromBackdropOpacity = Number.isFinite(computedBackdropOpacity)
+        ? computedBackdropOpacity
+        : 1;
+      const startTransform =
+        fromOffset > 0
+          ? `translate3d(0, ${fromOffset.toFixed(1)}px, 0)`
+          : computedSheet.transform && computedSheet.transform !== 'none'
+            ? computedSheet.transform
+            : 'translate3d(0, 0, 0)';
+
+      clearExitTimers();
+      cancelEntranceAnimations();
       delete sheet.dataset.sheetDragging;
-      sheet.classList.remove('vl-sheet-enter', 'vl-sheet-nudge');
-      sheet.style.animation = 'none';
-      if (backdrop) {
-        backdrop.style.animation = 'none';
-      }
+      // 退场期间保持蒙层继续接管指针事件直至卸载，避免延迟合成点击穿透到底层入口
 
       const prefersReduced =
         typeof window !== 'undefined' &&
@@ -217,47 +307,76 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
       const effectiveDir =
         direction === 'down' && isDesktopCenteredViewport() ? 'fade' : direction;
 
-      void sheet.offsetHeight;
-
-      if (effectiveDir === 'fade') {
-        const durMs = 165;
-        sheet.style.willChange = 'transform, opacity';
-        sheet.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${durMs}ms ease-out`;
-        sheet.style.transform = 'scale(0.95)';
-        sheet.style.opacity = '0';
-        if (backdrop) {
-          backdrop.style.transition = `opacity ${durMs}ms ease-out`;
-          backdrop.style.opacity = '0';
-        }
-        exitTimerRef.current = window.setTimeout(() => {
-          exitTimerRef.current = null;
-          closingRef.current = false;
-          onCloseRef.current();
-        }, durMs);
-        return;
+      sheet.classList.remove('vl-sheet-nudge');
+      sheet.style.animation = 'none';
+      sheet.style.transition = 'none';
+      sheet.style.transform = startTransform;
+      sheet.style.opacity = String(fromSheetOpacity);
+      sheet.style.willChange = 'transform, opacity';
+      if (backdrop) {
+        backdrop.style.animation = 'none';
+        backdrop.style.transition = 'none';
+        backdrop.style.opacity = String(fromBackdropOpacity);
       }
 
-      // 向下丝滑收回
-      const liveH = rect.height || 420;
-      const exitY = Math.max(liveH + 48, fromOffset + 220);
-      const remaining = Math.max(120, exitY - Math.max(0, fromOffset));
-      const durMs = computeSheetExitDurationMs(remaining, releaseVelocity);
+      let finalized = false;
+      const finishClose = () => {
+        if (finalized) return;
+        finalized = true;
+        if (exitTimerRef.current !== null) {
+          window.clearTimeout(exitTimerRef.current);
+          exitTimerRef.current = null;
+        }
+        closingRef.current = false;
+        onCloseRef.current();
+      };
 
-      sheet.style.willChange = 'transform, opacity';
-      sheet.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${Math.round(durMs * 0.85)}ms ease-out`;
-      sheet.style.transform = `translate3d(0, ${exitY.toFixed(0)}px, 0)`;
-      sheet.style.opacity = '0.92';
+      const durMs =
+        effectiveDir === 'fade'
+          ? 165
+          : computeSheetExitDurationMs(
+              Math.max(120, Math.max((rect.height || 420) + 48, fromOffset + 220) - Math.max(0, fromOffset)),
+              releaseVelocity
+            );
+      const endTransform =
+        effectiveDir === 'fade'
+          ? 'scale(0.95)'
+          : `translate3d(0, ${Math.max((rect.height || 420) + 48, fromOffset + 220).toFixed(0)}px, 0)`;
+
+      if (typeof sheet.animate === 'function') {
+        try {
+          const sAnim = sheet.animate(
+            [
+              { transform: startTransform, opacity: fromSheetOpacity },
+              { transform: endTransform, opacity: 0 },
+            ],
+            { duration: durMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+          );
+          activeSheetAnimRef.current = sAnim;
+          if (backdrop && typeof backdrop.animate === 'function') {
+            activeBackdropAnimRef.current = backdrop.animate(
+              [{ opacity: fromBackdropOpacity }, { opacity: 0 }],
+              { duration: durMs, easing: 'ease-out', fill: 'forwards' }
+            );
+          }
+          sAnim.finished.then(finishClose, () => {});
+          exitTimerRef.current = window.setTimeout(finishClose, durMs + 60);
+          return;
+        } catch {
+          // 回退 CSS transition 退场
+        }
+      }
+
+      sheet.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${durMs}ms ease-out`;
+      sheet.style.transform = endTransform;
+      sheet.style.opacity = '0';
       if (backdrop) {
         backdrop.style.transition = `opacity ${durMs}ms ease-out`;
         backdrop.style.opacity = '0';
       }
-      exitTimerRef.current = window.setTimeout(() => {
-        exitTimerRef.current = null;
-        closingRef.current = false;
-        onCloseRef.current();
-      }, durMs);
+      exitTimerRef.current = window.setTimeout(finishClose, durMs + 40);
     },
-    [clearExitTimers]
+    [cancelEntranceAnimations, clearExitTimers]
   );
 
   const requestAnimatedClose = useCallback(() => {
@@ -274,16 +393,91 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     };
   }, [dismissRef, isOpen, requestAnimatedClose]);
 
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const sheet = sheetRef.current;
+    const backdrop = backdropRef.current;
+    if (!sheet) return;
+
+    // 统一在绘制前锚定稳态 GPU 合成层，配合 WAAPI 单次进场，杜绝双重动画闪烁与重渲染重播
+    sheet.style.transform = 'translate3d(0, 0, 0)';
+    sheet.style.opacity = '1';
+    sheet.style.willChange = 'transform, opacity';
+    if (backdrop) {
+      backdrop.style.opacity = '1';
+      backdrop.style.pointerEvents = '';
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!prefersReduced) {
+      if (backdrop && typeof backdrop.animate === 'function') {
+        try {
+          const ba = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: 170,
+            easing: 'ease-out',
+          });
+          enterBackdropAnimRef.current = ba;
+          ba.onfinish = () => {
+            if (enterBackdropAnimRef.current === ba) {
+              enterBackdropAnimRef.current = null;
+            }
+          };
+        } catch {
+          // 忽略不支持 WAAPI 的环境
+        }
+      }
+      if (typeof sheet.animate === 'function') {
+        try {
+          const isDesktop = isDesktopCenteredViewport();
+          const sa = sheet.animate(
+            isDesktop
+              ? [
+                  { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(0.97)' },
+                  { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+                ]
+              : [
+                  { opacity: 0.78, transform: 'translate3d(0, 56px, 0)' },
+                  { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+                ],
+            {
+              duration: isDesktop ? 200 : 230,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }
+          );
+          enterSheetAnimRef.current = sa;
+          sa.onfinish = () => {
+            if (enterSheetAnimRef.current === sa) {
+              enterSheetAnimRef.current = null;
+            }
+          };
+        } catch {
+          // 忽略不支持 WAAPI 的环境
+        }
+      }
+    }
+
+    return () => {
+      cancelEntranceAnimations();
+    };
+  }, [isOpen, cancelEntranceAnimations]);
+
   useEffect(() => {
     if (!isOpen) {
       closingRef.current = false;
+      backdropTouchRef.current.active = false;
+      backdropTouchRef.current.touchId = null;
+      backdropPointerDownRef.current.active = false;
+      cancelEntranceAnimations();
       clearExitTimers();
     }
     return () => {
+      cancelEntranceAnimations();
       clearExitTimers();
       closingRef.current = false;
     };
-  }, [isOpen, clearExitTimers]);
+  }, [isOpen, cancelEntranceAnimations, clearExitTimers]);
 
   useModalBackLayer(isOpen && registerBackLayer, requestAnimatedClose, backLayerKey);
 
@@ -323,17 +517,22 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     const clearStyles = () => {
       delete sheet.dataset.sheetDragging;
       sheet.style.transition = '';
-      sheet.style.transform = '';
-      sheet.style.opacity = '';
-      sheet.style.willChange = 'auto';
+      sheet.style.transform = 'translate3d(0, 0, 0)';
+      sheet.style.opacity = '1';
+      sheet.style.willChange = 'transform, opacity';
       if (backdrop) {
         backdrop.style.transition = '';
-        backdrop.style.opacity = '';
+        backdrop.style.opacity = '1';
       }
     };
 
     const stopEntranceAnimation = () => {
-      sheet.classList.remove('vl-sheet-enter', 'vl-sheet-nudge');
+      cancelEntranceAnimations();
+      if (nudgeAnimRef.current) {
+        nudgeAnimRef.current.cancel();
+        nudgeAnimRef.current = null;
+      }
+      sheet.classList.remove('vl-sheet-nudge');
       sheet.style.animation = 'none';
       if (backdrop) {
         backdrop.style.animation = 'none';
@@ -400,8 +599,10 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
         return;
       }
 
-      cancelPending();
-      clearStyles();
+      if (settleTimer !== null || rafId !== null) {
+        cancelPending();
+        clearStyles();
+      }
 
       activeTouchId = touch.identifier;
       isTouchActive = true;
@@ -547,31 +748,26 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     sheet.addEventListener('click', onClickCapture, true);
     sheet.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
     sheet.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
-    sheet.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
-    sheet.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
 
     return () => {
       detachInterrupt();
-      cancelPending();
-      clearStyles();
+      if (settleTimer !== null || rafId !== null) {
+        cancelPending();
+        clearStyles();
+      }
       sheet.removeEventListener('click', onClickCapture, true);
       sheet.removeEventListener('touchstart', onTouchStart, true);
       sheet.removeEventListener('touchmove', onTouchMove, true);
-      sheet.removeEventListener('touchend', onTouchEnd, true);
-      sheet.removeEventListener('touchcancel', onTouchCancel, true);
+      window.removeEventListener('touchend', onTouchEnd, true);
+      window.removeEventListener('touchcancel', onTouchCancel, true);
     };
-  }, [isOpen, resolvedPullMode, commitAnimatedClose]);
+  }, [isOpen, resolvedPullMode, cancelEntranceAnimations, commitAnimatedClose]);
 
   if (!isOpen) return null;
 
-  const handleBackdropPointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
-    backdropPointerDownRef.current = e.target === backdropRef.current;
-  };
-
-  const handleBackdropClick: React.MouseEventHandler<HTMLDivElement> = (e) => {
-    if (e.target !== backdropRef.current) return;
-    if (!backdropPointerDownRef.current) return;
-    backdropPointerDownRef.current = false;
+  const dismissFromBackdrop = () => {
     if (closingRef.current) return;
     if (performance.now() < suppressBackdropClickUntilRef.current) return;
     if (!closeOnBackdropRef.current) return;
@@ -584,17 +780,85 @@ export const GestureSheet: React.FC<GestureSheetProps> = ({
     commitAnimatedClose(isDesktopCenteredViewport() ? 'fade' : 'down', 0.35, 0);
   };
 
+  const handleBackdropTouchStart: React.TouchEventHandler<HTMLDivElement> = (e) => {
+    if (e.target !== backdropRef.current || e.touches.length !== 1) {
+      backdropTouchRef.current.active = false;
+      backdropTouchRef.current.touchId = null;
+      return;
+    }
+    const touch = e.touches[0];
+    backdropTouchRef.current = {
+      active: true,
+      x: touch.clientX,
+      y: touch.clientY,
+      touchId: touch.identifier,
+    };
+  };
+
+  const handleBackdropTouchCancel: React.TouchEventHandler<HTMLDivElement> = () => {
+    backdropTouchRef.current.active = false;
+    backdropTouchRef.current.touchId = null;
+  };
+
+  const handleBackdropTouchEnd: React.TouchEventHandler<HTMLDivElement> = (e) => {
+    const start = backdropTouchRef.current;
+    if (!start.active || e.target !== backdropRef.current) {
+      backdropTouchRef.current.active = false;
+      backdropTouchRef.current.touchId = null;
+      return;
+    }
+    const touch = findTouchById(e.changedTouches, start.touchId) ?? e.changedTouches[0];
+    backdropTouchRef.current = { active: false, x: 0, y: 0, touchId: null };
+    if (!touch) return;
+    if (!isValidBackdropTap(start.x, start.y, touch.clientX, touch.clientY)) return;
+
+    if (performance.now() < suppressBackdropClickUntilRef.current) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    // 立即安装窗口级捕获护盾并延长抑制窗口，拦截紧随 touchend 的延迟合成 mousedown/mouseup/click
+    installBackdropGhostClickShield(touch.clientX, touch.clientY, 480);
+    dismissFromBackdrop();
+    suppressBackdropClickUntilRef.current = performance.now() + 480;
+  };
+
+  const handleBackdropPointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
+    if (e.pointerType === 'touch') return;
+    backdropPointerDownRef.current = {
+      active: e.target === backdropRef.current,
+      x: e.clientX,
+      y: e.clientY,
+    };
+  };
+
+  const handleBackdropClick: React.MouseEventHandler<HTMLDivElement> = (e) => {
+    if (e.target !== backdropRef.current) return;
+    const down = backdropPointerDownRef.current;
+    backdropPointerDownRef.current = { active: false, x: 0, y: 0 };
+    if (performance.now() < suppressBackdropClickUntilRef.current) return;
+
+    const isProgrammaticClick = e.detail === 0;
+    const isValidMouseClick = down.active && isValidBackdropTap(down.x, down.y, e.clientX, e.clientY);
+    if (!isValidMouseClick && !isProgrammaticClick) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    dismissFromBackdrop();
+  };
+
   const node = (
     <div
       ref={backdropRef}
+      onTouchStart={handleBackdropTouchStart}
+      onTouchEnd={handleBackdropTouchEnd}
+      onTouchCancel={handleBackdropTouchCancel}
       onPointerDown={handleBackdropPointerDown}
       onClick={handleBackdropClick}
-      className={`fixed inset-0 ${zIndexClass} overflow-hidden t-modal-backdrop vl-backdrop-enter flex items-end sm:items-center justify-center`}
+      className={`fixed inset-0 ${zIndexClass} overflow-hidden t-modal-backdrop cursor-pointer touch-manipulation flex items-end sm:items-center justify-center`}
     >
       <div
         ref={sheetRef}
         data-gesture-sheet-root="true"
-        className={`${sheetClassName} vl-sheet-enter`}
+        className={`${sheetClassName} cursor-default`}
         onClick={onSheetClick}
       >
         {resolvedPullMode === 'drawer' && (
@@ -651,6 +915,17 @@ export const GestureDialog: React.FC<GestureDialogProps> = ({
   onCancelRef.current = onCancel;
   const closingRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const enterDialogAnimRef = useRef<Animation | null>(null);
+  const enterBackdropAnimRef = useRef<Animation | null>(null);
+  const dialogAnimRef = useRef<Animation | null>(null);
+  const backdropAnimRef = useRef<Animation | null>(null);
+
+  const cancelEntranceAnims = useCallback(() => {
+    enterDialogAnimRef.current?.cancel();
+    enterBackdropAnimRef.current?.cancel();
+    enterDialogAnimRef.current = null;
+    enterBackdropAnimRef.current = null;
+  }, []);
 
   const animatedCancel = useCallback(() => {
     if (closingRef.current) return;
@@ -661,44 +936,169 @@ export const GestureDialog: React.FC<GestureDialogProps> = ({
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (!dialog || prefersReduced) {
+      cancelEntranceAnims();
       closingRef.current = false;
       onCancelRef.current();
       return;
     }
     const durMs = 150;
+    const computedDialog = window.getComputedStyle(dialog);
+    const startTransform =
+      computedDialog.transform && computedDialog.transform !== 'none'
+        ? computedDialog.transform
+        : 'scale(1)';
+    const parsedOp = Number.parseFloat(computedDialog.opacity);
+    const fromOp = Number.isFinite(parsedOp) ? parsedOp : 1;
+    const parsedBdOp = backdrop
+      ? Number.parseFloat(window.getComputedStyle(backdrop).opacity)
+      : 1;
+    const fromBdOp = Number.isFinite(parsedBdOp) ? parsedBdOp : 1;
+
+    cancelEntranceAnims();
+    if (backdrop) {
+      backdrop.style.animation = 'none';
+      backdrop.style.transition = 'none';
+      backdrop.style.opacity = String(fromBdOp);
+    }
+
     dialog.style.animation = 'none';
+    dialog.style.transition = 'none';
+    dialog.style.transform = startTransform;
+    dialog.style.opacity = String(fromOp);
     dialog.style.willChange = 'transform, opacity';
+
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      closingRef.current = false;
+      onCancelRef.current();
+    };
+
+    if (typeof dialog.animate === 'function') {
+      try {
+        const da = dialog.animate(
+          [
+            { transform: startTransform, opacity: fromOp },
+            { transform: 'scale(0.94)', opacity: 0 },
+          ],
+          { duration: durMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+        );
+        dialogAnimRef.current = da;
+        if (backdrop && typeof backdrop.animate === 'function') {
+          backdropAnimRef.current = backdrop.animate(
+            [{ opacity: fromBdOp }, { opacity: 0 }],
+            { duration: durMs, easing: 'ease-out', fill: 'forwards' }
+          );
+        }
+        da.finished.then(finish, () => {});
+        timerRef.current = window.setTimeout(finish, durMs + 50);
+        return;
+      } catch {
+        // 回退 CSS transition 退场
+      }
+    }
+
     dialog.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${durMs}ms ease-out`;
     dialog.style.transform = 'scale(0.94)';
     dialog.style.opacity = '0';
     if (backdrop) {
-      backdrop.style.animation = 'none';
       backdrop.style.transition = `opacity ${durMs}ms ease-out`;
       backdrop.style.opacity = '0';
     }
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      closingRef.current = false;
-      onCancelRef.current();
-    }, durMs);
-  }, []);
+    timerRef.current = window.setTimeout(finish, durMs + 20);
+  }, [cancelEntranceAnims]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const dialog = dialogRef.current;
+    const backdrop = backdropRef.current;
+    if (!dialog) return;
+
+    dialog.style.transform = 'scale(1)';
+    dialog.style.opacity = '1';
+    dialog.style.willChange = 'transform, opacity';
+    if (backdrop) {
+      backdrop.style.opacity = '1';
+      backdrop.style.pointerEvents = '';
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!prefersReduced) {
+      if (backdrop && typeof backdrop.animate === 'function') {
+        try {
+          const ba = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: 160,
+            easing: 'ease-out',
+          });
+          enterBackdropAnimRef.current = ba;
+          ba.onfinish = () => {
+            if (enterBackdropAnimRef.current === ba) {
+              enterBackdropAnimRef.current = null;
+            }
+          };
+        } catch {
+          // 忽略不支持 WAAPI 的环境
+        }
+      }
+      if (typeof dialog.animate === 'function') {
+        try {
+          const da = dialog.animate(
+            [
+              { opacity: 0, transform: 'scale(0.94)' },
+              { opacity: 1, transform: 'scale(1)' },
+            ],
+            { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+          );
+          enterDialogAnimRef.current = da;
+          da.onfinish = () => {
+            if (enterDialogAnimRef.current === da) {
+              enterDialogAnimRef.current = null;
+            }
+          };
+        } catch {
+          // 忽略不支持 WAAPI 的环境
+        }
+      }
+    }
+
+    return () => {
+      cancelEntranceAnims();
+    };
+  }, [isOpen, cancelEntranceAnims]);
 
   useEffect(() => {
     if (!isOpen) {
       closingRef.current = false;
+      cancelEntranceAnims();
+      dialogAnimRef.current?.cancel();
+      backdropAnimRef.current?.cancel();
+      dialogAnimRef.current = null;
+      backdropAnimRef.current = null;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
     }
     return () => {
+      cancelEntranceAnims();
+      dialogAnimRef.current?.cancel();
+      backdropAnimRef.current?.cancel();
+      dialogAnimRef.current = null;
+      backdropAnimRef.current = null;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       closingRef.current = false;
     };
-  }, [isOpen]);
+  }, [isOpen, cancelEntranceAnims]);
 
   useModalBackLayer(isOpen, animatedCancel, backLayerKey);
 
@@ -708,9 +1108,9 @@ export const GestureDialog: React.FC<GestureDialogProps> = ({
   return createPortal(
     <div
       ref={backdropRef}
-      className={`fixed inset-0 ${zIndexClass} t-modal-backdrop vl-backdrop-enter flex items-center justify-center p-5`}
+      className={`fixed inset-0 ${zIndexClass} t-modal-backdrop flex items-center justify-center p-5`}
     >
-      <div ref={dialogRef} data-gesture-dialog-root="true" className={`${dialogClassName} vl-dialog-enter`}>
+      <div ref={dialogRef} data-gesture-dialog-root="true" className={dialogClassName}>
         {children}
       </div>
     </div>,

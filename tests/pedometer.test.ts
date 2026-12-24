@@ -399,6 +399,23 @@ test('BiomechanicalStepDetector confirms rhythmic walking and recovers cleanly a
     if (batch) resumedSteps += batch.deltaSteps;
   }
   assert.ok(resumedSteps >= 6 && resumedSteps <= 11, `expected ~8-9 resumed steps, got ${resumedSteps}`);
+
+  // Pure horizontal hand-shaking (energy orthogonal to gravity) must NOT count as walking steps
+  detector.resetTransientGait();
+  let horizSteps = 0;
+  for (let i = 0; i < 300; i++) {
+    const tMs = 900_000 + i * dt;
+    const phase = (2 * Math.PI * (i * dt)) / 520;
+    const batch = detector.processSample({
+      tMs,
+      ax: 4.2 * Math.sin(phase),
+      ay: 0.2,
+      az: 9.81,
+      isLinear: false,
+    });
+    if (batch) horizSteps += batch.deltaSteps;
+  }
+  assert.equal(horizSteps, 0, `expected 0 steps from pure horizontal shake, got ${horizSteps}`);
 });
 
 test('Capacitor BackgroundPedometer plugin reconciles closed-app steps and streams live updates without stopping on unmount', async () => {

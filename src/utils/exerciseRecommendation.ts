@@ -14,6 +14,7 @@ import {
 } from '../services/pedometerService';
 import {
   calculateBmiAssessment,
+  calculateScientificWaterTargetMl,
   getLastNDates,
   summarizeFoodLogs,
 } from './nutrition';
@@ -806,34 +807,22 @@ export function calculateDailyExerciseRecommendation(params: {
   const recommendedStructuredKcal = Math.round(recStructuredMin * kcalPerStructuredMin);
   const recommendedTotalKcal = recommendedStepKcal + recommendedStructuredKcal;
 
-  // 科学动态每日推荐饮水量（结合本国分龄饮水标准 + 运动出汗补液 ACSM + 体重 + 膳食钠/蛋白负荷 + 肠胃补液保护）
+  // 科学动态每日推荐饮水量（复用全局 calculateScientificWaterTargetMl：本国分龄基线 + ACSM 运动汗液 + 体重 + 高钠/高蛋白 + 肠胃补液）
   const activeFluidKcal = Math.max(recommendedTotalKcal, completedTotalKcal);
-  const maxSweatAddon = effectiveAge <= 5 ? 200 : effectiveAge >= 65 ? 350 : 600;
-  const sweatFluidMl = clamp(Math.round((activeFluidKcal * 0.45) / 50) * 50, 50, maxSweatAddon);
-  const weightFluidMl =
-    !ageStd.isMinor && !ageStd.isSenior && profile.weightKg !== undefined && profile.weightKg >= 75
-      ? Math.min(250, Math.round(((profile.weightKg - 70) * 10) / 50) * 50)
-      : 0;
-  const dietFluidMl =
-    (foodSum.sodiumMg > targets.sodiumMg * 0.85 ? 150 : 0) +
-    (foodSum.protein > targets.protein * 1.15 ? 100 : 0);
-  const giFluidMl = giCautionActive ? 300 : 0;
-
-  const minWaterBound =
-    effectiveAge <= 3 ? 600 : effectiveAge <= 10 ? 800 : effectiveAge <= 17 ? 1200 : 1200;
-  const maxWaterBound =
-    effectiveAge <= 3
-      ? 1300
-      : effectiveAge <= 10
-        ? 2000
-        : effectiveAge <= 17 || effectiveAge >= 65
-          ? 2800
-          : 4000;
-
-  const rawRecWaterMl =
-    targets.waterMl + sweatFluidMl + weightFluidMl + dietFluidMl + giFluidMl;
-  const recommendedWaterMl =
-    Math.round(clamp(rawRecWaterMl, minWaterBound, maxWaterBound) / 50) * 50;
+  const recommendedWaterMl = calculateScientificWaterTargetMl({
+    baseWaterMl: targets.waterMl,
+    weightKg: profile.weightKg,
+    age: effectiveAge,
+    isMinor: ageStd.isMinor,
+    isSenior: ageStd.isSenior,
+    burnedKcal: activeFluidKcal,
+    minSweatAddonMl: 50,
+    daySodiumMg: foodSum.sodiumMg,
+    sodiumLimitMg: targets.sodiumMg,
+    dayProteinG: foodSum.protein,
+    proteinTargetG: targets.protein,
+    giCautionActive,
+  });
   const completedWaterMl = Math.max(0, dayMetric?.waterMl ?? 0);
   const remainingWaterMl = Math.max(0, recommendedWaterMl - completedWaterMl);
   const waterCompletionPct = Math.min(

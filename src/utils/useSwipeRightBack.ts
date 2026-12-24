@@ -10,14 +10,12 @@ export interface SwipeBackDecisionInput {
   velocityX: number;
 }
 
-export const SWIPE_BACK_ACTIVATE_DX = 12;
-export const SWIPE_BACK_DISTANCE_THRESHOLD = 72;
-export const SWIPE_BACK_FLICK_DISTANCE = 36;
-export const SWIPE_BACK_FLICK_VELOCITY = 0.42;
+export const SWIPE_BACK_ACTIVATE_DX = 7;
+export const SWIPE_BACK_DIRECTION_RATIO = 1.05;
+export const SWIPE_BACK_DISTANCE_THRESHOLD = 64;
+export const SWIPE_BACK_FLICK_DISTANCE = 24;
+export const SWIPE_BACK_FLICK_VELOCITY = 0.35;
 
-/**
- * 判断松手时是否满足「右滑返回」条件（足够拖拽距离，或短距离快速甩动）。
- */
 export function shouldCommitSwipeRightBack({
   offsetX,
   velocityX,
@@ -26,6 +24,11 @@ export function shouldCommitSwipeRightBack({
     offsetX >= SWIPE_BACK_DISTANCE_THRESHOLD ||
     (offsetX >= SWIPE_BACK_FLICK_DISTANCE && velocityX >= SWIPE_BACK_FLICK_VELOCITY)
   );
+}
+
+export interface UseSwipeRightBackOptions {
+  underlayRef?: RefObject<HTMLElement | null>;
+  onWillCommit?: () => void;
 }
 
 function hasHorizontalScrollableAncestor(target: HTMLElement | null, boundary: HTMLElement): boolean {
@@ -40,18 +43,39 @@ function hasHorizontalScrollableAncestor(target: HTMLElement | null, boundary: H
   return false;
 }
 
+function clearForegroundStyles(el: HTMLElement): void {
+  delete el.dataset.swipeBackDragging;
+  el.style.transition = '';
+  el.style.transform = '';
+  el.style.boxShadow = '';
+  el.style.willChange = 'auto';
+}
+
+function clearUnderlayStyles(underlay: HTMLElement | null | undefined, restAtParallax: boolean): void {
+  if (!underlay) return;
+  underlay.style.transition = '';
+  underlay.style.willChange = 'auto';
+  underlay.style.transform = restAtParallax ? 'translate3d(-24%, 0, 0)' : 'translate3d(0, 0, 0)';
+  underlay.style.visibility = restAtParallax ? 'hidden' : '';
+}
+
 /**
- * 内容区任意位置单手向右轻滑返回手势：
- * - 与 ElasticScrollView 纵向弹性滚动自然解耦（仅在明确水平向右滑时接管）；
- * - 拖拽时实时驱动容器跟手右移与柔和透明度过渡，松手达阈值即平滑滑出并触发 onBack，未达阈值则弹性归位。
+ * Unified iOS-style GPU right-swipe back gesture:
+ * - Capture-phase touchstart/touchmove intercepts rightward swipes before `.app-scroll` / `ElasticScrollView` steals them.
+ * - Tracks full container width 1:1 with zero opacity animation and drives optional `underlayRef` parallax (-24% -> 0%).
+ * - Invokes `onBack` only after the exit glide completes (transitionend + fallback timeout).
  */
 export function useSwipeRightBack(
   containerRef: RefObject<HTMLElement | null>,
   enabled: boolean,
-  onBack: () => void
+  onBack: () => void,
+  options?: UseSwipeRightBackOptions
 ): void {
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
+  const onWillCommitRef = useRef(options?.onWillCommit);
+  onWillCommitRef.current = options?.onWillCommit;
+  const underlayRef = options?.underlayRef;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -60,19 +84,24 @@ export function useSwipeRightBack(
     let startX = 0;
     let startY = 0;
     let lastX = 0;
-    let startTs = 0;
     let lastTs = 0;
+    let velocityX = 0;
     let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let committing = false;
     let activeTouchId: number | null = null;
     let currentOffset = 0;
+    let suppressClickUntil = 0;
     let rafId: number | null = null;
     let settleTimer: number | null = null;
+    let transitionEndHandler: ((ev: TransitionEvent) => void) | null = null;
 
-    const clearStyles = () => {
-      el.style.transition = '';
-      el.style.transform = '';
-      el.style.opacity = '';
-      el.style.willChange = 'auto';
+    const getWidth = () => Math.max(240, el.clientWidth || window.innerWidth);
+
+    const detachTransitionEnd = () => {
+      if (transitionEndHandler) {
+        el.removeEventListener('transitionend', transitionEndHandler);
+        transitionEndHandler = null;
+      }
     };
 
     const cancelPendingVisuals = () => {
@@ -84,55 +113,81 @@ export function useSwipeRightBack(
         window.clearTimeout(settleTimer);
         settleTimer = null;
       }
+      detachTransitionEnd();
     };
 
-    const applyOffset = (offset: number) => {
-      el.style.willChange = 'transform, opacity';
-      el.style.transition = 'none';
-      el.style.transform = `translate3d(${offset}px, 0, 0)`;
-      const opacity = Math.max(0.72, 1 - offset / 460);
-      el.style.opacity = opacity.toFixed(3);
+    const clearStyles = (underlayRestParallax: boolean) => {
+      detachTransitionEnd();
+      clearForegroundStyles(el);
+      clearUnderlayStyles(underlayRef?.current, underlayRestParallax);
     };
+
+    const applyProgress = (offset: number) => {
+      const width = getWidth();
+      const clamped = Math.max(0, Math.min(width, offset));
+      const progress = clamped / width;
+      const underlay = underlayRef?.current;
+
+      el.style.animation = 'none';
+      el.style.willChange = 'transform';
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${clamped.toFixed(1)}px, 0, 0)`;
+      el.style.boxShadow = `-10px 0 26px rgba(0, 0, 0, ${(0.14 * (1 - progress)).toFixed(3)})`;
+
+      if (underlay) {
+        underlay.style.visibility = '';
+        underlay.style.willChange = 'transform';
+        underlay.style.transition = 'none';
+        underlay.style.transform = `translate3d(${(-width * 0.24 * (1 - progress)).toFixed(1)}px, 0, 0)`;
+      }
+    };
+
+    const hasActiveElasticDrag = () =>
+      Boolean(el.querySelector('[data-elastic-dragging="true"]'));
 
     const onTouchStart = (e: TouchEvent) => {
-      if (activeTouchId !== null) return;
+      if (activeTouchId !== null || committing) return;
       if (e.touches.length !== 1) return;
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('input, textarea, select, [role="slider"]')) {
+      if (
+        target &&
+        target.closest(
+          'input, textarea, select, [role="slider"], [data-no-swipe-back="true"], [data-no-sheet-drag="true"]'
+        )
+      ) {
         return;
       }
       if (hasHorizontalScrollableAncestor(target, el)) {
         return;
       }
       cancelPendingVisuals();
-      clearStyles();
       const t = e.touches[0];
       activeTouchId = t.identifier;
       startX = t.clientX;
       startY = t.clientY;
       lastX = startX;
-      startTs = performance.now();
-      lastTs = startTs;
+      lastTs = performance.now();
+      velocityX = 0;
       currentOffset = 0;
       mode = 'pending';
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
-      if (el.closest('[data-sheet-dragging="true"]')) {
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical' || committing) return;
+      if (el.closest('[data-sheet-dragging="true"]') || (mode === 'pending' && hasActiveElasticDrag())) {
         finishSwipeBack(true);
         return;
       }
       const t = findTouchById(e.touches, activeTouchId);
       if (!t) {
-        if (e.touches.length === 0) finishSwipeBack(true);
+        finishSwipeBack(true);
         return;
       }
       const dx = t.clientX - startX;
       const dy = t.clientY - startY;
 
       if (mode === 'pending') {
-        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+        if (Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 1.15) {
           mode = 'vertical';
           return;
         }
@@ -140,22 +195,48 @@ export function useSwipeRightBack(
           mode = 'vertical';
           return;
         }
-        if (dx > SWIPE_BACK_ACTIVATE_DX && dx > Math.abs(dy) * 1.3) {
+        if (dx >= SWIPE_BACK_ACTIVATE_DX && dx > Math.abs(dy) * SWIPE_BACK_DIRECTION_RATIO) {
+          if (!e.cancelable) {
+            mode = 'vertical';
+            return;
+          }
           mode = 'horizontal';
+          el.dataset.swipeBackDragging = 'true';
+          const underlay = underlayRef?.current;
+          if (underlay) underlay.style.visibility = '';
+          e.preventDefault();
+          e.stopPropagation();
         } else {
+          if (!e.cancelable && Math.abs(dy) > 6) {
+            mode = 'vertical';
+          }
+          return;
+        }
+      } else {
+        if (e.cancelable) {
+          e.preventDefault();
+          e.stopPropagation();
+        } else {
+          finishSwipeBack(true);
           return;
         }
       }
 
-      if (e.cancelable) e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(4, now - lastTs);
+      const instVx = (t.clientX - lastX) / dt;
+      velocityX = velocityX * 0.45 + instVx * 0.55;
       lastX = t.clientX;
-      lastTs = performance.now();
-      currentOffset = Math.max(0, Math.min(260, dx - SWIPE_BACK_ACTIVATE_DX));
+      lastTs = now;
+
+      const width = getWidth();
+      currentOffset = Math.max(0, Math.min(width, dx));
+
       if (rafId === null) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          if (mode === 'horizontal') {
-            applyOffset(currentOffset);
+          if (mode === 'horizontal' && !committing) {
+            applyProgress(currentOffset);
           }
         });
       }
@@ -165,33 +246,88 @@ export function useSwipeRightBack(
       activeTouchId = null;
       if (mode !== 'horizontal') {
         mode = 'idle';
+        if (el.dataset.swipeBackDragging) {
+          clearStyles(true);
+        }
         return;
       }
       mode = 'idle';
+      delete el.dataset.swipeBackDragging;
       cancelPendingVisuals();
+      suppressClickUntil = performance.now() + 240;
 
-      const now = performance.now();
-      const totalDt = Math.max(16, (lastTs > startTs ? lastTs : now) - startTs);
-      const velocityX = (lastX - startX) / totalDt;
+      const width = getWidth();
+      const underlay = underlayRef?.current;
 
       if (!cancelled && shouldCommitSwipeRightBack({ offsetX: currentOffset, velocityX })) {
-        el.style.transition = 'transform 130ms ease-out, opacity 130ms ease-out';
-        el.style.transform = `translate3d(${Math.max(120, currentOffset + 56)}px, 0, 0)`;
-        el.style.opacity = '0.35';
-        settleTimer = window.setTimeout(() => {
-          settleTimer = null;
-          clearStyles();
+        committing = true;
+        el.style.willChange = 'transform';
+        el.style.transition = 'transform 185ms cubic-bezier(0.22, 1, 0.36, 1)';
+        el.style.transform = `translate3d(${width.toFixed(1)}px, 0, 0)`;
+        el.style.boxShadow = '-10px 0 26px rgba(0, 0, 0, 0)';
+        if (underlay) {
+          underlay.style.visibility = '';
+          underlay.style.willChange = 'transform';
+          underlay.style.transition = 'transform 185ms cubic-bezier(0.22, 1, 0.36, 1)';
+          underlay.style.transform = 'translate3d(0, 0, 0)';
+        }
+        const finalizeCommit = () => {
+          if (!committing) return;
+          committing = false;
+          cancelPendingVisuals();
+          delete el.dataset.swipeBackDragging;
+          el.dataset.swipeBackCommitted = 'true';
+          el.style.transition = '';
+          el.style.boxShadow = '';
+          el.style.willChange = 'auto';
+          el.style.transform = 'translate3d(100%, 0, 0)';
+          clearUnderlayStyles(underlayRef?.current, false);
+          onWillCommitRef.current?.();
           onBackRef.current();
-        }, 125);
+        };
+        transitionEndHandler = (ev: TransitionEvent) => {
+          if (ev.target === el && ev.propertyName === 'transform') finalizeCommit();
+        };
+        el.addEventListener('transitionend', transitionEndHandler);
+        settleTimer = window.setTimeout(finalizeCommit, 225);
       } else {
-        el.style.transition =
-          'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
+        if (currentOffset < 0.5) {
+          clearStyles(true);
+          return;
+        }
+        el.style.willChange = 'transform';
+        el.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
         el.style.transform = 'translate3d(0, 0, 0)';
-        el.style.opacity = '1';
-        settleTimer = window.setTimeout(() => {
-          settleTimer = null;
-          clearStyles();
-        }, 190);
+        el.style.boxShadow = '-10px 0 26px rgba(0, 0, 0, 0.14)';
+        if (underlay) {
+          underlay.style.visibility = '';
+          underlay.style.willChange = 'transform';
+          underlay.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
+          underlay.style.transform = `translate3d(${(-width * 0.24).toFixed(1)}px, 0, 0)`;
+        }
+        const finalizeReset = () => {
+          cancelPendingVisuals();
+          clearStyles(true);
+        };
+        transitionEndHandler = (ev: TransitionEvent) => {
+          if (ev.target === el && ev.propertyName === 'transform') finalizeReset();
+        };
+        el.addEventListener('transitionend', transitionEndHandler);
+        settleTimer = window.setTimeout(finalizeReset, 230);
+      }
+    };
+
+    const onScrollCapture = () => {
+      if (committing) return;
+      if (mode === 'pending') {
+        mode = 'vertical';
+      }
+    };
+
+    const onClickCapture = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     };
 
@@ -206,19 +342,32 @@ export function useSwipeRightBack(
       }
     });
 
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    el.addEventListener('click', onClickCapture, true);
+    el.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+    el.addEventListener('scroll', onScrollCapture, { passive: true, capture: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
       detachInterrupt();
       cancelPendingVisuals();
-      clearStyles();
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchCancel);
+      if (el.dataset.swipeBackCommitted === 'true') {
+        delete el.dataset.swipeBackCommitted;
+        el.style.transition = '';
+        el.style.boxShadow = '';
+        el.style.willChange = 'auto';
+        el.style.transform = 'translate3d(100%, 0, 0)';
+      } else {
+        clearForegroundStyles(el);
+      }
+      clearUnderlayStyles(underlayRef?.current, false);
+      el.removeEventListener('click', onClickCapture, true);
+      el.removeEventListener('touchstart', onTouchStart, true);
+      el.removeEventListener('touchmove', onTouchMove, true);
+      el.removeEventListener('scroll', onScrollCapture, true);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, [containerRef, enabled]);
+  }, [containerRef, enabled, underlayRef]);
 }

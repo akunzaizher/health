@@ -1,6 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { startTransition, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ElasticScrollView } from './ElasticScrollView';
-import { dampElasticPull } from '../utils/elasticScrollMath';
+import { afterNextVsync } from '../services/vsyncScheduler';
 import {
   computePagerSnapDurationMs,
   resolveSwipePageTarget,
@@ -16,7 +16,7 @@ export { computePagerSnapDurationMs, resolveSwipePageTarget, type SwipePageDecis
 
 export interface PagerSwipeProgress {
   dragging: boolean;
-  /** 连续浮点页签索引，如从第 0 页滑向第 1 页中途为 0.42 */
+  /** 连续浮点页签索引（严格处于 [0, tabs.length - 1] 范围内） */
   position: number;
   /** 0..1 的动态拉伸系数（中段最大，用于液态滑块/彗星圆点/毛笔游标形变） */
   stretch: number;
@@ -73,13 +73,13 @@ interface SwipeablePagerProps<T extends string> {
   renderPane: (tab: T, isActive: boolean) => React.ReactNode;
 }
 
-const SYSTEM_EDGE_GUARD_PX = 18;
+const SYSTEM_EDGE_GUARD_PX = 12;
 
 /**
- * 原生级 90/120/144Hz GPU 合成横向滑页容器：
- * - 所有主页面保持常驻挂载并隔离滚动位置，切换时零组件重挂卡顿；
+ * 原生级 90/120/144Hz GPU 合成循环横向滑页容器：
+ * - 所有主页面保持常驻挂载并隔离滚动位置，采用 absolute inset-0 叠层舞台实现「今日 ↔ 设置」首尾无缝循环；
  * - 拖拽期间零 React setState，全部触控采样经单次 requestAnimationFrame 对齐屏幕 vsync 垂直同步；
- * - 仅驱动合成器属性 translate3d，支持中途打断跟手拖拽、首尾弹性阻尼回弹、自动让位内部横向滚动条与弹窗。
+ * - 提高触控灵敏度并改善松手速度采样，消除轻滑回弹与边缘挡墙现象。
  */
 export function SwipeablePager<T extends string>({
   tabs,
@@ -91,7 +91,6 @@ export function SwipeablePager<T extends string>({
   renderPane,
 }: SwipeablePagerProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
   const paneRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const activeIdx = Math.max(0, tabs.indexOf(activeTab));
@@ -108,40 +107,68 @@ export function SwipeablePager<T extends string>({
   const prevIdxRef = useRef(activeIdx);
   const prevTabsSigRef = useRef(tabsSig);
   const skipNextTabTransitionRef = useRef(false);
-  const swipeTransitionTimerRef = useRef<number | null>(null);
-  const tapTransitionTimerRef = useRef<number | null>(null);
+  const swipeTimerRef = useRef<number | null>(null);
+  const swipeCleanupRef = useRef<(() => void) | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
   const tapCleanupRef = useRef<(() => void) | null>(null);
   const isMountedRef = useRef(false);
 
-  const clearTapTransition = () => {
-    if (tapTransitionTimerRef.current !== null) {
-      window.clearTimeout(tapTransitionTimerRef.current);
-      tapTransitionTimerRef.current = null;
+  const clearSwipeAnim = useCallback(() => {
+    if (swipeTimerRef.current !== null) {
+      window.clearTimeout(swipeTimerRef.current);
+      swipeTimerRef.current = null;
+    }
+    if (swipeCleanupRef.current) {
+      const fn = swipeCleanupRef.current;
+      swipeCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const clearTapAnim = useCallback(() => {
+    if (tapTimerRef.current !== null) {
+      window.clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
     }
     if (tapCleanupRef.current) {
       const fn = tapCleanupRef.current;
       tapCleanupRef.current = null;
       fn();
     }
-  };
+  }, []);
 
-  // 手动点击底栏/顶栏/侧轨切页：直接由源页面丝滑过渡至目标页面，绝不顺序滑过中间页
+  const settlePanes = useCallback((idx: number) => {
+    const count = tabsRef.current.length;
+    for (let i = 0; i < count; i++) {
+      const pane = paneRefs.current[i];
+      if (!pane) continue;
+      pane.style.transition = '';
+      pane.style.opacity = '';
+      pane.style.willChange = 'auto';
+      if (i === idx) {
+        pane.style.visibility = '';
+        pane.style.pointerEvents = 'auto';
+        pane.style.zIndex = '2';
+        pane.style.transform = 'translate3d(0, 0, 0)';
+      } else {
+        pane.style.visibility = 'hidden';
+        pane.style.opacity = '0';
+        pane.style.pointerEvents = 'none';
+        pane.style.zIndex = '';
+        pane.style.transform = 'translate3d(-200%, 0, 0)';
+      }
+    }
+  }, []);
+
+  // 手动点击底栏/顶栏/侧轨切页：直接由源页面丝滑交融过渡至目标页面
   useLayoutEffect(() => {
-    const track = trackRef.current;
-    if (!track) return;
-
     if (!isMountedRef.current || prevTabsSigRef.current !== tabsSig) {
       isMountedRef.current = true;
       prevTabsSigRef.current = tabsSig;
       prevIdxRef.current = activeIdx;
-      clearTapTransition();
-      if (swipeTransitionTimerRef.current !== null) {
-        window.clearTimeout(swipeTransitionTimerRef.current);
-        swipeTransitionTimerRef.current = null;
-      }
-      track.style.transition = 'none';
-      track.style.transform = `translate3d(${-activeIdx * 100}%, 0, 0)`;
-      track.style.willChange = 'auto';
+      clearTapAnim();
+      clearSwipeAnim();
+      settlePanes(activeIdx);
       return;
     }
 
@@ -158,93 +185,104 @@ export function SwipeablePager<T extends string>({
     const fromIdx = prevIdxRef.current;
     prevIdxRef.current = activeIdx;
 
-    clearTapTransition();
-    if (swipeTransitionTimerRef.current !== null) {
-      window.clearTimeout(swipeTransitionTimerRef.current);
-      swipeTransitionTimerRef.current = null;
-    }
-
-    // 立即将轨道定位到目标页（中间页全程停留在视口外，不会出现）
-    track.style.transition = 'none';
-    track.style.transform = `translate3d(${-activeIdx * 100}%, 0, 0)`;
-    track.style.willChange = 'auto';
+    clearTapAnim();
+    clearSwipeAnim();
 
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
-
     const fromPane = paneRefs.current[fromIdx];
     const toPane = paneRefs.current[activeIdx];
-    if (!fromPane || !toPane || fromPane === toPane) return;
+    if (prefersReduced || !fromPane || !toPane || fromPane === toPane) {
+      settlePanes(activeIdx);
+      return;
+    }
 
-    const dir = activeIdx > fromIdx ? 1 : -1;
-    const shiftPct = (activeIdx - fromIdx) * 100;
+    const count = tabsRef.current.length;
+    for (let i = 0; i < count; i++) {
+      const pane = paneRefs.current[i];
+      if (!pane || i === fromIdx || i === activeIdx) continue;
+      pane.style.transition = '';
+      pane.style.visibility = 'hidden';
+      pane.style.pointerEvents = 'none';
+      pane.style.opacity = '0';
+      pane.style.zIndex = '';
+      pane.style.transform = 'translate3d(-200%, 0, 0)';
+      pane.style.willChange = 'auto';
+    }
 
-    const resetPanes = () => {
-      fromPane.style.transition = '';
-      fromPane.style.transform = '';
-      fromPane.style.opacity = '';
-      fromPane.style.zIndex = '';
-      fromPane.style.willChange = 'auto';
-      toPane.style.transition = '';
-      toPane.style.transform = '';
-      toPane.style.opacity = '';
-      toPane.style.zIndex = '';
-      toPane.style.willChange = 'auto';
-    };
+    const dir: 1 | -1 = activeIdx > fromIdx ? 1 : -1;
 
-    // 首帧将原页面叠放于视口正中，目标页面带微距偏移透明待入场
-    fromPane.style.willChange = 'transform, opacity';
+    fromPane.style.visibility = '';
+    fromPane.style.pointerEvents = 'none';
     fromPane.style.zIndex = '1';
+    fromPane.style.willChange = 'transform, opacity';
     fromPane.style.transition = 'none';
     fromPane.style.opacity = '1';
-    fromPane.style.transform = `translate3d(${shiftPct}%, 0, 0)`;
+    fromPane.style.transform = 'translate3d(0, 0, 0)';
 
-    toPane.style.willChange = 'transform, opacity';
+    toPane.style.visibility = '';
+    toPane.style.pointerEvents = 'auto';
     toPane.style.zIndex = '2';
+    toPane.style.willChange = 'transform, opacity';
     toPane.style.transition = 'none';
     toPane.style.opacity = '0';
-    toPane.style.transform = `translate3d(${dir * 26}px, 0, 0)`;
+    toPane.style.transform = `translate3d(${dir * 24}px, 0, 0)`;
 
-    void toPane.offsetWidth;
+    const cancelTrigger = afterNextVsync(() => {
+      fromPane.style.transition =
+        'transform 185ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease-out';
+      fromPane.style.opacity = '0';
+      fromPane.style.transform = `translate3d(${-dir * 20}px, 0, 0)`;
 
-    // 120Hz GPU 双页直连丝滑交融切换（无任何中间页闪现）
-    fromPane.style.transition =
-      'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 155ms ease-out';
-    fromPane.style.opacity = '0';
-    fromPane.style.transform = `translate3d(calc(${shiftPct}% + ${-dir * 20}px), 0, 0)`;
+      toPane.style.transition =
+        'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease-out';
+      toPane.style.opacity = '1';
+      toPane.style.transform = 'translate3d(0, 0, 0)';
+    });
 
-    toPane.style.transition =
-      'transform 205ms cubic-bezier(0.22, 1, 0.36, 1), opacity 175ms ease-out';
-    toPane.style.opacity = '1';
-    toPane.style.transform = 'translate3d(0, 0, 0)';
-
-    tapCleanupRef.current = resetPanes;
-    tapTransitionTimerRef.current = window.setTimeout(() => {
-      tapTransitionTimerRef.current = null;
-      if (tapCleanupRef.current === resetPanes) {
+    let settled = false;
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === toPane && ev.propertyName === 'transform') {
+        finalize();
+      }
+    };
+    const finalize = () => {
+      if (settled) return;
+      settled = true;
+      cancelTrigger();
+      toPane.removeEventListener('transitionend', onEnd);
+      if (tapTimerRef.current !== null) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      if (tapCleanupRef.current === cleanup) {
         tapCleanupRef.current = null;
       }
-      resetPanes();
-    }, 220);
-  }, [activeIdx, tabsSig]);
+      settlePanes(activeIdx);
+    };
+    const cleanup = () => {
+      settled = true;
+      cancelTrigger();
+      toPane.removeEventListener('transitionend', onEnd);
+    };
+
+    toPane.addEventListener('transitionend', onEnd);
+    tapCleanupRef.current = cleanup;
+    tapTimerRef.current = window.setTimeout(finalize, 215);
+  }, [activeIdx, tabsSig, clearTapAnim, clearSwipeAnim, settlePanes]);
 
   useEffect(() => {
     return () => {
-      clearTapTransition();
-      if (swipeTransitionTimerRef.current !== null) {
-        window.clearTimeout(swipeTransitionTimerRef.current);
-        swipeTransitionTimerRef.current = null;
-      }
+      clearTapAnim();
+      clearSwipeAnim();
     };
-  }, []);
+  }, [clearTapAnim, clearSwipeAnim]);
 
-  // 主页触摸左右跟手滑动逻辑（100% rAF vsync 同步）
+  // 主页触摸左右循环跟手滑动逻辑（100% rAF vsync 同步）
   useEffect(() => {
     const container = containerRef.current;
-    const track = trackRef.current;
-    if (!container || !track) return;
+    if (!container) return;
 
     let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
     let activeTouchId: number | null = null;
@@ -255,8 +293,9 @@ export function SwipeablePager<T extends string>({
     let lastTs = 0;
     let velocityX = 0;
     let pageW = 390;
-    let baseTranslateX = 0;
     let currentDragOffset = 0;
+    let dragDir: 1 | -1 | 0 = 0;
+    let neighborIdx = -1;
     let innerHScroller: HTMLElement | null = null;
     let nestedSwipeTabs: HTMLElement | null = null;
     let rafId: number | null = null;
@@ -269,57 +308,87 @@ export function SwipeablePager<T extends string>({
       }
     };
 
-    const readCurrentTrackX = (fallbackX: number): number => {
-      try {
-        const tf = window.getComputedStyle(track).transform;
-        if (!tf || tf === 'none') return fallbackX;
-        const m = new DOMMatrixReadOnly(tf);
-        return Number.isFinite(m.m41) ? m.m41 : fallbackX;
-      } catch {
-        return fallbackX;
+    const emitDragProgress = (curIdx: number, targetIdx: number, dx: number, vel: number) => {
+      if (!swipeProgressListenerRef?.current || pageW <= 0) return;
+      const ratio = Math.min(1, Math.abs(dx) / pageW);
+      const isDirectNeighbor = Math.abs(targetIdx - curIdx) === 1;
+      const position = isDirectNeighbor
+        ? curIdx + (targetIdx > curIdx ? ratio : -ratio)
+        : curIdx;
+      const frac = isDirectNeighbor ? Math.abs(position - Math.round(position)) * 2 : ratio;
+      const velBoost = Math.min(0.45, Math.abs(vel) * 0.35);
+      swipeProgressListenerRef.current({
+        dragging: true,
+        position: Math.max(0, Math.min(tabsRef.current.length - 1, position)),
+        stretch: Math.min(1, frac * 0.8 + velBoost),
+      });
+    };
+
+    const applyLiveDrag = (dx: number) => {
+      const count = tabsRef.current.length;
+      if (count <= 1) return;
+      const curIdx = activeIdxRef.current;
+      const dir: 1 | -1 = dx < 0 ? 1 : -1;
+      const targetIdx = (curIdx + dir + count) % count;
+      dragDir = dir;
+      neighborIdx = targetIdx;
+
+      for (let i = 0; i < count; i++) {
+        const pane = paneRefs.current[i];
+        if (!pane) continue;
+        if (i === curIdx) {
+          pane.style.visibility = '';
+          pane.style.pointerEvents = 'auto';
+          pane.style.zIndex = '2';
+          pane.style.willChange = 'transform';
+          pane.style.transition = 'none';
+          pane.style.opacity = '1';
+          pane.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
+        } else if (i === targetIdx) {
+          pane.style.visibility = '';
+          pane.style.pointerEvents = 'none';
+          pane.style.zIndex = '2';
+          pane.style.willChange = 'transform';
+          pane.style.transition = 'none';
+          pane.style.opacity = '1';
+          pane.style.transform = `translate3d(${(dir * pageW + dx).toFixed(1)}px, 0, 0)`;
+        } else {
+          pane.style.visibility = 'hidden';
+          pane.style.opacity = '0';
+          pane.style.pointerEvents = 'none';
+          pane.style.zIndex = '';
+          pane.style.transition = '';
+          pane.style.transform = 'translate3d(-200%, 0, 0)';
+          pane.style.willChange = 'auto';
+        }
       }
+      emitDragProgress(curIdx, targetIdx, dx, velocityX);
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      // 已在追踪主触点时，忽略中途落屏的副指，绝不打断或抹掉进行中的拖拽态
       if (activeTouchId !== null) return;
-      if (e.touches.length !== 1 || hasOpenOverlay()) {
-        return;
-      }
+      if (e.touches.length !== 1 || hasOpenOverlay()) return;
       const target = e.target as HTMLElement | null;
-      if (!target || target.closest('input, textarea, select, [role="slider"]')) {
-        return;
-      }
+      if (!target || target.closest('input, textarea, select, [role="slider"]')) return;
+
       const touch = e.touches[0];
       const winW = window.innerWidth || 390;
-      // 预留手机全面屏左右最外侧 18px 边缘给系统返回手势
       if (touch.clientX < SYSTEM_EDGE_GUARD_PX || touch.clientX > winW - SYSTEM_EDGE_GUARD_PX) {
         return;
       }
 
       innerHScroller = findHorizontalScrollableChild(target, container);
-      if (innerHScroller?.dataset?.noPageSwipe === 'true') {
-        return;
-      }
+      if (innerHScroller?.dataset?.noPageSwipe === 'true') return;
       nestedSwipeTabs = findNestedSwipeTabs(target, container);
 
       pageW = container.clientWidth || winW;
-      const restingX = -activeIdxRef.current * pageW;
 
-      // 若点击直连过渡尚在收尾，立即归位面板以便手势即时接管
-      if (tapTransitionTimerRef.current !== null || tapCleanupRef.current) {
-        clearTapTransition();
+      if (tapTimerRef.current !== null || tapCleanupRef.current) {
+        clearTapAnim();
       }
-
-      // 若正处于上一次手势切页滑行动画中，丝滑打断并从当前真实帧位置无缝续拖
-      if (swipeTransitionTimerRef.current !== null) {
-        window.clearTimeout(swipeTransitionTimerRef.current);
-        swipeTransitionTimerRef.current = null;
-        baseTranslateX = readCurrentTrackX(restingX);
-        track.style.transition = 'none';
-        track.style.transform = `translate3d(${baseTranslateX.toFixed(1)}px, 0, 0)`;
-      } else {
-        baseTranslateX = restingX;
+      if (swipeTimerRef.current !== null || swipeCleanupRef.current) {
+        clearSwipeAnim();
+        settlePanes(activeIdxRef.current);
       }
 
       cancelRaf();
@@ -331,6 +400,8 @@ export function SwipeablePager<T extends string>({
       lastTs = startTs;
       velocityX = 0;
       currentDragOffset = 0;
+      dragDir = 0;
+      neighborIdx = -1;
       mode = 'pending';
     };
 
@@ -343,7 +414,7 @@ export function SwipeablePager<T extends string>({
 
       const touch = findTouchById(e.touches, activeTouchId);
       if (!touch) {
-        if (e.touches.length === 0) finishSwipe(true);
+        finishSwipe(true);
         return;
       }
       const curX = touch.clientX;
@@ -352,12 +423,15 @@ export function SwipeablePager<T extends string>({
       const dy = curY - startY;
 
       if (mode === 'pending') {
-        if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+        if (!e.cancelable) {
           mode = 'vertical';
           return;
         }
-        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-          // 若处于趋势页嵌套子页签内且当前方向仍有相邻子页签，优先让位给子页签切换；首尾边界继续无缝衔接外层翻页
+        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx) * 1.15) {
+          mode = 'vertical';
+          return;
+        }
+        if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.05) {
           if (nestedSwipeTabs) {
             const canPrev = nestedSwipeTabs.dataset.canSwipePrev === 'true';
             const canNext = nestedSwipeTabs.dataset.canSwipeNext === 'true';
@@ -366,7 +440,6 @@ export function SwipeablePager<T extends string>({
               return;
             }
           }
-          // 若内部横向滚动条在该方向仍有余量，优先让位给内部横向滚动
           if (innerHScroller) {
             const maxLeft = Math.max(0, innerHScroller.scrollWidth - innerHScroller.clientWidth);
             if ((dx < 0 && innerHScroller.scrollLeft < maxLeft - 2) || (dx > 0 && innerHScroller.scrollLeft > 2)) {
@@ -376,8 +449,6 @@ export function SwipeablePager<T extends string>({
           }
           mode = 'horizontal';
           container.dataset.pagerDragging = 'true';
-          track.style.willChange = 'transform';
-          track.style.transition = 'none';
         } else {
           return;
         }
@@ -388,37 +459,16 @@ export function SwipeablePager<T extends string>({
       const now = performance.now();
       const dt = Math.max(4, now - lastTs);
       const instVelX = (curX - lastX) / dt;
-      velocityX = velocityX * 0.45 + instVelX * 0.55;
+      velocityX = velocityX * 0.4 + instVelX * 0.6;
       lastX = curX;
       lastTs = now;
-
-      const count = tabsRef.current.length;
-      const minX = -(count - 1) * pageW;
-      const rawVisualX = baseTranslateX + dx;
-      let clampedVisualX = rawVisualX;
-      if (rawVisualX > 0) {
-        clampedVisualX = dampElasticPull(rawVisualX);
-      } else if (rawVisualX < minX) {
-        clampedVisualX = minX + dampElasticPull(rawVisualX - minX);
-      }
-      currentDragOffset = clampedVisualX - baseTranslateX;
+      currentDragOffset = dx;
 
       if (rafId === null) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
           if (mode === 'horizontal') {
-            const nextX = baseTranslateX + currentDragOffset;
-            track.style.transform = `translate3d(${nextX.toFixed(1)}px, 0, 0)`;
-            if (swipeProgressListenerRef?.current && pageW > 0) {
-              const pos = -nextX / pageW;
-              const frac = Math.abs(pos - Math.round(pos)) * 2; // 0 at rest, 1 at exact midpoint
-              const velBoost = Math.min(0.45, Math.abs(velocityX) * 0.35);
-              swipeProgressListenerRef.current({
-                dragging: true,
-                position: pos,
-                stretch: Math.min(1, frac * 0.8 + velBoost),
-              });
-            }
+            applyLiveDrag(currentDragOffset);
           }
         });
       }
@@ -441,33 +491,77 @@ export function SwipeablePager<T extends string>({
       const idx = activeIdxRef.current;
       const list = tabsRef.current;
       const totalDt = Math.max(16, (lastTs > startTs ? lastTs : now) - startTs);
-      const recentVel = now - lastTs < 95 ? velocityX : 0;
+      const recentVel = now - lastTs < 130 ? velocityX : 0;
       const avgVel = (lastX - startX) / totalDt;
-      const effectiveVel = Math.abs(recentVel) >= Math.abs(avgVel) ? recentVel : avgVel;
+      const effectiveVel = Math.abs(recentVel) >= Math.abs(avgVel) ? recentVel * 0.7 + avgVel * 0.3 : avgVel;
 
-      const currentVisualX = baseTranslateX + currentDragOffset;
-      const offsetFromIdx = currentVisualX - -idx * pageW;
+      const dx = currentDragOffset;
       const targetIdx = cancelled
         ? idx
         : resolveSwipePageTarget({
             currentIndex: idx,
             pageCount: list.length,
-            offsetX: offsetFromIdx,
+            offsetX: dx,
             velocityX: effectiveVel,
             pageWidth: pageW,
+            circular: true,
           });
 
-      const targetPxX = -targetIdx * pageW;
-      const remainingPx = targetPxX - currentVisualX;
+      const curPane = paneRefs.current[idx];
+      const nIdx =
+        targetIdx !== idx
+          ? targetIdx
+          : neighborIdx >= 0
+            ? neighborIdx
+            : (idx + (dx < 0 ? 1 : -1) + list.length) % list.length;
+      const nPane = paneRefs.current[nIdx];
+      const dir: 1 | -1 = targetIdx !== idx ? (dx < 0 ? 1 : -1) : dragDir || (dx < 0 ? 1 : -1);
+
+      const remainingPx = targetIdx !== idx ? pageW - Math.abs(dx) : Math.abs(dx);
       const durMs = computePagerSnapDurationMs(remainingPx, effectiveVel);
 
-      if (swipeTransitionTimerRef.current !== null) {
-        window.clearTimeout(swipeTransitionTimerRef.current);
-      }
+      clearSwipeAnim();
 
-      track.style.willChange = 'transform';
-      track.style.transition = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      track.style.transform = `translate3d(${targetPxX.toFixed(1)}px, 0, 0)`;
+      const finalize = () => {
+        if (swipeTimerRef.current !== null) {
+          window.clearTimeout(swipeTimerRef.current);
+          swipeTimerRef.current = null;
+        }
+        if (swipeCleanupRef.current === finalize) {
+          swipeCleanupRef.current = null;
+        }
+        settlePanes(targetIdx);
+      };
+
+      if (curPane && nPane && curPane !== nPane) {
+        curPane.style.visibility = '';
+        nPane.style.visibility = '';
+        const easing = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+        curPane.style.willChange = 'transform';
+        nPane.style.willChange = 'transform';
+        curPane.style.transition = easing;
+        nPane.style.transition = easing;
+        if (targetIdx !== idx) {
+          curPane.style.transform = `translate3d(${(-dir * pageW).toFixed(1)}px, 0, 0)`;
+          nPane.style.transform = 'translate3d(0, 0, 0)';
+        } else {
+          curPane.style.transform = 'translate3d(0, 0, 0)';
+          nPane.style.transform = `translate3d(${(dir * pageW).toFixed(1)}px, 0, 0)`;
+        }
+        const onEnd = (ev: TransitionEvent) => {
+          if (ev.target === (targetIdx !== idx ? nPane : curPane) && ev.propertyName === 'transform') {
+            finalize();
+          }
+        };
+        const targetNode = targetIdx !== idx ? nPane : curPane;
+        targetNode.addEventListener('transitionend', onEnd);
+        swipeCleanupRef.current = () => {
+          targetNode.removeEventListener('transitionend', onEnd);
+        };
+        swipeTimerRef.current = window.setTimeout(finalize, durMs + 40);
+      } else {
+        settlePanes(targetIdx);
+      }
 
       if (swipeProgressListenerRef?.current) {
         swipeProgressListenerRef.current({
@@ -480,15 +574,10 @@ export function SwipeablePager<T extends string>({
 
       if (targetIdx !== idx) {
         skipNextTabTransitionRef.current = true;
-        onChangeTabRef.current(list[targetIdx], 'swipe');
+        startTransition(() => {
+          onChangeTabRef.current(list[targetIdx], 'swipe');
+        });
       }
-
-      swipeTransitionTimerRef.current = window.setTimeout(() => {
-        swipeTransitionTimerRef.current = null;
-        track.style.transition = 'none';
-        track.style.transform = `translate3d(${-targetIdx * 100}%, 0, 0)`;
-        track.style.willChange = 'auto';
-      }, durMs + 20);
     };
 
     const onTouchEnd = (e: TouchEvent) => {
@@ -512,8 +601,8 @@ export function SwipeablePager<T extends string>({
     container.addEventListener('click', onClickCapture, true);
     container.addEventListener('touchstart', onTouchStart, { passive: true });
     container.addEventListener('touchmove', onTouchMove, { passive: false });
-    container.addEventListener('touchend', onTouchEnd, { passive: true });
-    container.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
       detachInterrupt();
@@ -522,35 +611,39 @@ export function SwipeablePager<T extends string>({
       container.removeEventListener('click', onClickCapture, true);
       container.removeEventListener('touchstart', onTouchStart);
       container.removeEventListener('touchmove', onTouchMove);
-      container.removeEventListener('touchend', onTouchEnd);
-      container.removeEventListener('touchcancel', onTouchCancel);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, []);
+  }, [clearSwipeAnim, clearTapAnim, settlePanes, swipeProgressListenerRef]);
 
   return (
     <div ref={containerRef} data-swipe-pager-root="true" className="w-full h-full overflow-hidden relative">
-      <div ref={trackRef} className="flex h-full w-full">
-        {tabs.map((tab, idx) => (
-          <div
-            key={tab}
-            ref={(el) => {
-              paneRefs.current[idx] = el;
-            }}
-            data-pane-active={tab === activeTab ? 'true' : 'false'}
-            className="w-full h-full shrink-0 overflow-hidden relative"
-            style={{ contain: 'layout style paint' }}
+      {tabs.map((tab, idx) => (
+        <div
+          key={tab}
+          ref={(el) => {
+            paneRefs.current[idx] = el;
+          }}
+          data-pane-active={tab === activeTab ? 'true' : 'false'}
+          className="absolute inset-0 w-full h-full overflow-hidden"
+          style={{
+            contain: 'layout style paint',
+            visibility: tab === activeTab ? undefined : 'hidden',
+            opacity: tab === activeTab ? undefined : 0,
+            transform: tab === activeTab ? 'translate3d(0, 0, 0)' : 'translate3d(-200%, 0, 0)',
+            pointerEvents: tab === activeTab ? 'auto' : 'none',
+          }}
+        >
+          <ElasticScrollView
+            scrollKey={tab}
+            savedScrollMap={savedScrollMap}
+            className="w-full h-full"
+            innerClassName={paneInnerClassName}
           >
-            <ElasticScrollView
-              scrollKey={tab}
-              savedScrollMap={savedScrollMap}
-              className="w-full h-full"
-              innerClassName={paneInnerClassName}
-            >
-              {renderPane(tab, tab === activeTab)}
-            </ElasticScrollView>
-          </div>
-        ))}
-      </div>
+            {renderPane(tab, tab === activeTab)}
+          </ElasticScrollView>
+        </div>
+      ))}
     </div>
   );
 }

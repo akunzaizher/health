@@ -1,5 +1,5 @@
 /**
- * 食品库全局审计（内置核心 + public/food-data/ 全量 32 分片 + 常规食饮）：
+ * 食品库全局审计（内置核心 + public/food-data/ 全量 32 分片 + 常规食品）：
  * 检查唯一性、中文化、分类 / 单位 / 营养数据自洽性、条码桶指针有效性与包体 gzip 预算。
  *
  * 运行：node --import ./scripts/register-ts-loader.mjs scripts/audit-food-library.ts [--json out.json]
@@ -254,7 +254,7 @@ async function main() {
   console.log('一级分组', {
     门店精选: `${storeCounts.size} 家 (>=20款: ${stores20} 家, 共 ${secCount['门店精选'] ?? 0} 条)`,
     品牌好物: `${brandCounts.size} 个 (>=20款: ${brands20} 个, 共 ${secCount['品牌好物'] ?? 0} 条)`,
-    常规食饮: `${secCount['常规食饮'] ?? 0} 项`,
+    常规食品: `${secCount['常规食品'] ?? 0} 项`,
   });
   console.log('细分品类', subCount);
   console.log('五大分类', libCount);

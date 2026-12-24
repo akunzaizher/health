@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -18,9 +18,11 @@ import {
 import type {
   DailyBodyMetric,
   DailyTargets,
+  PendingScaleReading,
   SleepQuality,
   UserProfile,
 } from '../../types/health';
+import { PendingScaleStrip } from '../PendingScaleStrip';
 import {
   computeWeightMovingAverage,
   formatShortDate,
@@ -28,25 +30,36 @@ import {
   round1,
 } from '../../utils/nutrition';
 import { SegmentedControl } from '../SegmentedControl';
+import { afterNextVsync } from '../../services/vsyncScheduler';
+import {
+  attachGestureInterruptGuards,
+  findTouchById,
+  shouldEndPrimaryTouch,
+} from '../../utils/touchTracking';
 
 import {
+  BODY_METRIC_TABS,
   buildTrendsAnalytics,
   formatCircularMin,
+  stepBodyMetricTab,
   timeStrToCircularMin,
+  type BodyMetricTab,
   type DayAggregate,
   type TrendsAnalytics,
 } from '../../utils/trendsAnalytics';
 export {
+  BODY_METRIC_TABS,
   buildTrendsAnalytics,
   formatCircularMin,
+  stepBodyMetricTab,
   timeStrToCircularMin,
+  type BodyMetricTab,
   type DayAggregate,
   type TrendsAnalytics,
 };
 
 /* ==================== 1. 重构：体重与体态趋势面板 ==================== */
 
-type BodyMetricTab = 'weight' | 'bmi' | 'fat' | 'waist';
 type PeriodSpan = 7 | 14 | 30;
 
 const BODY_TREND_PERIOD_STORAGE_KEY = 'vitallite_body_trend_period_v1';
@@ -75,18 +88,24 @@ export const BodyTrendPanel: React.FC<{
   todayStr: string;
   profile: UserProfile;
   bodyMetrics: Record<string, DailyBodyMetric>;
+  pendingScaleReadings?: PendingScaleReading[];
   onQuickRecordWeight: () => void;
   onQuickRecordMetric?: (kind: 'weight' | 'fat' | 'waist') => void;
   onDeleteScaleEntry?: (dateStr: string, entryId: string) => void;
+  onDeletePendingScale?: (readingId: string) => void;
+  onAssignPendingScale?: (reading: PendingScaleReading) => void;
   compact?: boolean;
 }> = React.memo(
   ({
     todayStr,
     profile,
     bodyMetrics,
+    pendingScaleReadings = [],
     onQuickRecordWeight,
     onQuickRecordMetric,
     onDeleteScaleEntry,
+    onDeletePendingScale,
+    onAssignPendingScale,
     compact = false,
   }) => {
     const todayScaleLogs = bodyMetrics[todayStr]?.scaleLogs ?? [];
@@ -94,10 +113,368 @@ export const BodyTrendPanel: React.FC<{
     const [metricTab, setMetricTab] = useState<BodyMetricTab>('weight');
     const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
 
-    const handleQuickMetric = () => {
+    const metricSwipeAreaRef = useRef<HTMLDivElement | null>(null);
+    const metricStageRef = useRef<HTMLDivElement | null>(null);
+    const metricPaneRefs = useRef<Array<HTMLDivElement | null>>([null, null, null, null]);
+    const metricIdxRef = useRef(0);
+    const metricAnimTimerRef = useRef<number | null>(null);
+    const metricCleanupEndRef = useRef<(() => void) | null>(null);
+    const metricTabRef = useRef<BodyMetricTab>(metricTab);
+    metricTabRef.current = metricTab;
+    metricIdxRef.current = BODY_METRIC_TABS.indexOf(metricTab);
+
+    const clearMetricAnimTimers = useCallback(() => {
+      if (metricAnimTimerRef.current !== null) {
+        window.clearTimeout(metricAnimTimerRef.current);
+        metricAnimTimerRef.current = null;
+      }
+      if (metricCleanupEndRef.current) {
+        metricCleanupEndRef.current();
+        metricCleanupEndRef.current = null;
+      }
+    }, []);
+
+    const settleMetricPanes = useCallback((activeIdx: number) => {
+      clearMetricAnimTimers();
+      for (let i = 0; i < BODY_METRIC_TABS.length; i++) {
+        const pane = metricPaneRefs.current[i];
+        if (!pane) continue;
+        pane.style.transition = '';
+        pane.style.willChange = 'auto';
+        if (i === activeIdx) {
+          pane.style.visibility = '';
+          pane.style.opacity = '';
+          pane.style.pointerEvents = 'auto';
+          pane.style.transform = 'translate3d(0, 0, 0)';
+        } else {
+          pane.style.visibility = 'hidden';
+          pane.style.opacity = '0';
+          pane.style.pointerEvents = 'none';
+          pane.style.transform = 'translate3d(-200%, 0, 0)';
+        }
+      }
+    }, [clearMetricAnimTimers]);
+
+    const animateMetricTransition = useCallback(
+      (fromIdx: number, toIdx: number, dir: 1 | -1, startOffsetPx = 0) => {
+        const stage = metricStageRef.current;
+        const fromPane = metricPaneRefs.current[fromIdx];
+        const toPane = metricPaneRefs.current[toIdx];
+        const width = stage?.clientWidth || 300;
+        if (!fromPane || !toPane || width <= 0) {
+          settleMetricPanes(toIdx);
+          return;
+        }
+        clearMetricAnimTimers();
+
+        for (let i = 0; i < BODY_METRIC_TABS.length; i++) {
+          const pane = metricPaneRefs.current[i];
+          if (!pane) continue;
+          if (i !== fromIdx && i !== toIdx) {
+            pane.style.transition = '';
+            pane.style.visibility = 'hidden';
+            pane.style.opacity = '0';
+            pane.style.pointerEvents = 'none';
+            pane.style.transform = 'translate3d(-200%, 0, 0)';
+            pane.style.willChange = 'auto';
+          }
+        }
+
+        fromPane.style.visibility = '';
+        fromPane.style.opacity = '';
+        fromPane.style.pointerEvents = 'none';
+        fromPane.style.willChange = 'transform';
+        fromPane.style.transition = 'none';
+        fromPane.style.transform = `translate3d(${startOffsetPx.toFixed(1)}px, 0, 0)`;
+
+        toPane.style.visibility = '';
+        toPane.style.opacity = '';
+        toPane.style.pointerEvents = 'auto';
+        toPane.style.willChange = 'transform';
+        toPane.style.transition = 'none';
+        toPane.style.transform = `translate3d(${(dir * width + startOffsetPx).toFixed(1)}px, 0, 0)`;
+
+        const finalize = () => {
+          settleMetricPanes(toIdx);
+        };
+
+        const runGlide = () => {
+          const easing = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+          fromPane.style.transition = easing;
+          toPane.style.transition = easing;
+          fromPane.style.transform = `translate3d(${(-dir * width).toFixed(1)}px, 0, 0)`;
+          toPane.style.transform = 'translate3d(0, 0, 0)';
+
+          const onEnd = (ev: TransitionEvent) => {
+            if (ev.target === toPane && ev.propertyName === 'transform') finalize();
+          };
+          toPane.addEventListener('transitionend', onEnd);
+          metricCleanupEndRef.current = () => {
+            toPane.removeEventListener('transitionend', onEnd);
+          };
+          metricAnimTimerRef.current = window.setTimeout(finalize, 220);
+        };
+
+        if (Math.abs(startOffsetPx) > 0.5) {
+          runGlide();
+        } else {
+          afterNextVsync(runGlide);
+        }
+      },
+      [clearMetricAnimTimers, settleMetricPanes]
+    );
+
+    const selectMetricTab = useCallback(
+      (next: BodyMetricTab) => {
+        const curIdx = metricIdxRef.current;
+        const nextIdx = BODY_METRIC_TABS.indexOf(next);
+        if (nextIdx < 0 || nextIdx === curIdx) return;
+        const dir: 1 | -1 = nextIdx > curIdx ? 1 : -1;
+        metricIdxRef.current = nextIdx;
+        setMetricTab(next);
+        setSelectedIdx(null);
+        animateMetricTransition(curIdx, nextIdx, dir, 0);
+      },
+      [animateMetricTransition]
+    );
+
+    useLayoutEffect(() => {
+      settleMetricPanes(metricIdxRef.current);
+      return clearMetricAnimTimers;
+    }, [settleMetricPanes, clearMetricAnimTimers]);
+
+    useEffect(() => {
+      const area = metricSwipeAreaRef.current;
+      if (!area) return;
+
+      let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+      let activeTouchId: number | null = null;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastTs = 0;
+      let velocityX = 0;
+      let offsetX = 0;
+      let dragDir: 1 | -1 | 0 = 0;
+      let neighborIdx = -1;
+      let rafId: number | null = null;
+      let suppressClickUntil = 0;
+
+      const cancelRaf = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      };
+
+      const applyLiveDrag = (dx: number) => {
+          const stage = metricStageRef.current;
+          const stride = (stage?.clientWidth || 300) + 16;
+          const curIdx = metricIdxRef.current;
+          const dir: 1 | -1 = dx < 0 ? 1 : -1;
+          const targetIdx = (curIdx + dir + BODY_METRIC_TABS.length) % BODY_METRIC_TABS.length;
+          dragDir = dir;
+          neighborIdx = targetIdx;
+
+          for (let i = 0; i < BODY_METRIC_TABS.length; i++) {
+            const pane = metricPaneRefs.current[i];
+            if (!pane) continue;
+            if (i === curIdx) {
+              pane.style.visibility = '';
+              pane.style.opacity = '';
+              pane.style.pointerEvents = 'auto';
+              pane.style.willChange = 'transform';
+              pane.style.transition = 'none';
+              pane.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
+            } else if (i === targetIdx) {
+              pane.style.visibility = '';
+              pane.style.opacity = '';
+              pane.style.pointerEvents = 'none';
+              pane.style.willChange = 'transform';
+              pane.style.transition = 'none';
+              pane.style.transform = `translate3d(${(dir * stride + dx).toFixed(1)}px, 0, 0)`;
+          } else {
+            pane.style.visibility = 'hidden';
+            pane.style.opacity = '0';
+            pane.style.pointerEvents = 'none';
+            pane.style.transition = '';
+            pane.style.transform = 'translate3d(-200%, 0, 0)';
+            pane.style.willChange = 'auto';
+          }
+        }
+      };
+
+      const snapBackDrag = (fromIdx: number, nIdx: number, dir: 1 | -1) => {
+        const stage = metricStageRef.current;
+        const width = stage?.clientWidth || 300;
+        const fromPane = metricPaneRefs.current[fromIdx];
+        const nPane = nIdx >= 0 ? metricPaneRefs.current[nIdx] : null;
+        clearMetricAnimTimers();
+        const easing = 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)';
+        if (fromPane) {
+          fromPane.style.transition = easing;
+          fromPane.style.transform = 'translate3d(0, 0, 0)';
+        }
+        if (nPane) {
+          nPane.style.transition = easing;
+          nPane.style.transform = `translate3d(${(dir * width).toFixed(1)}px, 0, 0)`;
+        }
+        const finalize = () => settleMetricPanes(fromIdx);
+        if (fromPane) {
+          const onEnd = (ev: TransitionEvent) => {
+            if (ev.target === fromPane && ev.propertyName === 'transform') finalize();
+          };
+          fromPane.addEventListener('transitionend', onEnd);
+          metricCleanupEndRef.current = () => {
+            fromPane.removeEventListener('transitionend', onEnd);
+          };
+        }
+        metricAnimTimerRef.current = window.setTimeout(finalize, 210);
+      };
+
+      const onTouchStart = (e: TouchEvent) => {
+        if (activeTouchId !== null || e.touches.length !== 1) return;
+        e.stopPropagation();
+        clearMetricAnimTimers();
+        cancelRaf();
+        const t = e.touches[0];
+        activeTouchId = t.identifier;
+        startX = t.clientX;
+        startY = t.clientY;
+        lastX = startX;
+        lastTs = performance.now();
+        velocityX = 0;
+        offsetX = 0;
+        dragDir = 0;
+        neighborIdx = -1;
+        mode = 'pending';
+      };
+
+      const onTouchMove = (e: TouchEvent) => {
+        if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
+        const t = findTouchById(e.touches, activeTouchId);
+        if (!t) {
+          finishDrag(true);
+          return;
+        }
+        const curX = t.clientX;
+        const curY = t.clientY;
+        const dx = curX - startX;
+        const dy = curY - startY;
+
+        if (mode === 'pending') {
+          if (!e.cancelable) {
+            mode = 'vertical';
+            return;
+          }
+          if (Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 1.15) {
+            mode = 'vertical';
+            return;
+          }
+          if (Math.abs(dx) > 7 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            mode = 'horizontal';
+            e.stopPropagation();
+          } else {
+            return;
+          }
+        }
+
+        if (!e.cancelable) {
+          finishDrag(true);
+          return;
+        }
+        e.stopPropagation();
+        e.preventDefault();
+
+        const now = performance.now();
+        const dt = Math.max(4, now - lastTs);
+        velocityX = velocityX * 0.4 + ((curX - lastX) / dt) * 0.6;
+        lastX = curX;
+        lastTs = now;
+        const width = metricStageRef.current?.clientWidth || 300;
+        offsetX = Math.max(-width, Math.min(width, dx));
+
+        if (rafId === null) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            if (mode !== 'horizontal') return;
+            applyLiveDrag(offsetX);
+          });
+        }
+      };
+
+      const finishDrag = (cancelled: boolean) => {
+        activeTouchId = null;
+        if (mode !== 'horizontal') {
+          mode = 'idle';
+          return;
+        }
+        mode = 'idle';
+        cancelRaf();
+        suppressClickUntil = performance.now() + 220;
+
+        const width = metricStageRef.current?.clientWidth || 300;
+        const curIdx = metricIdxRef.current;
+        const dir: 1 | -1 = dragDir !== 0 ? dragDir : offsetX < 0 ? 1 : -1;
+        const targetIdx =
+          neighborIdx >= 0
+            ? neighborIdx
+            : (curIdx + dir + BODY_METRIC_TABS.length) % BODY_METRIC_TABS.length;
+        const commitDist = Math.min(34, width * 0.14);
+        const shouldCommit =
+          !cancelled &&
+          (Math.abs(offsetX) >= commitDist ||
+            (Math.abs(offsetX) >= 12 && Math.abs(velocityX) >= 0.22));
+
+        if (!shouldCommit) {
+          snapBackDrag(curIdx, targetIdx, dir);
+          return;
+        }
+
+        const nextTab = BODY_METRIC_TABS[targetIdx];
+        metricIdxRef.current = targetIdx;
+        setMetricTab(nextTab);
+        setSelectedIdx(null);
+        animateMetricTransition(curIdx, targetIdx, dir, offsetX);
+      };
+
+      const onTouchEnd = (e: TouchEvent) => {
+        if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+        finishDrag(false);
+      };
+      const onTouchCancel = () => finishDrag(true);
+      const detachInterrupt = attachGestureInterruptGuards(() => {
+        if (activeTouchId !== null || mode === 'horizontal') finishDrag(true);
+      });
+      const onClickCapture = (e: MouseEvent) => {
+        if (performance.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      };
+
+      area.addEventListener('click', onClickCapture, true);
+      area.addEventListener('touchstart', onTouchStart, { passive: true });
+      area.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd, { passive: true });
+      window.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+      return () => {
+        detachInterrupt();
+        cancelRaf();
+        area.removeEventListener('click', onClickCapture, true);
+        area.removeEventListener('touchstart', onTouchStart);
+        area.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchCancel);
+      };
+    }, [animateMetricTransition, clearMetricAnimTimers, settleMetricPanes]);
+
+    const handleQuickMetric = (tabOverride?: BodyMetricTab) => {
+      const targetTab = tabOverride ?? metricTabRef.current;
       if (onQuickRecordMetric) {
-        if (metricTab === 'fat') onQuickRecordMetric('fat');
-        else if (metricTab === 'waist') onQuickRecordMetric('waist');
+        if (targetTab === 'fat') onQuickRecordMetric('fat');
+        else if (targetTab === 'waist') onQuickRecordMetric('waist');
         else onQuickRecordMetric('weight');
         return;
       }
@@ -112,139 +489,169 @@ export const BodyTrendPanel: React.FC<{
       ? Math.max(0.5, profile.heightCm / 100)
       : null;
 
-  const series = useMemo(() => {
-    const weightMa =
-      metricTab === 'weight' ? computeWeightMovingAverage(dates, bodyMetrics, 7) : null;
-    return dates.map((date, idx) => {
-      const m = bodyMetrics[date];
-      let val: number | undefined;
-      if (metricTab === 'weight') val = m?.weightKg;
-      else if (metricTab === 'bmi') {
-        val =
-          m?.weightKg !== undefined && heightM !== null
-            ? round1(m.weightKg / (heightM * heightM))
-            : undefined;
-      } else if (metricTab === 'fat') val = m?.bodyFatPct;
-      else val = m?.waistCm;
-
-      return {
-        date,
-        val,
-        avg7: weightMa?.[idx]?.avg7,
-      };
-    });
-  }, [dates, bodyMetrics, metricTab, heightM]);
-
-  const validPoints = useMemo(
-    () =>
-      series
-        .map((p, i) => (typeof p.val === 'number' ? { idx: i, date: p.date, val: p.val } : null))
-        .filter((x): x is { idx: number; date: string; val: number } => x !== null),
-    [series]
-  );
-
-  const meta = (() => {
-    switch (metricTab) {
-      case 'weight':
-        return {
-          label: '体重',
-          unit: 'kg',
-          color: 'var(--t-protein)',
-          baseline: profile.weightKg,
-          target: profile.healthGoals?.targetWeightKg,
-        };
-      case 'bmi':
-        return {
-          label: 'BMI',
-          unit: '',
-          color: 'var(--t-accent)',
-          baseline:
-            profile.weightKg !== undefined && heightM !== null
-              ? round1(profile.weightKg / (heightM * heightM))
-              : undefined,
-          target: 21.5,
-        };
-      case 'fat':
-        return {
-          label: '体脂',
-          unit: '%',
-          color: 'var(--t-fat)',
-          baseline: profile.bodyFatPct,
-          target: profile.healthGoals?.targetBodyFatPct,
-        };
-      case 'waist':
-        return {
-          label: '腰围',
-          unit: 'cm',
-          color: 'var(--t-carbs)',
-          baseline: profile.waistCm,
-          target: profile.healthGoals?.targetWaistCm,
-        };
-    }
-  })();
-
-  const latestVal =
-    validPoints.length > 0 ? validPoints[validPoints.length - 1].val : meta.baseline;
-  const firstVal = validPoints.length > 0 ? validPoints[0].val : undefined;
-  const delta =
-    validPoints.length >= 2 && latestVal !== undefined && firstVal !== undefined
-      ? round1(latestVal - firstVal)
-      : undefined;
-  const avgVal =
-    validPoints.length > 0
-      ? round1(validPoints.reduce((s, p) => s + p.val, 0) / validPoints.length)
-      : latestVal;
-  const minVal = validPoints.length > 0 ? Math.min(...validPoints.map((p) => p.val)) : latestVal;
-  const maxVal = validPoints.length > 0 ? Math.max(...validPoints.map((p) => p.val)) : latestVal;
-
-  // 估算周变化速率（kg/周 等）
-  const weeklyRate = (() => {
-    if (validPoints.length < 2) return null;
-    const spanDays = Math.max(1, validPoints[validPoints.length - 1].idx - validPoints[0].idx);
-    return round1(((validPoints[validPoints.length - 1].val - validPoints[0].val) / spanDays) * 7);
-  })();
-
-  const activePoint =
-    selectedIdx !== null
-      ? validPoints.find((p) => p.idx === selectedIdx) ?? validPoints[validPoints.length - 1]
-      : validPoints[validPoints.length - 1];
-
   const chartW = 320;
   const chartH = compact ? 108 : 140;
   const padX = 16;
   const padY = 18;
-  const valuesForBounds = [
-    ...validPoints.map((p) => p.val),
-    ...(meta.target !== undefined ? [meta.target] : []),
-    ...(validPoints.length === 0 && meta.baseline !== undefined ? [meta.baseline] : []),
-  ];
-  const rawMin = valuesForBounds.length > 0 ? Math.min(...valuesForBounds) : 50;
-  const rawMax = valuesForBounds.length > 0 ? Math.max(...valuesForBounds) : 70;
-  const margin = Math.max(0.8, (rawMax - rawMin) * 0.2);
-  const yMin = rawMin - margin;
-  const yMax = rawMax + margin;
-  const ySpan = Math.max(1, yMax - yMin);
 
-  const toX = (idx: number) => padX + (idx / Math.max(1, series.length - 1)) * (chartW - padX * 2);
-  const toY = (v: number) => chartH - padY - ((v - yMin) / ySpan) * (chartH - padY * 2);
+  const metricModels = useMemo(() => {
+    const weightMa = computeWeightMovingAverage(dates, bodyMetrics, 7);
 
-  const linePts = validPoints.map((p) => ({ ...p, x: toX(p.idx), y: toY(p.val) }));
-  const linePath = linePts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-  const areaPath =
-    linePts.length >= 2
-      ? `${linePath} L ${linePts[linePts.length - 1].x} ${chartH - padY} L ${linePts[0].x} ${chartH - padY} Z`
-      : '';
-  const maPts = series
-    .map((p, i) => (p.avg7 !== undefined ? { x: toX(i), y: toY(p.avg7) } : null))
-    .filter((x): x is { x: number; y: number } => x !== null);
-  const maPath = maPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-  const targetY = meta.target !== undefined ? toY(meta.target) : null;
+    const buildModel = (tab: BodyMetricTab) => {
+      const series = dates.map((date, idx) => {
+        const m = bodyMetrics[date];
+        let val: number | undefined;
+        if (tab === 'weight') val = m?.weightKg;
+        else if (tab === 'bmi') {
+          val =
+            m?.weightKg !== undefined && heightM !== null
+              ? round1(m.weightKg / (heightM * heightM))
+              : undefined;
+        } else if (tab === 'fat') val = m?.bodyFatPct;
+        else val = m?.waistCm;
 
-  const distToTarget =
-    latestVal !== undefined && meta.target !== undefined ? round1(latestVal - meta.target) : null;
+        return {
+          date,
+          val,
+          avg7: tab === 'weight' ? weightMa?.[idx]?.avg7 : undefined,
+        };
+      });
+
+      const validPoints = series
+        .map((p, i) => (typeof p.val === 'number' ? { idx: i, date: p.date, val: p.val } : null))
+        .filter((x): x is { idx: number; date: string; val: number } => x !== null);
+
+      const meta =
+        tab === 'weight'
+          ? {
+              label: '体重',
+              unit: 'kg',
+              color: 'var(--t-protein)',
+              baseline: profile.weightKg,
+              target: profile.healthGoals?.targetWeightKg,
+            }
+          : tab === 'bmi'
+            ? {
+                label: 'BMI',
+                unit: '',
+                color: 'var(--t-accent)',
+                baseline:
+                  profile.weightKg !== undefined && heightM !== null
+                    ? round1(profile.weightKg / (heightM * heightM))
+                    : undefined,
+                target: 21.5,
+              }
+            : tab === 'fat'
+              ? {
+                  label: '体脂',
+                  unit: '%',
+                  color: 'var(--t-fat)',
+                  baseline: profile.bodyFatPct,
+                  target: profile.healthGoals?.targetBodyFatPct,
+                }
+              : {
+                  label: '腰围',
+                  unit: 'cm',
+                  color: 'var(--t-carbs)',
+                  baseline: profile.waistCm,
+                  target: profile.healthGoals?.targetWaistCm,
+                };
+
+      const latestVal =
+        validPoints.length > 0 ? validPoints[validPoints.length - 1].val : meta.baseline;
+      const firstVal = validPoints.length > 0 ? validPoints[0].val : undefined;
+      const delta =
+        validPoints.length >= 2 && latestVal !== undefined && firstVal !== undefined
+          ? round1(latestVal - firstVal)
+          : undefined;
+      const avgVal =
+        validPoints.length > 0
+          ? round1(validPoints.reduce((s, p) => s + p.val, 0) / validPoints.length)
+          : latestVal;
+      const minVal = validPoints.length > 0 ? Math.min(...validPoints.map((p) => p.val)) : latestVal;
+      const maxVal = validPoints.length > 0 ? Math.max(...validPoints.map((p) => p.val)) : latestVal;
+      const weeklyRate =
+        validPoints.length >= 2
+          ? round1(
+              ((validPoints[validPoints.length - 1].val - validPoints[0].val) /
+                Math.max(1, validPoints[validPoints.length - 1].idx - validPoints[0].idx)) *
+                7
+            )
+          : null;
+
+      const valuesForBounds = [
+        ...validPoints.map((p) => p.val),
+        ...(meta.target !== undefined ? [meta.target] : []),
+        ...(validPoints.length === 0 && meta.baseline !== undefined ? [meta.baseline] : []),
+      ];
+      const rawMin = valuesForBounds.length > 0 ? Math.min(...valuesForBounds) : 50;
+      const rawMax = valuesForBounds.length > 0 ? Math.max(...valuesForBounds) : 70;
+      const margin = Math.max(0.8, (rawMax - rawMin) * 0.2);
+      const yMin = rawMin - margin;
+      const yMax = rawMax + margin;
+      const ySpan = Math.max(1, yMax - yMin);
+
+      const toX = (idx: number) => padX + (idx / Math.max(1, series.length - 1)) * (chartW - padX * 2);
+      const toY = (v: number) => chartH - padY - ((v - yMin) / ySpan) * (chartH - padY * 2);
+
+      const linePts = validPoints.map((p) => ({ ...p, x: toX(p.idx), y: toY(p.val) }));
+      const linePath = linePts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+      const areaPath =
+        linePts.length >= 2
+          ? `${linePath} L ${linePts[linePts.length - 1].x} ${chartH - padY} L ${linePts[0].x} ${chartH - padY} Z`
+          : '';
+      const maPts = series
+        .map((p, i) => (p.avg7 !== undefined ? { x: toX(i), y: toY(p.avg7) } : null))
+        .filter((x): x is { x: number; y: number } => x !== null);
+      const maPath = maPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+      const targetY = meta.target !== undefined ? toY(meta.target) : null;
+      const distToTarget =
+        latestVal !== undefined && meta.target !== undefined ? round1(latestVal - meta.target) : null;
+
+      return {
+        tab,
+        meta,
+        validPoints,
+        latestVal,
+        delta,
+        avgVal,
+        minVal,
+        maxVal,
+        weeklyRate,
+        linePts,
+        linePath,
+        areaPath,
+        maPts,
+        maPath,
+        targetY,
+        distToTarget,
+      };
+    };
+
+    return {
+      weight: buildModel('weight'),
+      bmi: buildModel('bmi'),
+      fat: buildModel('fat'),
+      waist: buildModel('waist'),
+    };
+  }, [
+    dates,
+    bodyMetrics,
+    heightM,
+    chartH,
+    profile.weightKg,
+    profile.bodyFatPct,
+    profile.waistCm,
+    profile.healthGoals?.targetWeightKg,
+    profile.healthGoals?.targetBodyFatPct,
+    profile.healthGoals?.targetWaistCm,
+  ]);
+
+  const activeModel = metricModels[metricTab];
+  const { meta, avgVal, minVal, maxVal, weeklyRate } = activeModel;
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 h-full flex-1 flex flex-col gap-3">
       {/* 标题 + 周期切换 + 快捷记体态 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
@@ -274,7 +681,7 @@ export const BodyTrendPanel: React.FC<{
           />
           <button
             type="button"
-            onClick={handleQuickMetric}
+            onClick={() => handleQuickMetric()}
             className="text-[10px] font-bold px-2 py-1 rounded-full t-pill-soft inline-flex items-center gap-0.5 active:scale-95 transition"
           >
             <Plus className="w-3 h-3" /> {quickMetricLabel}
@@ -282,209 +689,279 @@ export const BodyTrendPanel: React.FC<{
         </div>
       </div>
 
-      {/* 4 维度体态指标切换胶囊 */}
-      <SegmentedControl<BodyMetricTab>
-        options={[
-          { value: 'weight', label: '体重' },
-          { value: 'bmi', label: 'BMI' },
-          { value: 'fat', label: '体脂' },
-          { value: 'waist', label: '腰围' },
-        ]}
-        value={metricTab}
-        onChange={(k) => {
-          setMetricTab(k);
-          setSelectedIdx(null);
-        }}
-        surface="muted"
-        fullWidth
-        radiusClass="rounded-xl"
-        thumbRadiusClass="rounded-lg"
-        className="p-0.5 gap-1"
-        itemClassName="py-1.5 text-[11px] font-bold"
-        inactiveClassName="opacity-70 hover:opacity-100"
-        ariaLabel="体态维度"
-      />
-
-      {/* 当前焦点数值条 + 目标差值 */}
-      <div className="flex items-baseline justify-between gap-2 tabular-nums">
-        <div className="flex items-baseline gap-1.5">
-          <span className="text-2xl font-black leading-none" style={{ color: meta.color }}>
-            {activePoint ? activePoint.val : latestVal !== undefined ? latestVal : '--'}
-          </span>
-          {meta.unit && <span className="text-xs opacity-60 font-semibold">{meta.unit}</span>}
-          <span className="text-[10px] opacity-55">
-            {activePoint
-              ? `${formatShortDate(activePoint.date)} 实测`
-              : latestVal !== undefined
-                ? '档案基线'
-                : '暂未记录'}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 text-[10px] font-bold">
-          {delta !== undefined && (
-            <span className="px-2 py-0.5 rounded-full t-pill-soft inline-flex items-center gap-0.5">
-              {delta > 0 ? (
-                <TrendingUp className="w-3 h-3" />
-              ) : (
-                <TrendingDown className="w-3 h-3" />
-              )}
-              {delta > 0 ? `+${delta}` : delta}
-              {meta.unit}
-            </span>
-          )}
-          {distToTarget !== null && (
-            <span className="opacity-60">
-              距目标 {distToTarget > 0 ? `+${distToTarget}` : distToTarget}
-              {meta.unit}
-            </span>
-          )}
-        </div>
+      {/* 维度按钮仅支持点击切换；下方 4 维度体态图舞台支持跟手循环滑页 */}
+      <div
+        data-no-page-swipe="true"
+        data-no-trends-swipe="true"
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+      >
+        <SegmentedControl<BodyMetricTab>
+          options={BODY_METRIC_TABS.map((k) => ({
+            value: k,
+            label: k === 'weight' ? '体重' : k === 'bmi' ? 'BMI' : k === 'fat' ? '体脂' : '腰围',
+          }))}
+          value={metricTab}
+          onChange={selectMetricTab}
+          surface="muted"
+          fullWidth
+          radiusClass="rounded-xl"
+          thumbRadiusClass="rounded-lg"
+          className="p-0.5 gap-1"
+          itemClassName="py-1.5 text-[11px] font-bold"
+          inactiveClassName="opacity-70 hover:opacity-100"
+          ariaLabel="体态维度"
+        />
       </div>
 
-      {/* 交互曲线画布（即使仅 0~1 条记录也给出目标锚点可视化，绝不空白占位） */}
-      <div className="t-card-muted rounded-2xl p-2.5 flex-1 flex flex-col justify-center">
-        {linePts.length >= 2 ? (
-          <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-36 overflow-visible">
-            <defs>
-              <linearGradient id={`bodyGrad-${metricTab}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={meta.color} stopOpacity="0.26" />
-                <stop offset="100%" stopColor={meta.color} stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-            {targetY !== null && (
-              <>
-                <line
-                  x1={padX}
-                  x2={chartW - padX}
-                  y1={targetY}
-                  y2={targetY}
-                  stroke={meta.color}
-                  strokeOpacity="0.45"
-                  strokeDasharray="4 4"
-                  strokeWidth="1.2"
-                />
-                <text
-                  x={chartW - padX}
-                  y={Math.max(11, targetY - 4)}
-                  textAnchor="end"
-                  fontSize="9"
-                  fill="currentColor"
-                  opacity="0.55"
-                >
-                  目标 {meta.target}
-                  {meta.unit}
-                </text>
-              </>
-            )}
-            {areaPath && <path d={areaPath} fill={`url(#bodyGrad-${metricTab})`} />}
-            <path
-              d={linePath}
-              fill="none"
-              stroke={meta.color}
-              strokeOpacity={metricTab === 'weight' && maPts.length >= 2 ? '0.45' : '0.95'}
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            {metricTab === 'weight' && maPts.length >= 2 && (
-              <path
-                d={maPath}
-                fill="none"
-                stroke={meta.color}
-                strokeWidth="2.6"
-                strokeLinecap="round"
-              />
-            )}
-            {linePts.map((pt) => {
-              const isSelected = activePoint?.idx === pt.idx;
-              return (
-                <g
-                  key={pt.date}
-                  onClick={() => setSelectedIdx(pt.idx)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <circle cx={pt.x} cy={pt.y} r="10" fill="transparent" />
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={isSelected ? '4.8' : '3'}
-                    fill={isSelected ? meta.color : 'var(--t-card-bg)'}
-                    stroke={meta.color}
-                    strokeWidth="2"
-                  />
-                </g>
-              );
-            })}
-            <text x={padX} y={chartH - 3} fontSize="9" fill="currentColor" opacity="0.5">
-              {formatShortDate(dates[0])}
-            </text>
-            <text
-              x={chartW - padX}
-              y={chartH - 3}
-              textAnchor="end"
-              fontSize="9"
-              fill="currentColor"
-              opacity="0.5"
-            >
-              {formatShortDate(dates[dates.length - 1])}
-            </text>
-          </svg>
-        ) : (
-          <div className="relative overflow-hidden min-h-[132px] py-4 px-3 flex flex-col justify-between">
-            <div aria-hidden="true" className="pointer-events-none absolute inset-x-3 inset-y-4 flex flex-col justify-between opacity-20">
-              <div className="w-full border-t border-dashed" style={{ borderColor: 'var(--t-text-primary)' }} />
-              <div className="w-full border-t border-dashed" style={{ borderColor: 'var(--t-text-primary)' }} />
-              <div className="w-full border-t border-dashed" style={{ borderColor: 'var(--t-text-primary)' }} />
-            </div>
-            <div className="relative z-10 flex items-center justify-between text-[10px] opacity-55 tabular-nums">
-              <span>{meta.label}趋势</span>
-              {meta.target !== undefined && <span>目标 {meta.target}{meta.unit}</span>}
-            </div>
-            <div className="relative z-10 my-auto flex flex-col items-center justify-center gap-2 text-center py-2">
-              <span className="text-xs font-bold opacity-75">
-                {linePts.length === 1
-                  ? `${formatShortDate(linePts[0].date)} · ${linePts[0].val}${meta.unit}`
-                  : latestVal !== undefined
-                    ? `基线 ${latestVal}${meta.unit}`
-                    : `暂无${meta.label}记录`}
-              </span>
-              {validPoints.length === 0 && (
-                <button
-                  type="button"
-                  onClick={handleQuickMetric}
-                  className="text-[11px] font-bold px-3.5 py-1.5 rounded-full t-btn-accent inline-flex items-center gap-1 active:scale-95 transition shrink-0"
-                >
-                  <Plus className="w-3 h-3" /> 记录今日{meta.label === 'BMI' ? '体重' : meta.label}
-                </button>
-              )}
-            </div>
-            {latestVal !== undefined && meta.target !== undefined ? (
-              <div className="relative z-10 space-y-1">
-                <div className="flex justify-between text-[10px] opacity-60 tabular-nums">
-                  <span>当前 {latestVal}{meta.unit}</span>
-                  <span>目标 {meta.target}{meta.unit}</span>
+      <div
+        ref={metricSwipeAreaRef}
+        data-no-page-swipe="true"
+        data-no-trends-swipe="true"
+        className="flex-1 flex flex-col"
+      >
+        <div ref={metricStageRef} className="relative flex-1 grid overflow-hidden">
+          {BODY_METRIC_TABS.map((tab, tabIdx) => {
+            const m = metricModels[tab];
+            const isTabActive = metricTab === tab;
+            const activePoint =
+              isTabActive && selectedIdx !== null
+                ? m.validPoints.find((p) => p.idx === selectedIdx) ??
+                  m.validPoints[m.validPoints.length - 1]
+                : m.validPoints[m.validPoints.length - 1];
+            return (
+              <div
+                key={tab}
+                ref={(node) => {
+                  metricPaneRefs.current[tabIdx] = node;
+                }}
+                aria-hidden={!isTabActive}
+                className="col-start-1 row-start-1 min-w-0 flex flex-col gap-3"
+                style={
+                  !isTabActive
+                    ? {
+                        visibility: 'hidden',
+                        opacity: 0,
+                        transform: 'translate3d(-200%, 0, 0)',
+                        pointerEvents: 'none',
+                      }
+                    : undefined
+                }
+              >
+                {/* 当前焦点数值条 + 目标差值 */}
+                <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-black leading-none" style={{ color: m.meta.color }}>
+                      {activePoint ? activePoint.val : m.latestVal !== undefined ? m.latestVal : '--'}
+                    </span>
+                    {m.meta.unit && (
+                      <span className="text-xs opacity-60 font-semibold">{m.meta.unit}</span>
+                    )}
+                    <span className="text-[10px] opacity-55">
+                      {activePoint
+                        ? `${formatShortDate(activePoint.date)} 实测`
+                        : m.latestVal !== undefined
+                          ? '档案基线'
+                          : '暂未记录'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                    {m.delta !== undefined && (
+                      <span className="px-2 py-0.5 rounded-full t-pill-soft inline-flex items-center gap-0.5">
+                        {m.delta > 0 ? (
+                          <TrendingUp className="w-3 h-3" />
+                        ) : (
+                          <TrendingDown className="w-3 h-3" />
+                        )}
+                        {m.delta > 0 ? `+${m.delta}` : m.delta}
+                        {m.meta.unit}
+                      </span>
+                    )}
+                    {m.distToTarget !== null && (
+                      <span className="opacity-60">
+                        距目标 {m.distToTarget > 0 ? `+${m.distToTarget}` : m.distToTarget}
+                        {m.meta.unit}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="h-1.5 rounded-full t-card overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.max(
-                        12,
-                        Math.min(
-                          100,
-                          100 - (Math.abs(latestVal - meta.target) / Math.max(1, meta.target * 0.25)) * 100
-                        )
-                      )}%`,
-                      backgroundColor: meta.color,
-                    }}
-                  />
+
+                {/* 交互曲线画布（常驻 DOM，切换零重绘零闪烁） */}
+                <div className="t-card-muted rounded-2xl p-2.5 flex-1 flex flex-col justify-center">
+                  {m.linePts.length >= 2 ? (
+                    <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-36 overflow-visible">
+                      <defs>
+                        <linearGradient id={`bodyGrad-${tab}`} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={m.meta.color} stopOpacity="0.26" />
+                          <stop offset="100%" stopColor={m.meta.color} stopOpacity="0.01" />
+                        </linearGradient>
+                      </defs>
+                      {m.targetY !== null && (
+                        <>
+                          <line
+                            x1={padX}
+                            x2={chartW - padX}
+                            y1={m.targetY}
+                            y2={m.targetY}
+                            stroke={m.meta.color}
+                            strokeOpacity="0.45"
+                            strokeDasharray="4 4"
+                            strokeWidth="1.2"
+                          />
+                          <text
+                            x={chartW - padX}
+                            y={Math.max(11, m.targetY - 4)}
+                            textAnchor="end"
+                            fontSize="9"
+                            fill="currentColor"
+                            opacity="0.55"
+                          >
+                            目标 {m.meta.target}
+                            {m.meta.unit}
+                          </text>
+                        </>
+                      )}
+                      {m.areaPath && <path d={m.areaPath} fill={`url(#bodyGrad-${tab})`} />}
+                      <path
+                        d={m.linePath}
+                        fill="none"
+                        stroke={m.meta.color}
+                        strokeOpacity={tab === 'weight' && m.maPts.length >= 2 ? '0.45' : '0.95'}
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {tab === 'weight' && m.maPts.length >= 2 && (
+                        <path
+                          d={m.maPath}
+                          fill="none"
+                          stroke={m.meta.color}
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                        />
+                      )}
+                      {m.linePts.map((pt) => {
+                        const isSelected = activePoint?.idx === pt.idx;
+                        return (
+                          <g
+                            key={pt.date}
+                            onClick={() => setSelectedIdx(pt.idx)}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            <circle cx={pt.x} cy={pt.y} r="10" fill="transparent" />
+                            <circle
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={isSelected ? '4.8' : '3'}
+                              fill={isSelected ? m.meta.color : 'var(--t-card-bg)'}
+                              stroke={m.meta.color}
+                              strokeWidth="2"
+                            />
+                          </g>
+                        );
+                      })}
+                      <text x={padX} y={chartH - 3} fontSize="9" fill="currentColor" opacity="0.5">
+                        {formatShortDate(dates[0])}
+                      </text>
+                      <text
+                        x={chartW - padX}
+                        y={chartH - 3}
+                        textAnchor="end"
+                        fontSize="9"
+                        fill="currentColor"
+                        opacity="0.5"
+                      >
+                        {formatShortDate(dates[dates.length - 1])}
+                      </text>
+                    </svg>
+                  ) : (
+                    <div className="relative overflow-hidden h-36 py-2 px-3 flex flex-col justify-between">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-3 inset-y-4 flex flex-col justify-between opacity-20"
+                      >
+                        <div
+                          className="w-full border-t border-dashed"
+                          style={{ borderColor: 'var(--t-text-primary)' }}
+                        />
+                        <div
+                          className="w-full border-t border-dashed"
+                          style={{ borderColor: 'var(--t-text-primary)' }}
+                        />
+                        <div
+                          className="w-full border-t border-dashed"
+                          style={{ borderColor: 'var(--t-text-primary)' }}
+                        />
+                      </div>
+                      <div className="relative z-10 flex items-center justify-between text-[10px] opacity-55 tabular-nums">
+                        <span>{m.meta.label}趋势</span>
+                        {m.meta.target !== undefined && (
+                          <span>
+                            目标 {m.meta.target}
+                            {m.meta.unit}
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative z-10 my-auto flex flex-col items-center justify-center gap-2 text-center py-2">
+                        <span className="text-xs font-bold opacity-75">
+                          {m.linePts.length === 1
+                            ? `${formatShortDate(m.linePts[0].date)} · ${m.linePts[0].val}${m.meta.unit}`
+                            : m.latestVal !== undefined
+                              ? `基线 ${m.latestVal}${m.meta.unit}`
+                              : `暂无${m.meta.label}记录`}
+                        </span>
+                        {m.validPoints.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickMetric(tab)}
+                            className="text-[11px] font-bold px-3.5 py-1.5 rounded-full t-btn-accent inline-flex items-center gap-1 active:scale-95 transition shrink-0"
+                          >
+                            <Plus className="w-3 h-3" /> 记录今日
+                            {m.meta.label === 'BMI' ? '体重' : m.meta.label}
+                          </button>
+                        )}
+                      </div>
+                      {m.latestVal !== undefined && m.meta.target !== undefined ? (
+                        <div className="relative z-10 space-y-1">
+                          <div className="flex justify-between text-[10px] opacity-60 tabular-nums">
+                            <span>
+                              当前 {m.latestVal}
+                              {m.meta.unit}
+                            </span>
+                            <span>
+                              目标 {m.meta.target}
+                              {m.meta.unit}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full t-card overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-[width]"
+                              style={{
+                                width: `${Math.max(
+                                  12,
+                                  Math.min(
+                                    100,
+                                    100 -
+                                      (Math.abs(m.latestVal - m.meta.target) /
+                                        Math.max(1, m.meta.target * 0.25)) *
+                                        100
+                                  )
+                                )}%`,
+                                backgroundColor: m.meta.color,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="relative z-10 h-0.5" />
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
-            ) : (
-              <div className="relative z-10 h-0.5" />
-            )}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </div>
 
       {/* 底部 4 项周期统计 */}
@@ -507,6 +984,16 @@ export const BodyTrendPanel: React.FC<{
           </div>
         ))}
       </div>
+
+      {/* 待分配体脂秤测量数据 */}
+      {pendingScaleReadings.length > 0 && onDeletePendingScale && onAssignPendingScale && (
+        <PendingScaleStrip
+          readings={pendingScaleReadings}
+          onDelete={onDeletePendingScale}
+          onAssign={onAssignPendingScale}
+          compact={compact}
+        />
+      )}
 
       {/* 今日称重明细（支持单条删除） */}
       {todayScaleLogs.length > 0 && onDeleteScaleEntry && (
@@ -630,7 +1117,7 @@ export const EnergyBalancePanel: React.FC<{
     : 0;
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 h-full flex-1 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Flame className="w-4 h-4 shrink-0" style={{ color: 'var(--t-carbs)' }} />
@@ -696,7 +1183,7 @@ export const EnergyBalancePanel: React.FC<{
                   style={{ backgroundColor: 'color-mix(in srgb, var(--t-border) 45%, transparent)' }}
                 >
                   <div
-                    className="w-full rounded-t-md transition-all"
+                    className="w-full rounded-t-md transition-[height]"
                     style={{
                       height: `${intakeH}%`,
                       backgroundColor:
@@ -713,7 +1200,7 @@ export const EnergyBalancePanel: React.FC<{
                   style={{ backgroundColor: 'color-mix(in srgb, var(--t-border) 30%, transparent)' }}
                 >
                   <div
-                    className="w-full rounded-t-md transition-all"
+                    className="w-full rounded-t-md transition-[height]"
                     style={{
                       height: `${burnH}%`,
                       backgroundColor: d.burned > 0 ? 'var(--t-carbs)' : 'transparent',
@@ -873,7 +1360,7 @@ export const SleepVisualPanel: React.FC<{
   }, [days]);
 
   return (
-    <section className="t-card trend-card-perf rounded-[22px] p-4 flex-1 flex flex-col gap-3">
+    <section className="t-card trend-card-perf rounded-[22px] p-4 h-full flex-1 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-bold">
           <Moon className="w-4 h-4 shrink-0" style={{ color: 'var(--t-sleep)' }} />
@@ -978,7 +1465,7 @@ export const SleepVisualPanel: React.FC<{
                     />
                     {hasWindow ? (
                       <div
-                        className="absolute top-0.5 bottom-0.5 rounded-full transition-all"
+                        className="absolute top-0.5 bottom-0.5 rounded-full transition-[left,width]"
                         style={{
                           left: `${leftPct}%`,
                           width: `${widthPct}%`,
@@ -1005,7 +1492,7 @@ export const SleepVisualPanel: React.FC<{
         </div>
       ) : (
         /* 时长柱状图 + 国家推荐睡眠区间高亮带 */
-        <div className="relative h-36 my-auto flex items-end justify-between gap-2 pt-3 px-1">
+        <div className="relative min-h-[212px] my-auto flex items-end justify-between gap-2 pt-3 px-1">
           {/* 国家推荐区间带 */}
           <div
             className="absolute left-0 right-0 rounded-md pointer-events-none"
@@ -1035,7 +1522,7 @@ export const SleepVisualPanel: React.FC<{
                 </span>
                 <div className="w-full max-w-[24px] t-card-muted rounded-t-md h-24 flex items-end overflow-hidden">
                   <div
-                    className="w-full rounded-t-md transition-all"
+                    className="w-full rounded-t-md transition-[height]"
                     style={{
                       height: `${hPct}%`,
                       backgroundColor:
@@ -1066,30 +1553,20 @@ export const SleepVisualPanel: React.FC<{
               : `${countryName}推荐 ${targets.sleepMinH}-${targets.sleepMaxH}h · 本周达标 ${analytics.sleepGoodDays7} 天`}
         </span>
         <div className="flex items-center gap-1 shrink-0">
-          {analytics.avgSleep7 === 0 ? (
-            <button
-              type="button"
-              onClick={onOpenSleepModal}
-              className="px-2.5 py-1 rounded-full t-btn-accent font-bold text-[10px] inline-flex items-center gap-0.5 active:scale-95 transition"
-            >
-              <Plus className="w-3 h-3" /> 记录睡眠
-            </button>
-          ) : (
-            (['优', '良', '一般', '较差'] as SleepQuality[])
-              .filter((q) => qualityCounts[q] > 0)
-              .map((q) => (
-                <span
-                  key={q}
-                  className="px-1.5 py-0.5 rounded-full font-bold text-[9px]"
-                  style={{
-                    backgroundColor: `color-mix(in srgb, ${SLEEP_QUALITY_COLOR[q]} 18%, transparent)`,
-                    color: SLEEP_QUALITY_COLOR[q],
-                  }}
-                >
-                  {q}{qualityCounts[q]}
-                </span>
-              ))
-          )}
+          {(['优', '良', '一般', '较差'] as SleepQuality[])
+            .filter((q) => qualityCounts[q] > 0)
+            .map((q) => (
+              <span
+                key={q}
+                className="px-1.5 py-0.5 rounded-full font-bold text-[9px]"
+                style={{
+                  backgroundColor: `color-mix(in srgb, ${SLEEP_QUALITY_COLOR[q]} 18%, transparent)`,
+                  color: SLEEP_QUALITY_COLOR[q],
+                }}
+              >
+                {q}{qualityCounts[q]}
+              </span>
+            ))}
         </div>
       </div>
     </section>
@@ -1124,127 +1601,433 @@ function formatMonthDay(dateStr: string): string {
   return `${Number(parts[1])}/${Number(parts[2])}`;
 }
 
+function getHabitCellStyle(
+  d: DayAggregate,
+  targetDim: HabitDim
+): { bg: string; opacity: number; active: boolean } {
+  const color = HABIT_DIM_META[targetDim].color;
+  if (targetDim === 'all') {
+    return {
+      bg: d.overallLevel === 0 ? 'var(--t-card-muted)' : color,
+      opacity:
+        d.overallLevel === 0
+          ? 1
+          : d.overallLevel === 1
+            ? 0.28
+            : d.overallLevel === 2
+              ? 0.52
+              : d.overallLevel === 3
+                ? 0.78
+                : 1,
+      active: d.overallLevel >= 3,
+    };
+  }
+  const lv =
+    targetDim === 'diet'
+      ? d.dietHit
+        ? 2
+        : d.hasFood
+          ? 1
+          : 0
+      : targetDim === 'water'
+        ? d.waterHit
+          ? 2
+          : d.water > 0
+            ? 1
+            : 0
+        : targetDim === 'exercise'
+          ? d.stepsHit
+            ? 2
+            : d.steps > 0
+              ? 1
+              : 0
+          : d.sleepHit
+            ? 2
+            : d.sleepHours > 0
+              ? 1
+              : 0;
+  return {
+    bg: lv === 0 ? 'var(--t-card-muted)' : color,
+    opacity: lv === 0 ? 1 : lv === 1 ? 0.4 : 1,
+    active: lv === 2,
+  };
+}
+
 export const HabitMatrixPanel: React.FC<{
   analytics: TrendsAnalytics;
   onJumpDate: (date: string) => void;
 }> = React.memo(({ analytics, onJumpDate }) => {
   const [dim, setDim] = useState<HabitDim>('all');
-  const [dimAnimNonce, setDimAnimNonce] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string>(
     analytics.last28[analytics.last28.length - 1]?.date ?? ''
   );
-  const dimSwipeRef = useRef<{ startX: number; startY: number; handled: boolean } | null>(null);
+
+  const habitIdxRef = useRef(0);
+  const habitSwipeAreaRef = useRef<HTMLDivElement | null>(null);
+  const habitStageRef = useRef<HTMLDivElement | null>(null);
+  const habitPaneRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const habitAnimTimerRef = useRef<number | null>(null);
+  const habitCleanupEndRef = useRef<(() => void) | null>(null);
 
   const todayDate = analytics.last28[analytics.last28.length - 1]?.date ?? '';
   const firstDate = analytics.last28[0]?.date ?? '';
   const rangeLabel = firstDate && todayDate ? `${formatMonthDay(firstDate)}–${formatMonthDay(todayDate)}` : '';
 
   const selectedDay = analytics.byDate[selectedDate] ?? analytics.last28[analytics.last28.length - 1];
+  const weekdayRow = useMemo(
+    () => analytics.last28.slice(0, 7).map((d) => parseDateWeekday(d.date)),
+    [analytics.last28]
+  );
 
-  const selectDim = (next: HabitDim) => {
-    if (next === dim) return;
-    setDim(next);
-    setDimAnimNonce((n) => n + 1);
-  };
+  const clearHabitAnimTimers = useCallback(() => {
+    if (habitAnimTimerRef.current !== null) {
+      window.clearTimeout(habitAnimTimerRef.current);
+      habitAnimTimerRef.current = null;
+    }
+    if (habitCleanupEndRef.current) {
+      habitCleanupEndRef.current();
+      habitCleanupEndRef.current = null;
+    }
+  }, []);
 
-  const stepHabitDim = (delta: -1 | 1) => {
-    const cur = HABIT_DIMS.indexOf(dim);
-    const next = (cur + delta + HABIT_DIMS.length) % HABIT_DIMS.length;
-    selectDim(HABIT_DIMS[next]);
-  };
+  const settleHabitPanes = useCallback(
+    (activeIdx: number) => {
+      clearHabitAnimTimers();
+      for (let i = 0; i < HABIT_DIMS.length; i++) {
+        const pane = habitPaneRefs.current[i];
+        if (!pane) continue;
+        pane.style.transition = '';
+        pane.style.willChange = 'auto';
+        if (i === activeIdx) {
+          pane.style.visibility = '';
+          pane.style.opacity = '';
+          pane.style.pointerEvents = 'auto';
+          pane.style.transform = 'translate3d(0, 0, 0)';
+        } else {
+          pane.style.visibility = 'hidden';
+          pane.style.opacity = '0';
+          pane.style.pointerEvents = 'none';
+          pane.style.transform = 'translate3d(-200%, 0, 0)';
+        }
+      }
+    },
+    [clearHabitAnimTimers]
+  );
 
-  const dimMeta = HABIT_DIM_META[dim];
+  const animateHabitTransition = useCallback(
+    (fromIdx: number, toIdx: number, dir: 1 | -1, startOffsetPx = 0) => {
+      const stage = habitStageRef.current;
+      const fromPane = habitPaneRefs.current[fromIdx];
+      const toPane = habitPaneRefs.current[toIdx];
+      const stride = (stage?.clientWidth || 300) + 16;
+      if (!fromPane || !toPane || stride <= 16) {
+        settleHabitPanes(toIdx);
+        return;
+      }
+      clearHabitAnimTimers();
 
-  const getCellStyle = (d: DayAggregate): { bg: string; opacity: number; active: boolean } => {
-    if (dim === 'all') {
-      return {
-        bg: d.overallLevel === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-        opacity:
-          d.overallLevel === 0
-            ? 1
-            : d.overallLevel === 1
-              ? 0.28
-              : d.overallLevel === 2
-                ? 0.52
-                : d.overallLevel === 3
-                  ? 0.78
-                  : 1,
-        active: d.overallLevel >= 3,
+      for (let i = 0; i < HABIT_DIMS.length; i++) {
+        const pane = habitPaneRefs.current[i];
+        if (!pane) continue;
+        if (i !== fromIdx && i !== toIdx) {
+          pane.style.transition = '';
+          pane.style.visibility = 'hidden';
+          pane.style.opacity = '0';
+          pane.style.pointerEvents = 'none';
+          pane.style.transform = 'translate3d(-200%, 0, 0)';
+          pane.style.willChange = 'auto';
+        }
+      }
+
+      fromPane.style.visibility = '';
+      fromPane.style.opacity = '';
+      fromPane.style.pointerEvents = 'none';
+      fromPane.style.willChange = 'transform';
+      fromPane.style.transition = 'none';
+      fromPane.style.transform = `translate3d(${startOffsetPx.toFixed(1)}px, 0, 0)`;
+
+      toPane.style.visibility = '';
+      toPane.style.opacity = '';
+      toPane.style.pointerEvents = 'auto';
+      toPane.style.willChange = 'transform';
+      toPane.style.transition = 'none';
+      toPane.style.transform = `translate3d(${(dir * stride + startOffsetPx).toFixed(1)}px, 0, 0)`;
+
+      const finalize = () => {
+        settleHabitPanes(toIdx);
       };
-    }
-    if (dim === 'diet') {
-      const lv = d.dietHit ? 2 : d.hasFood ? 1 : 0;
-      return {
-        bg: lv === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-        opacity: lv === 0 ? 1 : lv === 1 ? 0.4 : 1,
-        active: lv === 2,
+
+      const runGlide = () => {
+        const easing = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+        fromPane.style.transition = easing;
+        toPane.style.transition = easing;
+        fromPane.style.transform = `translate3d(${(-dir * stride).toFixed(1)}px, 0, 0)`;
+        toPane.style.transform = 'translate3d(0, 0, 0)';
+
+        const onEnd = (ev: TransitionEvent) => {
+          if (ev.target === toPane && ev.propertyName === 'transform') finalize();
+        };
+        toPane.addEventListener('transitionend', onEnd);
+        habitCleanupEndRef.current = () => {
+          toPane.removeEventListener('transitionend', onEnd);
+        };
+        habitAnimTimerRef.current = window.setTimeout(finalize, 220);
       };
-    }
-    if (dim === 'water') {
-      const lv = d.waterHit ? 2 : d.water > 0 ? 1 : 0;
-      return {
-        bg: lv === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-        opacity: lv === 0 ? 1 : lv === 1 ? 0.4 : 1,
-        active: lv === 2,
-      };
-    }
-    if (dim === 'exercise') {
-      const lv = d.stepsHit ? 2 : d.steps > 0 ? 1 : 0;
-      return {
-        bg: lv === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-        opacity: lv === 0 ? 1 : lv === 1 ? 0.4 : 1,
-        active: lv === 2,
-      };
-    }
-    const lv = d.sleepHit ? 2 : d.sleepHours > 0 ? 1 : 0;
-    return {
-      bg: lv === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-      opacity: lv === 0 ? 1 : lv === 1 ? 0.4 : 1,
-      active: lv === 2,
+
+      if (Math.abs(startOffsetPx) > 0.5) {
+        runGlide();
+      } else {
+        afterNextVsync(runGlide);
+      }
+    },
+    [clearHabitAnimTimers, settleHabitPanes]
+  );
+
+  const selectDim = useCallback(
+    (next: HabitDim) => {
+      const curIdx = habitIdxRef.current;
+      const nextIdx = HABIT_DIMS.indexOf(next);
+      if (nextIdx < 0 || nextIdx === curIdx) return;
+      const dir: 1 | -1 = nextIdx > curIdx ? 1 : -1;
+      habitIdxRef.current = nextIdx;
+      setDim(next);
+      animateHabitTransition(curIdx, nextIdx, dir, 0);
+    },
+    [animateHabitTransition]
+  );
+
+  useLayoutEffect(() => {
+    settleHabitPanes(habitIdxRef.current);
+    return clearHabitAnimTimers;
+  }, [settleHabitPanes, clearHabitAnimTimers]);
+
+  useEffect(() => {
+    const area = habitSwipeAreaRef.current;
+    if (!area) return;
+
+    let mode: 'idle' | 'pending' | 'horizontal' | 'vertical' = 'idle';
+    let activeTouchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastTs = 0;
+    let velocityX = 0;
+    let offsetX = 0;
+    let dragDir: 1 | -1 | 0 = 0;
+    let neighborIdx = -1;
+    let rafId: number | null = null;
+    let suppressClickUntil = 0;
+
+    const cancelRaf = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
     };
-  };
 
-  const hitDays28 = analytics.last28.filter((d) => {
-    if (dim === 'all') return d.overallLevel >= 2;
-    if (dim === 'diet') return d.dietHit;
-    if (dim === 'water') return d.waterHit;
-    if (dim === 'exercise') return d.stepsHit;
-    return d.sleepHit;
-  }).length;
-  const hitRatePct = Math.round((hitDays28 / 28) * 100);
-  const weekdayRow = analytics.last28.slice(0, 7).map((d) => parseDateWeekday(d.date));
+    const applyLiveDrag = (dx: number) => {
+      const stage = habitStageRef.current;
+      const stride = (stage?.clientWidth || 300) + 16;
+      const curIdx = habitIdxRef.current;
+      const dir: 1 | -1 = dx < 0 ? 1 : -1;
+      const targetIdx = (curIdx + dir + HABIT_DIMS.length) % HABIT_DIMS.length;
+      dragDir = dir;
+      neighborIdx = targetIdx;
 
-  const onDimSwipeStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    e.stopPropagation();
-    dimSwipeRef.current = {
-      startX: e.touches[0].clientX,
-      startY: e.touches[0].clientY,
-      handled: false,
+      for (let i = 0; i < HABIT_DIMS.length; i++) {
+        const pane = habitPaneRefs.current[i];
+        if (!pane) continue;
+        if (i === curIdx) {
+          pane.style.visibility = '';
+          pane.style.opacity = '';
+          pane.style.pointerEvents = 'auto';
+          pane.style.willChange = 'transform';
+          pane.style.transition = 'none';
+          pane.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
+        } else if (i === targetIdx) {
+          pane.style.visibility = '';
+          pane.style.opacity = '';
+          pane.style.pointerEvents = 'none';
+          pane.style.willChange = 'transform';
+          pane.style.transition = 'none';
+          pane.style.transform = `translate3d(${(dir * stride + dx).toFixed(1)}px, 0, 0)`;
+        } else {
+          pane.style.visibility = 'hidden';
+          pane.style.opacity = '0';
+          pane.style.pointerEvents = 'none';
+          pane.style.transition = '';
+          pane.style.transform = 'translate3d(-200%, 0, 0)';
+          pane.style.willChange = 'auto';
+        }
+      }
     };
-  };
 
-  const onDimSwipeMove = (e: React.TouchEvent) => {
-    const st = dimSwipeRef.current;
-    if (!st || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - st.startX;
-    const dy = e.touches[0].clientY - st.startY;
-    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    const snapBackDrag = (fromIdx: number, nIdx: number, dir: 1 | -1) => {
+      const stage = habitStageRef.current;
+      const stride = (stage?.clientWidth || 300) + 16;
+      const fromPane = habitPaneRefs.current[fromIdx];
+      const nPane = nIdx >= 0 ? habitPaneRefs.current[nIdx] : null;
+      clearHabitAnimTimers();
+      const easing = 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)';
+      if (fromPane) {
+        fromPane.style.transition = easing;
+        fromPane.style.transform = 'translate3d(0, 0, 0)';
+      }
+      if (nPane) {
+        nPane.style.transition = easing;
+        nPane.style.transform = `translate3d(${(dir * stride).toFixed(1)}px, 0, 0)`;
+      }
+      const finalize = () => settleHabitPanes(fromIdx);
+      if (fromPane) {
+        const onEnd = (ev: TransitionEvent) => {
+          if (ev.target === fromPane && ev.propertyName === 'transform') finalize();
+        };
+        fromPane.addEventListener('transitionend', onEnd);
+        habitCleanupEndRef.current = () => {
+          fromPane.removeEventListener('transitionend', onEnd);
+        };
+      }
+      habitAnimTimerRef.current = window.setTimeout(finalize, 210);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (activeTouchId !== null || e.touches.length !== 1) return;
       e.stopPropagation();
-    }
-    if (st.handled) return;
-    if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-      st.handled = true;
-      stepHabitDim(dx < 0 ? 1 : -1);
-    }
-  };
+      clearHabitAnimTimers();
+      cancelRaf();
+      const t = e.touches[0];
+      activeTouchId = t.identifier;
+      startX = t.clientX;
+      startY = t.clientY;
+      lastX = startX;
+      lastTs = performance.now();
+      velocityX = 0;
+      offsetX = 0;
+      dragDir = 0;
+      neighborIdx = -1;
+      mode = 'pending';
+    };
 
-  const onDimSwipeEnd = () => {
-    dimSwipeRef.current = null;
-  };
+    const onTouchMove = (e: TouchEvent) => {
+      if (activeTouchId === null || mode === 'idle' || mode === 'vertical') return;
+      const t = findTouchById(e.touches, activeTouchId);
+      if (!t) {
+        finishDrag(true);
+        return;
+      }
+      const curX = t.clientX;
+      const curY = t.clientY;
+      const dx = curX - startX;
+      const dy = curY - startY;
+
+      if (mode === 'pending') {
+        if (!e.cancelable) {
+          mode = 'vertical';
+          return;
+        }
+        if (Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 1.15) {
+          mode = 'vertical';
+          return;
+        }
+        if (Math.abs(dx) > 7 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          mode = 'horizontal';
+          e.stopPropagation();
+        } else {
+          return;
+        }
+      }
+
+      if (!e.cancelable) {
+        finishDrag(true);
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+
+      const now = performance.now();
+      const dt = Math.max(4, now - lastTs);
+      velocityX = velocityX * 0.4 + ((curX - lastX) / dt) * 0.6;
+      lastX = curX;
+      lastTs = now;
+      const width = habitStageRef.current?.clientWidth || 300;
+      offsetX = Math.max(-width, Math.min(width, dx));
+
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (mode !== 'horizontal') return;
+          applyLiveDrag(offsetX);
+        });
+      }
+    };
+
+    const finishDrag = (cancelled: boolean) => {
+      activeTouchId = null;
+      if (mode !== 'horizontal') {
+        mode = 'idle';
+        return;
+      }
+      mode = 'idle';
+      cancelRaf();
+      suppressClickUntil = performance.now() + 220;
+
+      const width = habitStageRef.current?.clientWidth || 300;
+      const curIdx = habitIdxRef.current;
+      const dir: 1 | -1 = dragDir !== 0 ? dragDir : offsetX < 0 ? 1 : -1;
+      const targetIdx =
+        neighborIdx >= 0
+          ? neighborIdx
+          : (curIdx + dir + HABIT_DIMS.length) % HABIT_DIMS.length;
+      const commitDist = Math.min(34, width * 0.14);
+      const shouldCommit =
+        !cancelled &&
+        (Math.abs(offsetX) >= commitDist ||
+          (Math.abs(offsetX) >= 12 && Math.abs(velocityX) >= 0.22));
+
+      if (!shouldCommit) {
+        snapBackDrag(curIdx, targetIdx, dir);
+        return;
+      }
+
+      habitIdxRef.current = targetIdx;
+      setDim(HABIT_DIMS[targetIdx]);
+      animateHabitTransition(curIdx, targetIdx, dir, offsetX);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!shouldEndPrimaryTouch(e, activeTouchId)) return;
+      finishDrag(false);
+    };
+    const onTouchCancel = () => finishDrag(true);
+    const detachInterrupt = attachGestureInterruptGuards(() => {
+      if (activeTouchId !== null || mode === 'horizontal') finishDrag(true);
+    });
+    const onClickCapture = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    area.addEventListener('click', onClickCapture, true);
+    area.addEventListener('touchstart', onTouchStart, { passive: true });
+    area.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      detachInterrupt();
+      cancelRaf();
+      area.removeEventListener('click', onClickCapture, true);
+      area.removeEventListener('touchstart', onTouchStart);
+      area.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, [animateHabitTransition, clearHabitAnimTimers, settleHabitPanes]);
 
   return (
-    <section className="t-card trend-card-perf rounded-[20px] p-3.5 flex-1 flex flex-col gap-2.5">
+    <section className="t-card trend-card-perf rounded-[22px] p-3.5 h-full flex-1 flex flex-col gap-2.5">
       {/* 顶栏：标题 + 日期区间 + 连续天数 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1259,14 +2042,12 @@ export const HabitMatrixPanel: React.FC<{
         </span>
       </div>
 
-      {/* 5 维度快捷切换区（仅切换 综合 / 饮食 / 饮水 / 运动 / 睡眠，彻底隔离外层滑页） */}
+      {/* 维度按钮仅支持点击切换；隔离外层与内层滑动手势 */}
       <div
         data-no-page-swipe="true"
         data-no-trends-swipe="true"
-        onTouchStart={onDimSwipeStart}
-        onTouchMove={onDimSwipeMove}
-        onTouchEnd={onDimSwipeEnd}
-        className="space-y-2"
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
       >
         <SegmentedControl<HabitDim>
           options={HABIT_DIMS.map((k) => ({ value: k, label: HABIT_DIM_META[k].label }))}
@@ -1281,111 +2062,154 @@ export const HabitMatrixPanel: React.FC<{
           inactiveClassName="opacity-70 hover:opacity-100"
           ariaLabel="习惯维度"
         />
+      </div>
 
-        {/* 紧凑进度 + 内联图例 */}
-        <div className="space-y-1.5 tabular-nums">
-          <div className="flex items-center justify-between gap-2 text-[10px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: dimMeta.color }}
-              />
-              <b className="text-[11px] shrink-0">{dimMeta.label}</b>
-              <span className="opacity-65 shrink-0">{hitDays28}/28</span>
-              <b className="shrink-0" style={{ color: dimMeta.color }}>{hitRatePct}%</b>
-            </div>
-            <div className="flex items-center gap-1.5 text-[9px] font-semibold opacity-65 shrink-0">
-              {dim === 'all' ? (
-                <>
-                  <span>少</span>
-                  <span className="flex items-center gap-0.5">
-                    {[0, 0.28, 0.52, 0.78, 1].map((op, i) => (
+      {/* 5 维度预挂载 GPU 循环滑动舞台（与体态面板一致） */}
+      <div
+        ref={habitSwipeAreaRef}
+        data-no-page-swipe="true"
+        data-no-trends-swipe="true"
+        className="relative flex flex-col"
+      >
+        <div ref={habitStageRef} className="relative grid overflow-hidden">
+          {HABIT_DIMS.map((paneDim, paneIdx) => {
+            const paneMeta = HABIT_DIM_META[paneDim];
+            const isPaneActive = dim === paneDim;
+            const hitDays28 = analytics.last28.filter((d) => {
+              if (paneDim === 'all') return d.overallLevel >= 2;
+              if (paneDim === 'diet') return d.dietHit;
+              if (paneDim === 'water') return d.waterHit;
+              if (paneDim === 'exercise') return d.stepsHit;
+              return d.sleepHit;
+            }).length;
+            const hitRatePct = Math.round((hitDays28 / 28) * 100);
+            return (
+              <div
+                key={paneDim}
+                ref={(node) => {
+                  habitPaneRefs.current[paneIdx] = node;
+                }}
+                aria-hidden={!isPaneActive}
+                className="col-start-1 row-start-1 min-w-0 flex flex-col gap-2"
+                style={
+                  !isPaneActive
+                    ? {
+                        visibility: 'hidden',
+                        opacity: 0,
+                        transform: 'translate3d(-200%, 0, 0)',
+                        pointerEvents: 'none',
+                      }
+                    : undefined
+                }
+              >
+                {/* 紧凑进度 + 内联图例 */}
+                <div className="space-y-1.5 tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span
-                        key={i}
-                        className="w-2 h-2 rounded-[2px]"
-                        style={{
-                          backgroundColor: i === 0 ? 'var(--t-card-muted)' : dimMeta.color,
-                          opacity: i === 0 ? 1 : op,
-                        }}
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: paneMeta.color }}
                       />
-                    ))}
-                  </span>
-                  <span>多</span>
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex items-center gap-0.5">
-                    <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: 'var(--t-card-muted)' }} />
-                    未记
-                  </span>
-                  <span className="inline-flex items-center gap-0.5">
-                    <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: dimMeta.color, opacity: 0.4 }} />
-                    已记
-                  </span>
-                  <span className="inline-flex items-center gap-0.5">
-                    <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: dimMeta.color }} />
-                    达标
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-          <div className="h-1 rounded-full t-card-muted overflow-hidden">
-            <div
-              className="h-full rounded-full transition-[width] duration-300"
-              style={{ width: `${hitRatePct}%`, backgroundColor: dimMeta.color }}
-            />
-          </div>
-        </div>
-
-        {/* 星期头 + 紧凑 4×7 日历格 */}
-        <div key={`${dim}-${dimAnimNonce}`} className="space-y-1 vl-subpage-enter">
-          <div className="grid grid-cols-7 gap-1 text-center text-[9px] font-semibold opacity-45">
-            {weekdayRow.map((w, idx) => (
-              <span key={idx}>{w}</span>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 tabular-nums">
-            {analytics.last28.map((d) => {
-              const st = getCellStyle(d);
-              const isPicked = selectedDay?.date === d.date;
-              const isTodayCell = d.date === todayDate;
-              const [, mm, dd] = d.date.split('-').map(Number);
-              const isFirstOfMonth = dd === 1;
-              return (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => setSelectedDate(d.date)}
-                  className="relative h-7 rounded-lg flex items-center justify-center transition active:scale-95"
-                  style={{
-                    backgroundColor: st.bg,
-                    opacity: st.opacity,
-                    color: st.active ? 'var(--t-on-solid)' : 'var(--t-text-primary)',
-                    boxShadow: isPicked
-                      ? '0 0 0 2px var(--t-accent)'
-                      : isTodayCell
-                        ? 'inset 0 0 0 1px color-mix(in srgb, var(--t-text-primary) 28%, transparent)'
-                        : undefined,
-                  }}
-                >
-                  <span className={`${isFirstOfMonth ? 'text-[9px]' : 'text-[11px]'} font-extrabold leading-none`}>
-                    {isFirstOfMonth ? `${mm}/${dd}` : dd}
-                  </span>
-                  {isTodayCell && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-0.5 w-1 h-1 rounded-full"
-                      style={{
-                        backgroundColor: st.active ? 'var(--t-on-solid)' : 'var(--t-accent)',
-                      }}
+                      <b className="text-[11px] shrink-0">{paneMeta.label}</b>
+                      <span className="opacity-65 shrink-0">{hitDays28}/28</span>
+                      <b className="shrink-0" style={{ color: paneMeta.color }}>{hitRatePct}%</b>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[9px] font-semibold opacity-65 shrink-0">
+                      {paneDim === 'all' ? (
+                        <>
+                          <span>少</span>
+                          <span className="flex items-center gap-0.5">
+                            {[0, 0.28, 0.52, 0.78, 1].map((op, i) => (
+                              <span
+                                key={i}
+                                className="w-2 h-2 rounded-[2px]"
+                                style={{
+                                  backgroundColor: i === 0 ? 'var(--t-card-muted)' : paneMeta.color,
+                                  opacity: i === 0 ? 1 : op,
+                                }}
+                              />
+                            ))}
+                          </span>
+                          <span>多</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="inline-flex items-center gap-0.5">
+                            <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: 'var(--t-card-muted)' }} />
+                            未记
+                          </span>
+                          <span className="inline-flex items-center gap-0.5">
+                            <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: paneMeta.color, opacity: 0.4 }} />
+                            已记
+                          </span>
+                          <span className="inline-flex items-center gap-0.5">
+                            <span className="w-2 h-2 rounded-[2px]" style={{ backgroundColor: paneMeta.color }} />
+                            达标
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1 rounded-full t-card-muted overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-300"
+                      style={{ width: `${hitRatePct}%`, backgroundColor: paneMeta.color }}
                     />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                  </div>
+                </div>
+
+                {/* 星期头 + 紧凑 4×7 日历格 */}
+                <div className="space-y-1">
+                  <div className="grid grid-cols-7 gap-1 text-center text-[9px] font-semibold opacity-45">
+                    {weekdayRow.map((w, idx) => (
+                      <span key={idx}>{w}</span>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-7 gap-1 tabular-nums">
+                    {analytics.last28.map((d) => {
+                      const st = getHabitCellStyle(d, paneDim);
+                      const isPicked = selectedDay?.date === d.date;
+                      const isTodayCell = d.date === todayDate;
+                      const [, mm, dd] = d.date.split('-').map(Number);
+                      const isFirstOfMonth = dd === 1;
+                      return (
+                        <button
+                          key={d.date}
+                          type="button"
+                          onClick={() => setSelectedDate(d.date)}
+                          className="relative h-7 rounded-lg flex items-center justify-center transition active:scale-95"
+                          style={{
+                            backgroundColor: st.bg,
+                            opacity: st.opacity,
+                            color: st.active ? 'var(--t-on-solid)' : 'var(--t-text-primary)',
+                            boxShadow: isPicked
+                              ? 'inset 0 0 0 2px var(--t-accent)'
+                              : isTodayCell
+                                ? 'inset 0 0 0 1px color-mix(in srgb, var(--t-text-primary) 28%, transparent)'
+                                : undefined,
+                          }}
+                        >
+                          <span className={`${isFirstOfMonth ? 'text-[9px]' : 'text-[11px]'} font-extrabold leading-none`}>
+                            {isFirstOfMonth ? `${mm}/${dd}` : dd}
+                          </span>
+                          {isTodayCell && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute bottom-[3px] w-1 h-1 rounded-full"
+                              style={{
+                                backgroundColor: st.active ? 'var(--t-on-solid)' : 'var(--t-accent)',
+                              }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 

@@ -290,21 +290,21 @@ public class PreciseLocationPlugin extends Plugin {
         }
 
         if (speedMps >= 0f && accuracyM <= 35f) {
-            if (speedMps >= 4.8f) {
+            if (speedMps >= 4.5f) {
                 lastHighSpeedMs = tsMs;
                 lowSpeedSinceMs = 0L;
                 if (highSpeedSinceMs == 0L) {
                     highSpeedSinceMs = tsMs;
-                } else if (tsMs - highSpeedSinceMs >= 8000L) {
+                } else if (tsMs - highSpeedSinceMs >= 6000L) {
                     vehicleSuppressed = true;
                     StepCounterForegroundService.setVehicleSuppressionActive(true);
                 }
-            } else if (speedMps <= 2.5f) {
+            } else if (speedMps <= 2.2f) {
                 highSpeedSinceMs = 0L;
                 if (vehicleSuppressed) {
                     if (lowSpeedSinceMs == 0L) {
                         lowSpeedSinceMs = tsMs;
-                    } else if (tsMs - lowSpeedSinceMs >= 6000L) {
+                    } else if (tsMs - lowSpeedSinceMs >= 5000L) {
                         vehicleSuppressed = false;
                         lowSpeedSinceMs = 0L;
                         StepCounterForegroundService.setVehicleSuppressionActive(false);

@@ -14,6 +14,7 @@ import {
 } from '../src/services/foodCatalogLoader';
 import {
   INITIAL_FLUID_SPRING_STATE,
+  computePostureAttenuatedTilt,
   stepFluidSpring,
 } from '../src/services/fluidMotionEngine';
 import { resolveKeyVibrationMs } from '../src/services/hapticFeedback';
@@ -28,12 +29,15 @@ import {
   resolveServingUnit,
 } from '../src/utils/servingCopy';
 import { ModalBackStackController } from '../src/utils/modalBackStack';
+import { installBackdropGhostClickShield } from '../src/utils/touchTracking';
 import { shouldCommitSwipeRightBack } from '../src/utils/useSwipeRightBack';
 import {
+  BACKDROP_TAP_MAX_MOVE_PX,
   computeSheetDragOffset,
   computeSheetExitDurationMs,
   getSheetDismissLineOffset,
   hasCrossedDismissLine,
+  isValidBackdropTap,
   shouldCommitPullDownClose,
 } from '../src/utils/sheetGestureMath';
 import {
@@ -62,6 +66,7 @@ import {
   bristolToStoolForm,
   detectClinicalRedFlags,
   resolveBowelBristol,
+  summarizeUrineLogs,
 } from '../src/utils/toiletHealth';
 import {
   analyzeWaterPhoto,
@@ -296,6 +301,31 @@ test('Bristol 1-7 scale, 1-8 urine color, and hardcoded clinical red flags catch
   });
   assert.equal(assessment.level, 'medical');
   assert.equal(assessment.title, '建议尽快线下就医');
+
+  // 单次排尿明细汇总与非末条高危红旗拦截校验
+  const urineSummary = summarizeUrineLogs([
+    { id: 'u1', time: '08:00', colorLevel: 7, symptoms: ['dysuria'] },
+    { id: 'u2', time: '12:30', colorLevel: 2 },
+  ]);
+  assert.equal(urineSummary.urinationCount, 2);
+  assert.equal(urineSummary.urineColorLevel, 2);
+  assert.deepEqual(urineSummary.urineSymptoms, ['dysuria']);
+  const urineLogRedFlag = detectClinicalRedFlags({
+    selectedDate: '2026-12-09',
+    bodyMetrics: {
+      '2026-12-09': {
+        date: '2026-12-09',
+        waterMl: 600,
+        urineLogs: [
+          { id: 'u1', time: '08:00', colorLevel: 7, symptoms: ['dysuria'] },
+          { id: 'u2', time: '12:30', colorLevel: 2 },
+        ],
+      },
+    },
+  });
+  assert.equal(urineLogRedFlag.hasRedFlag, true);
+  assert.ok(urineLogRedFlag.reasons.some((r) => r.includes('排尿疼痛')));
+  assert.ok(urineLogRedFlag.reasons.some((r) => r.includes('7 级')));
 });
 
 test('L2 front-loaded food funnel serves Open Food Facts at 0 DeepSeek tokens and falls back to L3 on miss', async () => {
@@ -1063,7 +1093,7 @@ test('all 12 color themes satisfy WCAG AA contrast across surfaces/buttons/heatm
 
 test('3-section library taxonomy, 13 subcategories (no 快餐), brand cleanup, custom stores/brands, and serving copy helpers work cleanly', async () => {
   const fullCatalog = mergeCoreAndShardBrandFoods(BUILTIN_FOOD_DB, await loadAllShardedFoods());
-  assert.deepEqual(FOOD_LIBRARY_SECTIONS, ['门店精选', '品牌好物', '常规食饮']);
+  assert.deepEqual(FOOD_LIBRARY_SECTIONS, ['门店精选', '品牌好物', '常规食品']);
   assert.deepEqual(FOOD_SUB_CATEGORIES, [
     '主食',
     '菜肴',
@@ -1315,6 +1345,76 @@ test('ModalBackStackController pops layers LIFO via system back, batches multi-l
   assert.equal(shouldCommitPullDownClose({ offsetY: 30, velocityY: 0.12, sheetHeight: 560 }), false);
   assert.equal(shouldCommitPullDownClose({ offsetY: 16, velocityY: 1.5, sheetHeight: 560 }), false);
   assert.equal(shouldCommitPullDownClose({ offsetY: 0, velocityY: 0 }), false);
+
+  // 外部蒙层轻点容错：允许 <= 18px 拇指微移，拦截长距离滑动
+  assert.equal(BACKDROP_TAP_MAX_MOVE_PX, 18);
+  assert.equal(isValidBackdropTap(100, 40, 100, 40), true);
+  assert.equal(isValidBackdropTap(100, 40, 109.6, 47.2), true);
+  assert.equal(isValidBackdropTap(100, 40, 100, 58), true);
+  assert.equal(isValidBackdropTap(100, 40, 100, 65), false);
+  assert.equal(isValidBackdropTap(Number.NaN, 40, 100, 40), false);
+
+  // 幽灵点击隔离护盾：拦截近坐标延迟 click 并自动卸载，不拦截远坐标，新 touchstart 立即解除
+  const fakeTarget = new EventTarget();
+  const makeMouse = (type: string, clientX: number, clientY: number) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true }) as Event & {
+      clientX: number;
+      clientY: number;
+      stoppedImmediate: boolean;
+    };
+    ev.clientX = clientX;
+    ev.clientY = clientY;
+    ev.stoppedImmediate = false;
+    const orig = ev.stopImmediatePropagation.bind(ev);
+    ev.stopImmediatePropagation = () => {
+      ev.stoppedImmediate = true;
+      orig();
+    };
+    return ev;
+  };
+
+  let reachedUnderlying = 0;
+  const underlyingClick = () => {
+    reachedUnderlying += 1;
+  };
+
+  // 先挂载窗口级捕获护盾，再挂载底层入口监听（模拟 DOM capture 阶段早于目标元素触发）
+  const cleanup1 = installBackdropGhostClickShield(360, 24, 500, fakeTarget);
+  fakeTarget.addEventListener('click', underlyingClick);
+  const farClick = makeMouse('click', 120, 240);
+  fakeTarget.dispatchEvent(farClick);
+  assert.equal(farClick.defaultPrevented, false);
+  assert.equal(reachedUnderlying, 1);
+
+  const ghostDown = makeMouse('mousedown', 362, 26);
+  fakeTarget.dispatchEvent(ghostDown);
+  assert.equal(ghostDown.defaultPrevented, true);
+  assert.equal(ghostDown.stoppedImmediate, true);
+
+  const ghostClick = makeMouse('click', 362, 26);
+  fakeTarget.dispatchEvent(ghostClick);
+  assert.equal(ghostClick.defaultPrevented, true);
+  assert.equal(ghostClick.stoppedImmediate, true);
+  assert.equal(reachedUnderlying, 1);
+
+  // 吞掉 ghost click 后自动卸载，后续同一坐标真实点击正常放行
+  const realLaterClick = makeMouse('click', 362, 26);
+  fakeTarget.dispatchEvent(realLaterClick);
+  assert.equal(realLaterClick.defaultPrevented, false);
+  assert.equal(reachedUnderlying, 2);
+  cleanup1();
+  fakeTarget.removeEventListener('click', underlyingClick);
+
+  // 新 touchstart 到达后立即解除护盾
+  const cleanup2 = installBackdropGhostClickShield(360, 24, 500, fakeTarget);
+  fakeTarget.addEventListener('click', underlyingClick);
+  fakeTarget.dispatchEvent(new Event('touchstart'));
+  const secondTapClick = makeMouse('click', 360, 24);
+  fakeTarget.dispatchEvent(secondTapClick);
+  assert.equal(secondTapClick.defaultPrevented, false);
+  assert.equal(reachedUnderlying, 3);
+  cleanup2();
+  fakeTarget.removeEventListener('click', underlyingClick);
 
   const fastDur = computeSheetExitDurationMs(300, 1.5);
   const calmDur = computeSheetExitDurationMs(500, 0.3);
@@ -1600,47 +1700,56 @@ test('global sharded food catalog maintains accurate categories, g/ml units, off
 });
 
 test('SwipeablePager page target math, snap durations, and refreshed fonts/themes/layouts invariants hold', () => {
-  // 距离过线翻页（>= 20% 屏宽）
+  // 距离过线翻页（>= 14% 屏宽）
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 0, pageCount: 5, offsetX: -90, velocityX: -0.1, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 0, pageCount: 5, offsetX: -60, velocityX: -0.1, pageWidth: 390 }),
     1
   );
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: 85, velocityX: 0.1, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: 60, velocityX: 0.1, pageWidth: 390 }),
     1
   );
-  // 短距快甩翻页（>= 28px 且速度 >= 0.32 px/ms）
+  // 短距快甩翻页（>= 18px 且速度 >= 0.22 px/ms）
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 1, pageCount: 5, offsetX: -36, velocityX: -0.65, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 1, pageCount: 5, offsetX: -22, velocityX: -0.28, pageWidth: 390 }),
     2
   );
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 3, pageCount: 5, offsetX: 34, velocityX: 0.52, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 3, pageCount: 5, offsetX: 22, velocityX: 0.26, pageWidth: 390 }),
     2
   );
   // 未达阈值回弹当前页
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: -24, velocityX: -0.15, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: -14, velocityX: -0.1, pageWidth: 390 }),
     2
   );
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: 40, velocityX: 0.15, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 2, pageCount: 5, offsetX: 30, velocityX: 0.1, pageWidth: 390 }),
     2
   );
-  // 首尾页严格钳制不越界
+  // 默认循环切换：今日(0) 右滑 -> 设置(4)，设置(4) 左滑 -> 今日(0)
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 0, pageCount: 5, offsetX: 160, velocityX: 1.2, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 0, pageCount: 5, offsetX: 100, velocityX: 0.5, pageWidth: 390 }),
+    4
+  );
+  assert.equal(
+    resolveSwipePageTarget({ currentIndex: 4, pageCount: 5, offsetX: -100, velocityX: -0.5, pageWidth: 390 }),
+    0
+  );
+  // 显式禁用循环时首尾钳制不越界
+  assert.equal(
+    resolveSwipePageTarget({ currentIndex: 0, pageCount: 5, offsetX: 160, velocityX: 1.2, pageWidth: 390, circular: false }),
     0
   );
   assert.equal(
-    resolveSwipePageTarget({ currentIndex: 4, pageCount: 5, offsetX: -160, velocityX: -1.2, pageWidth: 390 }),
+    resolveSwipePageTarget({ currentIndex: 4, pageCount: 5, offsetX: -160, velocityX: -1.2, pageWidth: 390, circular: false }),
     4
   );
-  // 过渡时长收敛在 180–275ms
+  // 过渡时长收敛在 165–250ms
   const fastSnap = computePagerSnapDurationMs(220, 1.4);
   const gentleSnap = computePagerSnapDurationMs(360, 0.25);
-  assert.ok(fastSnap >= 180 && fastSnap <= 275);
-  assert.ok(gentleSnap >= fastSnap && gentleSnap <= 275);
+  assert.ok(fastSnap >= 165 && fastSnap <= 250);
+  assert.ok(gentleSnap >= fastSnap && gentleSnap <= 250);
 
   // 新文字风格、新配色与界面架构完整就位
   assert.equal(FONT_STYLES.length, 6);
@@ -1721,6 +1830,17 @@ test('SwipeablePager page target math, snap durations, and refreshed fonts/theme
   assert.ok(Math.abs(fluid.tiltDeg) < 0.05);
   assert.ok(Math.abs(fluid.shiftPx) < 0.1);
   assert.ok(Math.abs(fluid.sloshScale - 1) < 0.05);
+
+  // 躺卧/平放/正对脸姿态衰减校验（防止斜角切屏畸变）
+  const flatFaceUp = computePostureAttenuatedTilt({ gammaDeg: 55, betaDeg: 5, ax: 0.4, ay: 0.3, az: 9.7 });
+  assert.equal(flatFaceUp.uprightFactor, 0);
+  assert.equal(flatFaceUp.targetTiltDeg, 0);
+  const lyingAboveFace = computePostureAttenuatedTilt({ gammaDeg: -65, betaDeg: 174, ax: -0.5, ay: 0.4, az: -9.6 });
+  assert.equal(lyingAboveFace.uprightFactor, 0);
+  assert.equal(lyingAboveFace.targetTiltDeg, 0);
+  const uprightTilted = computePostureAttenuatedTilt({ gammaDeg: 28, betaDeg: 86, ax: 4.5, ay: 8.6, az: 0.7 });
+  assert.ok(uprightTilted.uprightFactor > 0.9);
+  assert.ok(uprightTilted.targetTiltDeg < -3 && uprightTilted.targetTiltDeg >= -10.5);
   assert.ok(COLOR_THEMES.some((t) => t.id === 'pure_alabaster' && t.name === '杏仁奶霜'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'warm_sand' && t.name === '蜜桃奶昔'));
   assert.ok(COLOR_THEMES.some((t) => t.id === 'washi_ivory' && t.name === '云母灰影'));

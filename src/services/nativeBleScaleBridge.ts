@@ -1,7 +1,4 @@
-import {
-  BLE_SCALE_NOTIFY_CHARACTERISTICS,
-  BLE_SCALE_TARGET_SERVICES,
-} from './bleScaleProtocol';
+import { BLE_SCALE_TARGET_SERVICES } from './bleScaleProtocol';
 
 export interface BleAvailabilityResult {
   supported: boolean;
@@ -16,6 +13,8 @@ export interface BleDiscoveredDevice {
   name?: string;
   rssi?: number;
   serviceUuids?: string[];
+  serviceData?: Record<string, number[]>;
+  manufacturerData?: Record<string, number[]>;
 }
 
 export interface BleCharacteristicValueEvent {
@@ -24,6 +23,14 @@ export interface BleCharacteristicValueEvent {
   characteristicUuid: string;
   bytes: number[];
   rawHex: string;
+}
+
+export interface BleServicesReadyEvent {
+  deviceId?: string;
+  deviceName?: string;
+  serviceUuids: string[];
+  characteristicUuids: string[];
+  writableCharacteristicUuids: string[];
 }
 
 export type BleConnectionState =
@@ -44,6 +51,29 @@ interface CapacitorPluginListenerHandle {
   remove: () => Promise<void> | void;
 }
 
+export interface BleBackgroundEvent {
+  kind: 'adv' | 'gatt' | 'disconnect';
+  timestampMs: number;
+  deviceId?: string;
+  deviceName?: string;
+  rssi?: number;
+  serviceUuid?: string;
+  characteristicUuid?: string;
+  serviceUuids?: string[];
+  serviceData?: Record<string, number[]>;
+  manufacturerData?: Record<string, number[]>;
+  bytes?: number[];
+  rawHex?: string;
+}
+
+export interface BleAutoWatchTarget {
+  deviceId?: string;
+  name?: string;
+  age?: number;
+  gender?: 'male' | 'female';
+  targetKg?: number;
+}
+
 export interface BleScaleCapacitorPlugin {
   checkAvailability: () => Promise<Omit<BleAvailabilityResult, 'mode'>>;
   requestPermissions: () => Promise<{ permissionState: 'granted' | 'denied' | 'prompt' }>;
@@ -52,14 +82,20 @@ export interface BleScaleCapacitorPlugin {
   connect: (opts: { deviceId: string }) => Promise<{ connected: boolean; name?: string }>;
   disconnect: () => Promise<{ disconnected: boolean }>;
   writeCharacteristic: (opts: {
-    serviceUuid: string;
+    serviceUuid?: string;
     characteristicUuid: string;
     bytes: number[];
   }) => Promise<{ ok: boolean }>;
-  startAutoWatch: (opts: { deviceId?: string; name?: string }) => Promise<{ watching: boolean }>;
+  startAutoWatch: (opts: BleAutoWatchTarget) => Promise<{ watching: boolean }>;
   stopAutoWatch: () => Promise<{ watching: boolean }>;
+  drainBackgroundEvents?: () => Promise<{ events: Record<string, unknown>[] }>;
   addListener: (
-    eventName: 'deviceDiscovered' | 'characteristicValue' | 'connectionState' | 'bleError',
+    eventName:
+      | 'deviceDiscovered'
+      | 'characteristicValue'
+      | 'servicesReady'
+      | 'connectionState'
+      | 'bleError',
     listenerFunc: (event: Record<string, unknown>) => void
   ) => Promise<CapacitorPluginListenerHandle>;
 }
@@ -105,6 +141,7 @@ export function getBleScaleMode(): BleAvailabilityResult['mode'] {
 export interface BleScaleBridgeListeners {
   onDeviceDiscovered?: (device: BleDiscoveredDevice) => void;
   onCharacteristicValue?: (event: BleCharacteristicValueEvent) => void;
+  onServicesReady?: (event: BleServicesReadyEvent) => void;
   onConnectionState?: (event: BleConnectionStateEvent) => void;
   onError?: (message: string) => void;
 }
@@ -118,20 +155,27 @@ export interface ResolvedBleScaleBridge {
   connect: (deviceId: string) => Promise<{ connected: boolean; name?: string }>;
   disconnect: () => Promise<void>;
   writeCharacteristic: (
-    serviceUuid: string,
+    serviceUuid: string | undefined,
     characteristicUuid: string,
     bytes: number[]
   ) => Promise<void>;
-  startAutoWatch: (target: { deviceId?: string; name?: string }) => Promise<void>;
+  startAutoWatch: (target: BleAutoWatchTarget) => Promise<void>;
   stopAutoWatch: () => Promise<void>;
+  drainBackgroundEvents?: () => Promise<BleBackgroundEvent[]>;
   attachListeners: (listeners: BleScaleBridgeListeners) => Promise<() => void>;
 }
 
 interface WebBluetoothRemoteGattCharacteristic {
   uuid: string;
-  properties?: { notify?: boolean; indicate?: boolean };
+  properties?: {
+    notify?: boolean;
+    indicate?: boolean;
+    write?: boolean;
+    writeWithoutResponse?: boolean;
+  };
   value?: DataView;
   startNotifications: () => Promise<WebBluetoothRemoteGattCharacteristic>;
+  writeValueWithResponse?: (data: BufferSource) => Promise<void>;
   writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
   writeValue?: (data: BufferSource) => Promise<void>;
   addEventListener: (ev: string, cb: () => void) => void;
@@ -156,6 +200,25 @@ interface WebBluetoothDevice {
     disconnect: () => void;
   };
   addEventListener: (ev: string, cb: () => void) => void;
+}
+
+const IGNORED_GENERIC_SERVICES_16 = new Set(['1800', '1801', '180a', '180f']);
+
+function shortUuid16(uuid: string): string {
+  const low = uuid.trim().toLowerCase();
+  const m = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/.exec(low);
+  return m ? m[1] : low;
+}
+
+function normalizeByteMap(raw: unknown): Record<string, number[]> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, number[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      out[k.toLowerCase()] = v.map((b) => Number(b) & 0xff);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // Web Bluetooth 降级会话状态
@@ -192,13 +255,49 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
         await native.disconnect();
       },
       writeCharacteristic: async (serviceUuid, characteristicUuid, bytes) => {
-        await native.writeCharacteristic({ serviceUuid, characteristicUuid, bytes });
+        await native.writeCharacteristic({
+          ...(serviceUuid ? { serviceUuid } : {}),
+          characteristicUuid,
+          bytes,
+        });
       },
       startAutoWatch: async (target) => {
         await native.startAutoWatch(target);
       },
       stopAutoWatch: async () => {
         await native.stopAutoWatch();
+      },
+      drainBackgroundEvents: async () => {
+        if (typeof native.drainBackgroundEvents !== 'function') return [];
+        const res = await native.drainBackgroundEvents();
+        const rawList = Array.isArray(res?.events) ? res.events : [];
+        const out: BleBackgroundEvent[] = [];
+        for (const ev of rawList) {
+          const kind = ev.kind;
+          if (kind !== 'adv' && kind !== 'gatt' && kind !== 'disconnect') continue;
+          const timestampMs =
+            typeof ev.timestampMs === 'number' && Number.isFinite(ev.timestampMs) && ev.timestampMs > 0
+              ? ev.timestampMs
+              : Date.now();
+          out.push({
+            kind,
+            timestampMs,
+            deviceId: typeof ev.deviceId === 'string' ? ev.deviceId : undefined,
+            deviceName: typeof ev.deviceName === 'string' ? ev.deviceName : undefined,
+            rssi: typeof ev.rssi === 'number' ? ev.rssi : undefined,
+            serviceUuid: typeof ev.serviceUuid === 'string' ? ev.serviceUuid : undefined,
+            characteristicUuid:
+              typeof ev.characteristicUuid === 'string' ? ev.characteristicUuid : undefined,
+            serviceUuids: Array.isArray(ev.serviceUuids)
+              ? ev.serviceUuids.filter((u): u is string => typeof u === 'string')
+              : undefined,
+            serviceData: normalizeByteMap(ev.serviceData),
+            manufacturerData: normalizeByteMap(ev.manufacturerData),
+            bytes: Array.isArray(ev.bytes) ? ev.bytes.map((b) => Number(b) & 0xff) : undefined,
+            rawHex: typeof ev.rawHex === 'string' ? ev.rawHex : undefined,
+          });
+        }
+        return out;
       },
       attachListeners: async (listeners) => {
         const handles: CapacitorPluginListenerHandle[] = [];
@@ -213,6 +312,8 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
                   serviceUuids: Array.isArray(ev.serviceUuids)
                     ? ev.serviceUuids.filter((u): u is string => typeof u === 'string')
                     : undefined,
+                  serviceData: normalizeByteMap(ev.serviceData),
+                  manufacturerData: normalizeByteMap(ev.manufacturerData),
                 });
               }
             })
@@ -228,6 +329,23 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
                   rawHex: String(ev.rawHex ?? ''),
                 });
               }
+            })
+          );
+          handles.push(
+            await native.addListener('servicesReady', (ev) => {
+              listeners.onServicesReady?.({
+                deviceId: typeof ev.deviceId === 'string' ? ev.deviceId : undefined,
+                deviceName: typeof ev.deviceName === 'string' ? ev.deviceName : undefined,
+                serviceUuids: Array.isArray(ev.serviceUuids)
+                  ? ev.serviceUuids.filter((u): u is string => typeof u === 'string')
+                  : [],
+                characteristicUuids: Array.isArray(ev.characteristicUuids)
+                  ? ev.characteristicUuids.filter((u): u is string => typeof u === 'string')
+                  : [],
+                writableCharacteristicUuids: Array.isArray(ev.writableCharacteristicUuids)
+                  ? ev.writableCharacteristicUuids.filter((u): u is string => typeof u === 'string')
+                  : [],
+              });
             })
           );
           handles.push(
@@ -304,14 +422,23 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
         });
         const server = await webBtDevice.gatt.connect();
         const services = await server.getPrimaryServices();
+        const serviceUuids: string[] = [];
+        const characteristicUuids: string[] = [];
+        const writableCharacteristicUuids: string[] = [];
+
         for (const svc of services) {
+          const svcLow = svc.uuid.toLowerCase();
+          serviceUuids.push(svcLow);
+          const skipGeneric = IGNORED_GENERIC_SERVICES_16.has(shortUuid16(svcLow));
           const chars = await svc.getCharacteristics();
           for (const ch of chars) {
-            const uuid = ch.uuid.toLowerCase();
-            const isTarget =
-              BLE_SCALE_NOTIFY_CHARACTERISTICS.some((t) => uuid.includes(t.slice(4, 8))) ||
-              Boolean(ch.properties?.notify || ch.properties?.indicate);
-            if (!isTarget) continue;
+            const chLow = ch.uuid.toLowerCase();
+            characteristicUuids.push(chLow);
+            if (!skipGeneric && (ch.properties?.write || ch.properties?.writeWithoutResponse)) {
+              writableCharacteristicUuids.push(chLow);
+            }
+            if (skipGeneric) continue;
+            if (!ch.properties?.notify && !ch.properties?.indicate) continue;
             try {
               await ch.startNotifications();
               ch.addEventListener('characteristicvaluechanged', () => {
@@ -336,6 +463,13 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
           deviceName: webBtDevice.name,
           state: 'connected',
         });
+        webBtListeners.onServicesReady?.({
+          deviceId: webBtDevice.id,
+          deviceName: webBtDevice.name,
+          serviceUuids,
+          characteristicUuids,
+          writableCharacteristicUuids,
+        });
         return { connected: true, name: webBtDevice.name };
       },
       disconnect: async () => {
@@ -346,13 +480,38 @@ export function resolveBleScaleBridge(): ResolvedBleScaleBridge | null {
       writeCharacteristic: async (serviceUuid, characteristicUuid, bytes) => {
         if (!webBtDevice?.gatt?.connected) return;
         const server = await webBtDevice.gatt.connect();
-        const svc = await server.getPrimaryService(serviceUuid);
-        const ch = await svc.getCharacteristic(characteristicUuid);
+        const chTarget = characteristicUuid.toLowerCase();
+        const chShort = shortUuid16(chTarget);
+        let target: WebBluetoothRemoteGattCharacteristic | null = null;
+        if (serviceUuid) {
+          try {
+            const svc = await server.getPrimaryService(serviceUuid);
+            target = await svc.getCharacteristic(characteristicUuid);
+          } catch {
+            // fall through to full scan
+          }
+        }
+        if (!target) {
+          const services = await server.getPrimaryServices();
+          for (const svc of services) {
+            const chars = await svc.getCharacteristics();
+            const found = chars.find(
+              (c) => c.uuid.toLowerCase() === chTarget || shortUuid16(c.uuid) === chShort
+            );
+            if (found) {
+              target = found;
+              break;
+            }
+          }
+        }
+        if (!target) return;
         const payload = new Uint8Array(bytes);
-        if (ch.writeValueWithoutResponse) {
-          await ch.writeValueWithoutResponse(payload);
-        } else if (ch.writeValue) {
-          await ch.writeValue(payload);
+        if (target.properties?.write && target.writeValueWithResponse) {
+          await target.writeValueWithResponse(payload);
+        } else if (target.writeValueWithoutResponse) {
+          await target.writeValueWithoutResponse(payload);
+        } else if (target.writeValue) {
+          await target.writeValue(payload);
         }
       },
       startAutoWatch: async () => {

@@ -7,6 +7,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
+import com.vitallite.health.ble.BleScaleBackgroundLedger;
+import com.vitallite.health.ble.BleScaleBackgroundService;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -56,6 +58,17 @@ public class BootCompletedReceiver extends BroadcastReceiver {
             ACTION_PRE_MIDNIGHT_CHECKPOINT.equals(action) ||
             ACTION_PERIODIC_CHECKPOINT.equals(action);
         if (!isKnownAction) return;
+
+        if (
+            !isShutdown &&
+            BleScaleBackgroundLedger.isWatchEnabled(context) &&
+            BleScaleBackgroundService.hasBlePermissions(context)
+        ) {
+            BleScaleBackgroundService.startServiceSafely(
+                context,
+                BleScaleBackgroundService.ACTION_WATCH
+            );
+        }
 
         if (
             !StepLedger.isEnabled(context) ||

@@ -1,4 +1,6 @@
 import { compareFoodNamesByPinyin, getFoodPinyinInitial } from '../data/foodDatabase';
+import { FOOD_LIBRARY_SECTIONS } from '../data/foodDatabase';
+import type { FoodLibrarySection } from '../types/health';
 
 export const FAVORITE_INDEX_KEY = '★';
 
@@ -55,9 +57,10 @@ export function buildFavoriteIndexedList<T>(
   options: {
     getSortName: (item: T) => string;
     isFavorite: (item: T) => boolean;
+    alreadySorted?: boolean;
   }
 ): IndexedListModel<T> {
-  const { getSortName, isFavorite } = options;
+  const { getSortName, isFavorite, alreadySorted = false } = options;
   const favItems: T[] = [];
   const normalItems: T[] = [];
 
@@ -69,8 +72,10 @@ export function buildFavoriteIndexedList<T>(
     }
   }
 
-  favItems.sort((a, b) => compareFoodNamesByPinyin(getSortName(a), getSortName(b)));
-  normalItems.sort((a, b) => compareFoodNamesByPinyin(getSortName(a), getSortName(b)));
+  if (!alreadySorted) {
+    favItems.sort((a, b) => compareFoodNamesByPinyin(getSortName(a), getSortName(b)));
+    normalItems.sort((a, b) => compareFoodNamesByPinyin(getSortName(a), getSortName(b)));
+  }
 
   const rows: IndexedEntryRow<T>[] = [];
   const availableKeys = new Set<string>();
@@ -153,4 +158,49 @@ export function getIndexKeyFromClientY(
   const ratio = Math.min(0.999999, Math.max(0, (clientY - railTop) / safeH));
   const idx = Math.floor(ratio * keys.length);
   return keys[Math.min(keys.length - 1, Math.max(0, idx))];
+}
+
+/**
+ * 食品库一级分组（门店精选 ↔ 品牌好物 ↔ 常规食品）按方向循环步进。
+ */
+export function stepFoodLibrarySection(
+  current: FoodLibrarySection,
+  delta: -1 | 1
+): FoodLibrarySection {
+  const idx = FOOD_LIBRARY_SECTIONS.indexOf(current);
+  const safeIdx = idx >= 0 ? idx : 0;
+  return FOOD_LIBRARY_SECTIONS[
+    (safeIdx + delta + FOOD_LIBRARY_SECTIONS.length) % FOOD_LIBRARY_SECTIONS.length
+  ];
+}
+
+/**
+ * 食品库搜索结果层级排序：门店精选 > 品牌好物 > 常规食品（各层内部保持相关性顺序）。
+ */
+export function sortFoodLibrarySearchEntries<
+  T extends { kind: 'brand_group' | 'single'; brandKind?: 'store' | 'brand' },
+>(entries: readonly T[]): T[] {
+  const getTier = (entry: T): number => {
+    if (entry.kind === 'brand_group') {
+      return entry.brandKind === 'store' ? 0 : 1;
+    }
+    return 2;
+  };
+  return entries
+    .map((entry, idx) => ({ entry, idx, tier: getTier(entry) }))
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+    .map((x) => x.entry);
+}
+
+/**
+ * 饮品库搜索结果层级排序：品牌好物 > 常规饮品（各层内部保持相关性顺序）。
+ */
+export function sortDrinkLibrarySearchEntries<
+  T extends { kind: 'brand_group' | 'single' },
+>(entries: readonly T[]): T[] {
+  const getTier = (entry: T): number => (entry.kind === 'brand_group' ? 0 : 1);
+  return entries
+    .map((entry, idx) => ({ entry, idx, tier: getTier(entry) }))
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+    .map((x) => x.entry);
 }

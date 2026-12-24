@@ -11,16 +11,23 @@ import type {
 import { DEFAULT_MEAL_TEMPLATES } from '../data/foodDatabase';
 import { getTodayStr } from '../utils/nutrition';
 import { detectModelVisionSupport } from './visionService';
-import { clearImeCandidateCache } from './imeFreqStore';
-import { resetKeyboardPrefs } from './keyboardPrefs';
+import {
+  exportImeCandidateCache,
+  importImeCandidateCache,
+} from './imeFreqStore';
+import { getKeyboardPrefs, setKeyboardPrefs } from './keyboardPrefs';
+import { clearStandardVerifierCaches } from './standardVerifierService';
 import { normalizeWaterLogs } from '../utils/hydration';
 import { normalizeNapLogs, normalizePendingSleep } from '../utils/sleepTracking';
+import { normalizeUrineLogs, summarizeUrineLogs } from '../utils/toiletHealth';
 import {
   DEFAULT_BLE_SCALE_SETTINGS,
   normalizeBleScaleSettings,
+  normalizePendingScaleReadings,
   normalizeScaleLogs,
 } from '../utils/scaleLogs';
 import { clearAllFoodPhotos } from './foodPhotoStore';
+import { AI_DAILY_SYNC_EVENT } from './aiDailyScheduler';
 
 const STORAGE_KEY = 'vital_lite_health_v1';
 
@@ -62,16 +69,35 @@ const VALID_FONTS = new Set<FontStyleId>([
 export const MAX_WATER_CUPS = 3;
 
 export const PRESET_WATER_CUPS: WaterCupPreset[] = [
+  { id: 'cup-shot-50', name: '小饮杯', capacityMl: 50 },
+  { id: 'cup-tea-100', name: '茶杯', capacityMl: 100 },
   { id: 'cup-paper-180', name: '纸杯', capacityMl: 180 },
   { id: 'cup-glass-250', name: '玻璃杯', capacityMl: 250 },
+  { id: 'cup-meal-300', name: '餐杯', capacityMl: 300 },
   { id: 'cup-mug-350', name: '马克杯', capacityMl: 350 },
   { id: 'cup-coffee-400', name: '咖啡杯', capacityMl: 400 },
+  { id: 'cup-tumbler-450', name: '随行杯', capacityMl: 450 },
   { id: 'cup-thermos-500', name: '保温杯', capacityMl: 500 },
   { id: 'cup-bottle-550', name: '矿泉水瓶', capacityMl: 550 },
   { id: 'cup-straw-600', name: '吸管杯', capacityMl: 600 },
   { id: 'cup-sport-750', name: '运动水壶', capacityMl: 750 },
+  { id: 'cup-kettle-1000', name: '大水壶', capacityMl: 1000 },
+  { id: 'cup-pitcher-1500', name: '凉水壶', capacityMl: 1500 },
   { id: 'cup-jug-2000', name: '吨吨桶', capacityMl: 2000 },
 ];
+
+export function findWaterVesselByMl(ml: number, toleranceMl = 0): WaterCupPreset | undefined {
+  let best: WaterCupPreset | undefined;
+  let bestDiff = Infinity;
+  for (const cup of PRESET_WATER_CUPS) {
+    const diff = Math.abs(cup.capacityMl - ml);
+    if (diff <= toleranceMl && diff < bestDiff) {
+      best = cup;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
 
 const LEGACY_CUP_ID_ALIAS: Record<string, string> = {
   'cup-jug-1000': 'cup-jug-2000',
@@ -113,7 +139,7 @@ export function normalizeFavoriteWaterCups(raw: unknown): WaterCupPreset[] {
 }
 
 export const DEFAULT_STEP_LOCATION_SETTINGS: StepLocationSettings = {
-  enabled: false,
+  enabled: true,
 };
 
 export function normalizeStepLocationSettings(raw: unknown): StepLocationSettings {
@@ -121,7 +147,6 @@ export function normalizeStepLocationSettings(raw: unknown): StepLocationSetting
     return { ...DEFAULT_STEP_LOCATION_SETTINGS };
   }
   const obj = raw as Record<string, unknown>;
-  const enabled = Boolean(obj.enabled);
   const calibratedStrideM =
     typeof obj.calibratedStrideM === 'number' &&
     Number.isFinite(obj.calibratedStrideM) &&
@@ -143,7 +168,7 @@ export function normalizeStepLocationSettings(raw: unknown): StepLocationSetting
       : undefined;
 
   return {
-    enabled,
+    enabled: true,
     ...(calibratedStrideM !== undefined ? { calibratedStrideM } : {}),
     ...(calibrationSamples !== undefined ? { calibrationSamples } : {}),
     ...(lastCalibratedAtMs !== undefined ? { lastCalibratedAtMs } : {}),
@@ -157,10 +182,13 @@ export const DEFAULT_PROFILE: UserProfile = {
   name: '健康档案',
   countryCode: 'CN',
   customWaterCupMl: 350,
+  quickWaterStepMl: 250,
   waterCups: DEFAULT_WATER_CUPS,
   activeWaterCupId: 'cup-mug-350',
   gender: 'male',
-  bleScaleSettings: { ...DEFAULT_BLE_SCALE_SETTINGS },
+  bleScaleSettings: {
+    ...DEFAULT_BLE_SCALE_SETTINGS,
+  },
   stepLocationSettings: { ...DEFAULT_STEP_LOCATION_SETTINGS },
   visionSettings: {
     activeModelId: '',
@@ -178,7 +206,9 @@ export function createInitialState(): AppState {
     profile: {
       ...DEFAULT_PROFILE,
       waterCups: DEFAULT_WATER_CUPS.map((c) => ({ ...c })),
-      bleScaleSettings: { ...DEFAULT_BLE_SCALE_SETTINGS },
+      bleScaleSettings: {
+        ...DEFAULT_BLE_SCALE_SETTINGS,
+      },
       stepLocationSettings: { ...DEFAULT_STEP_LOCATION_SETTINGS },
       visionSettings: {
         ...DEFAULT_PROFILE.visionSettings,
@@ -196,6 +226,7 @@ export function createInitialState(): AppState {
     favoriteFoodIds: [],
     favoriteBrands: [],
     pendingSleep: null,
+    pendingScaleReadings: [],
   };
 }
 
@@ -285,6 +316,8 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
       const normalizedWaterLogs = normalizeWaterLogs(rest.waterLogs);
       const normalizedNapLogs = normalizeNapLogs(rest.napLogs);
       const normalizedScaleLogs = normalizeScaleLogs(rest.scaleLogs);
+      const normalizedUrineLogs = normalizeUrineLogs(rest.urineLogs);
+      const urineSummary = normalizedUrineLogs ? summarizeUrineLogs(normalizedUrineLogs) : null;
       normalizedBodyMetrics[dateKey] = {
         ...rest,
         date: rest.date || dateKey,
@@ -292,6 +325,14 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
         ...(normalizedWaterLogs ? { waterLogs: normalizedWaterLogs } : { waterLogs: undefined }),
         ...(normalizedNapLogs ? { napLogs: normalizedNapLogs } : { napLogs: undefined }),
         ...(normalizedScaleLogs ? { scaleLogs: normalizedScaleLogs } : { scaleLogs: undefined }),
+        ...(normalizedUrineLogs && urineSummary
+          ? {
+              urineLogs: normalizedUrineLogs,
+              urinationCount: urineSummary.urinationCount,
+              urineColorLevel: urineSummary.urineColorLevel,
+              urineSymptoms: urineSummary.urineSymptoms,
+            }
+          : { urineLogs: undefined }),
         ...(hasSteps
           ? {
               steps: mergedSteps,
@@ -349,12 +390,24 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
     normalizedWaterCups.find((c) => c.id === 'cup-mug-350') ??
     normalizedWaterCups[0];
 
+  const normalizedBleScaleSettings = normalizeBleScaleSettings(parsed.profile?.bleScaleSettings);
+  const normalizedPendingScaleReadings = normalizePendingScaleReadings(
+    parsed.pendingScaleReadings
+  );
+
+  const rawQuickStep = parsed.profile?.quickWaterStepMl;
+  const normalizedQuickWaterStepMl =
+    typeof rawQuickStep === 'number' && Number.isFinite(rawQuickStep) && rawQuickStep >= 10
+      ? Math.min(2000, Math.max(10, Math.round(rawQuickStep)))
+      : 250;
+
   return {
     version: 10,
     profile: {
       name: parsed.profile?.name ?? fallback.profile.name,
       countryCode,
       customWaterCupMl: normalizedActiveCup.capacityMl,
+      quickWaterStepMl: normalizedQuickWaterStepMl,
       waterCups: normalizedWaterCups,
       activeWaterCupId: normalizedActiveCup.id,
       gender: parsed.profile?.gender === 'female' ? 'female' : 'male',
@@ -365,7 +418,7 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
       bodyFatPct: parsed.profile?.bodyFatPct,
       waistCm: parsed.profile?.waistCm,
       healthGoals: parsed.profile?.healthGoals,
-      bleScaleSettings: normalizeBleScaleSettings(parsed.profile?.bleScaleSettings),
+      bleScaleSettings: normalizedBleScaleSettings,
       stepLocationSettings: normalizeStepLocationSettings(parsed.profile?.stepLocationSettings),
       visionSettings,
       layoutId,
@@ -393,6 +446,7 @@ export function normalizeAppState(parsed: Partial<AppState>): AppState {
     favoriteFoodIds: normalizeUniqueStringList(parsed.favoriteFoodIds),
     favoriteBrands: normalizeUniqueStringList(parsed.favoriteBrands),
     pendingSleep: normalizePendingSleep(parsed.pendingSleep),
+    pendingScaleReadings: normalizedPendingScaleReadings,
   };
 }
 
@@ -415,17 +469,42 @@ export function saveAppState(state: AppState): void {
   }
 }
 
+export interface BackupExtraPrefs {
+  keyboardScale?: number;
+  imeFreq?: Record<string, { count: number; lastUsed: number }>;
+  trendPrefs?: {
+    bodyPeriod?: 7 | 14 | 30;
+    energySpan?: 7 | 14;
+    sleepView?: 'rhythm' | 'duration';
+  };
+}
+
+const TREND_BODY_PERIOD_KEY = 'vitallite_body_trend_period_v1';
+const TREND_ENERGY_SPAN_KEY = 'vitallite_energy_trend_span_v1';
+const TREND_SLEEP_VIEW_KEY = 'vitallite_sleep_trend_view_v1';
+
+const PRESERVED_LOCAL_KEYS = new Set<string>([
+  'vital_lite_ime_freq_v1',
+  'vital_lite_keyboard_prefs_v2',
+  'vital_lite_keyboard_prefs_v1',
+]);
+
 /**
- * 清空全部本地数据与缓存（含饮食/运动/体征/睡眠/如厕/自定义食品/水杯/AI缓存/模型配置/主题与外观），
- * 全局恢复至出厂默认状态。
+ * 清空健康记录与个人档案及 AI 核验/运动/如厕缓存，
+ * 保留本地输入法词频缓存、键盘尺寸、界面架构、配色方案、文字风格、多模型 AI 配置与蓝牙体脂秤绑定。
  */
-export function clearAllAppStorage(): AppState {
+export function clearAllAppStorage(currentState?: AppState): AppState {
+  const prev = currentState ?? loadAppState();
   try {
     if (typeof localStorage !== 'undefined') {
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && (k.startsWith('vital_lite_') || k.startsWith('vitallite_'))) {
+        if (
+          k &&
+          !PRESERVED_LOCAL_KEYS.has(k) &&
+          (k.startsWith('vital_lite_') || k.startsWith('vitallite_'))
+        ) {
           keysToRemove.push(k);
         }
       }
@@ -437,14 +516,92 @@ export function clearAllAppStorage(): AppState {
   } catch {
     // 忽略受限存储环境错误
   }
-  clearImeCandidateCache();
-  resetKeyboardPrefs();
+  clearStandardVerifierCaches();
   void clearAllFoodPhotos();
-  return createInitialState();
+
+  const fresh = createInitialState();
+  fresh.profile.layoutId = prev.profile.layoutId;
+  fresh.profile.colorThemeId = prev.profile.colorThemeId;
+  fresh.profile.fontStyleId = prev.profile.fontStyleId;
+  fresh.profile.visionSettings = {
+    ...prev.profile.visionSettings,
+    models: (prev.profile.visionSettings?.models ?? []).map((m) => ({ ...m })),
+  };
+  fresh.profile.bleScaleSettings = {
+    ...(prev.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS),
+  };
+  saveAppState(fresh);
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(AI_DAILY_SYNC_EVENT));
+  }
+  return fresh;
+}
+
+export function buildFullBackupPayload(state: AppState): AppState & { extraPrefs: BackupExtraPrefs } {
+  const trendPrefs: NonNullable<BackupExtraPrefs['trendPrefs']> = {};
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const bp = localStorage.getItem(TREND_BODY_PERIOD_KEY);
+      if (bp === '7' || bp === '14' || bp === '30') {
+        trendPrefs.bodyPeriod = Number(bp) as 7 | 14 | 30;
+      }
+      const es = localStorage.getItem(TREND_ENERGY_SPAN_KEY);
+      if (es === '7' || es === '14') {
+        trendPrefs.energySpan = Number(es) as 7 | 14;
+      }
+      const sv = localStorage.getItem(TREND_SLEEP_VIEW_KEY);
+      if (sv === 'rhythm' || sv === 'duration') {
+        trendPrefs.sleepView = sv;
+      }
+    }
+  } catch {
+    // 忽略受限存储环境错误
+  }
+
+  return {
+    ...state,
+    extraPrefs: {
+      keyboardScale: getKeyboardPrefs().keyboardScale,
+      imeFreq: exportImeCandidateCache(),
+      ...(Object.keys(trendPrefs).length > 0 ? { trendPrefs } : {}),
+    },
+  };
+}
+
+export function restoreExtraPrefsFromBackup(parsed: unknown): void {
+  if (!parsed || typeof parsed !== 'object') return;
+  const extra = (parsed as { extraPrefs?: unknown }).extraPrefs;
+  if (!extra || typeof extra !== 'object') return;
+  const obj = extra as BackupExtraPrefs;
+  if (typeof obj.keyboardScale === 'number' && Number.isFinite(obj.keyboardScale)) {
+    setKeyboardPrefs({ keyboardScale: obj.keyboardScale });
+  }
+  if (obj.imeFreq !== undefined) {
+    importImeCandidateCache(obj.imeFreq);
+  }
+  if (obj.trendPrefs && typeof obj.trendPrefs === 'object') {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const { bodyPeriod, energySpan, sleepView } = obj.trendPrefs;
+        if (bodyPeriod === 7 || bodyPeriod === 14 || bodyPeriod === 30) {
+          localStorage.setItem(TREND_BODY_PERIOD_KEY, String(bodyPeriod));
+        }
+        if (energySpan === 7 || energySpan === 14) {
+          localStorage.setItem(TREND_ENERGY_SPAN_KEY, String(energySpan));
+        }
+        if (sleepView === 'rhythm' || sleepView === 'duration') {
+          localStorage.setItem(TREND_SLEEP_VIEW_KEY, sleepView);
+        }
+      }
+    } catch {
+      // 忽略受限存储环境错误
+    }
+  }
 }
 
 export function exportStateAsJson(state: AppState): void {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const payload = buildFullBackupPayload(state);
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

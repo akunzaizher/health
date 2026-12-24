@@ -19,6 +19,7 @@ import {
   createLatestRequestGuard,
   ensureBrandFoodsLoaded,
   ensureCatalogManifest,
+  getCachedBrandFoodsSync,
   hashBarcodeToBucket,
   hashBrandToShardId,
   lookupCatalogBarcodeAsync,
@@ -117,7 +118,7 @@ test('unpackCompactRow / unpackShardRows / unpackRegularRows accurately reconstr
   assert.equal(items[1].isSnack, false);
   assert.ok(items[1].mealScopes.includes('breakfast'));
 
-  // 常规食饮 brandIdx = -1
+  // 常规食品 brandIdx = -1
   const singleRegular = unpackCompactRow(
     [
       'reg-1',
@@ -605,6 +606,60 @@ test('searchCatalogAsync does not let full-word py.initials pollute intersectMas
       requestedPaths.some((p) => p.startsWith('barcodes/b-') && p.endsWith('?v=v20261215-test')),
       `Expected versioned barcode bucket request, got ${JSON.stringify(requestedPaths)}`
     );
+  } finally {
+    setFoodCatalogFetcherForTest(null);
+    resetFoodCatalogLoaderCache();
+  }
+});
+
+test('getCachedBrandFoodsSync returns null before shard load, returns merged sorted items after load, and clears on reset', async () => {
+  resetFoodCatalogLoaderCache();
+  const brandName = '缓存测试茶饮';
+  const sid = hashBrandToShardId(brandName);
+  const manifest: FoodCatalogManifest = {
+    version: 'v-sync-test',
+    stats: { totalItems: 2, storeCount: 1, brandCount: 0, regularCount: 0 },
+    origins: ['中国'],
+    stores: [[brandName, 2, 10, 50, sid]],
+    brands: [],
+    regulars: [],
+  };
+  setFoodCatalogFetcherForTest(async (relPath) => {
+    const clean = relPath.split('?')[0];
+    if (clean === 'manifest.json') return manifest;
+    if (clean === `shards/s-${String(sid).padStart(2, '0')}.json`) {
+      return {
+        shardId: sid,
+        brands: [brandName],
+        brandKinds: [1],
+        origins: ['中国'],
+        rows: [
+          ['st-2', '招牌乌龙', 0, 0, subIdx('饮料'), libIdx('乳品饮品'), catIdx('饮品'), 0, 50, 0, 12, 0, 10, 500, 350, giIdx('medium')],
+          ['st-1', '冰美式', 0, 0, subIdx('饮料'), libIdx('乳品饮品'), catIdx('饮品'), 0, 10, 0, 2, 0, 5, 450, 450, giIdx('low')],
+        ],
+      } satisfies CompactShardFile;
+    }
+    throw new Error(`Unexpected path: ${relPath}`);
+  });
+
+  try {
+    const coreFoods: FoodItem[] = [];
+    assert.equal(getCachedBrandFoodsSync(brandName, coreFoods), null);
+
+    const loaded = await ensureBrandFoodsLoaded(brandName, coreFoods);
+    assert.equal(loaded.offlineFallback, false);
+    assert.equal(loaded.items.length, 2);
+
+    const syncHit = getCachedBrandFoodsSync(brandName, coreFoods);
+    assert.ok(syncHit !== null);
+    assert.equal(syncHit.length, 2);
+    assert.deepEqual(
+      syncHit.map((it) => it.id),
+      loaded.items.map((it) => it.id)
+    );
+
+    resetFoodCatalogLoaderCache();
+    assert.equal(getCachedBrandFoodsSync(brandName, coreFoods), null);
   } finally {
     setFoodCatalogFetcherForTest(null);
     resetFoodCatalogLoaderCache();

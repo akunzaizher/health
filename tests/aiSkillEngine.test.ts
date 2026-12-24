@@ -17,6 +17,7 @@ import {
   estimateDeepSeekFlashOffPeakCostRmb,
   estimateModelCostRmb,
   estimatePeakCostRmb,
+  estimateStaticPrefixTokens,
   getAiUsageTelemetry,
   getTaskMaxTokens,
   isDeepSeekPeakTime,
@@ -1252,4 +1253,111 @@ test('all AI service calls switch active country guideline prompt in real time a
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
     resetAiUsageTelemetryForTests();
   }
+});
+
+test('telemetry tracks static prefix hit rate separately from uncacheable photo tokens and monitors per-call RMB cost', () => {
+  resetAiUsageTelemetryForTests();
+  const estStatic = estimateStaticPrefixTokens('CN');
+  assert.ok(estStatic >= 1024, `expected CN static prefix >= 1024 tokens, got ${estStatic}`);
+  assert.equal(estStatic % 64, 0, 'static prefix estimate should align to 64-token cache block');
+
+  const tuePeak = new Date('2026-12-08T02:00:00Z'); // Beijing Tue 10:00 (peak)
+  const wedOffPeak = new Date('2026-12-08T22:30:00Z'); // Beijing Wed 06:30 (off-peak)
+
+  // Warm multimodal photo call: 100% static prefix hit + 1500 uncacheable image tokens drags total hitRate < 80%
+  recordProviderUsage(
+    {
+      usage: {
+        prompt_tokens: estStatic + 1500,
+        prompt_cache_hit_tokens: estStatic,
+        completion_tokens: 200,
+      },
+    },
+    'low',
+    'FOOD_PHOTO',
+    tuePeak,
+    'CN'
+  );
+  recordProviderUsage(
+    {
+      usage: {
+        prompt_tokens: estStatic + 1500,
+        prompt_cache_hit_tokens: estStatic,
+        completion_tokens: 200,
+      },
+    },
+    'low',
+    'FOOD_PHOTO',
+    tuePeak,
+    'CN'
+  );
+  recordProviderUsage(
+    {
+      usage: {
+        prompt_tokens: estStatic + 1500,
+        prompt_cache_hit_tokens: estStatic,
+        completion_tokens: 200,
+      },
+    },
+    'low',
+    'FOOD_PHOTO',
+    tuePeak,
+    'CN'
+  );
+
+  let tel = getAiUsageTelemetry();
+  assert.ok(tel.lastCacheHitRate < 0.8, `total hitRate should be diluted below 80%, got ${tel.lastCacheHitRate}`);
+  assert.ok(tel.lastStaticPrefixHitRate >= 0.99, `static prefix hitRate should be >= 99%, got ${tel.lastStaticPrefixHitRate}`);
+  assert.equal(tel.lastEstimatedStaticPrefixTokens, estStatic);
+  assert.equal(tel.consecutiveLowCacheHits, 0);
+  assert.equal(tel.circuitBreakerActive, false);
+  assert.equal(
+    tel.lastCallCostRmb,
+    estimateDeepSeekCostRmb({
+      promptTokens: estStatic + 1500,
+      cacheHitTokens: estStatic,
+      completionTokens: 200,
+      isPeak: true,
+    })
+  );
+
+  // Off-peak warm call costs half as much as peak
+  const peakCost = tel.lastCallCostRmb;
+  recordProviderUsage(
+    {
+      usage: {
+        prompt_tokens: estStatic + 1500,
+        prompt_cache_hit_tokens: estStatic,
+        completion_tokens: 200,
+      },
+    },
+    'low',
+    'FOOD_PHOTO',
+    wedOffPeak,
+    'CN'
+  );
+  tel = getAiUsageTelemetry();
+  assert.ok(Math.abs(tel.lastCallCostRmb * 2 - peakCost) < 1e-9);
+
+  // Three consecutive genuinely broken prefix cache calls still trip circuit breaker
+  for (let i = 0; i < 3; i++) {
+    recordProviderUsage(
+      {
+        usage: {
+          prompt_tokens: estStatic + 300,
+          prompt_cache_hit_tokens: 200,
+          completion_tokens: 150,
+        },
+      },
+      'high',
+      'FOOD_SEARCH',
+      tuePeak,
+      'CN'
+    );
+  }
+  tel = getAiUsageTelemetry();
+  assert.equal(tel.consecutiveLowCacheHits, 3);
+  assert.equal(tel.circuitBreakerActive, true);
+  assert.ok(tel.lastAlertReason?.startsWith('COST_OVER_0_008:') || tel.lastAlertReason?.startsWith('LOW_CACHE_HIT_3X:'));
+  resetAiUsageTelemetryForTests();
 });

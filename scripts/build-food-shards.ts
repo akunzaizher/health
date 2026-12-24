@@ -2,7 +2,7 @@
  * 食品库真实数据采集、清洗、翻译、校验与分片编译管线（方案 A）：
  *
  * 产物输出至 public/food-data/：
- * - manifest.json            目录摘要 + 全部非核心常规食饮（gzip <= 120 KB）
+ * - manifest.json            目录摘要 + 全部非核心常规食品（gzip <= 120 KB）
  * - search-index.json        uint32 32分片位掩码倒排索引
  * - shards/s-00..31.json     32 个紧凑商品分片（单分片 gzip <= 90 KB）
  * - barcodes/b-00..15.json   16 个条码轻量指针桶（barcode -> shardId）
@@ -43,6 +43,7 @@ import {
   getFoodLibraryCategory,
   getFoodLibrarySection,
   getFoodSubCategory,
+  isBeverageFoodItem,
   resolveBrandEntityKind,
   resolveFoodBrand,
   stripBrandPrefixFromName,
@@ -1183,10 +1184,10 @@ async function main() {
   console.log(`[base] 旧线上库清洗淘汰异常/乱码条目: ${rejectedLegacyCount} 条`);
 
   console.log(
-    `[base] 既有门店: ${existingStoreSet.size} 家 | 既有品牌: ${existingBrandSet.size} 个 | 既有常规食饮: ${coreRegularCount + preservedRegularItems.length} 项`
+    `[base] 既有门店: ${existingStoreSet.size} 家 | 既有品牌: ${existingBrandSet.size} 个 | 既有常规食品: ${coreRegularCount + preservedRegularItems.length} 项`
   );
 
-  // 3. 补齐常规食饮至精确 1,000 项（CN_REGULAR_SEEDS 优先 + USDA Foundation / SR Legacy 补齐）
+  // 3. 补齐常规食品至精确 1,000 项（CN_REGULAR_SEEDS 优先 + USDA Foundation / SR Legacy 补齐）
   const extraRegulars: RawCandidateItem[] = [...preservedRegularItems];
   const targetExtraRegulars = TARGET_REGULAR_COUNT - coreRegularCount;
 
@@ -1219,7 +1220,7 @@ async function main() {
     extraRegulars.push(cand);
   }
 
-  // 下载并解压 USDA Foundation & SR Legacy（若常规食饮不足 1,000 则补足，同时提取 SR Legacy 连锁餐饮菜单）
+  // 下载并解压 USDA Foundation & SR Legacy（若常规食品不足 1,000 则补足，同时提取 SR Legacy 连锁餐饮菜单）
   const [foundationJson, srLegacyJson, brandedJson] = await Promise.all([
     ensureDownloadedZip(
       USDA_DATASETS.foundation.url,
@@ -1275,7 +1276,7 @@ async function main() {
     }
   }
   console.log(
-    `[regular] 常规食饮汇总: 核心 ${coreRegularCount} + manifest ${extraRegulars.length} = ${coreRegularCount + extraRegulars.length} 项`
+    `[regular] 常规食品汇总: 核心 ${coreRegularCount} + manifest ${extraRegulars.length} = ${coreRegularCount + extraRegulars.length} 项`
   );
 
   // 4. 收集按实体分桶的真实门店 & 品牌候选池（Open Food Facts 定点 + USDA SR Legacy 连锁餐 + USDA Branded Foods 全量流式）
@@ -1632,6 +1633,10 @@ async function main() {
     string,
     { brand: string; kind: BrandEntityKind; count: number; minKcal: number; maxKcal: number; shardId: number }
   >();
+  const shardDrinkBrandMeta = new Map<
+    string,
+    { brand: string; count: number; minKcal: number; maxKcal: number; shardId: number }
+  >();
 
   for (const item of finalShardItems) {
     if (!item.brand) continue;
@@ -1662,6 +1667,30 @@ async function main() {
         maxKcal: item.kcal,
         shardId: sid,
       });
+    }
+
+    if (
+      isBeverageFoodItem({
+        name: item.fullName,
+        subCategory: item.subCategory,
+        category: item.category,
+        libraryCategory: item.libraryCategory,
+      })
+    ) {
+      const dm = shardDrinkBrandMeta.get(item.brand);
+      if (dm) {
+        dm.count += 1;
+        if (item.kcal < dm.minKcal) dm.minKcal = item.kcal;
+        if (item.kcal > dm.maxKcal) dm.maxKcal = item.kcal;
+      } else {
+        shardDrinkBrandMeta.set(item.brand, {
+          brand: item.brand,
+          count: 1,
+          minKcal: item.kcal,
+          maxKcal: item.kcal,
+          shardId: sid,
+        });
+      }
     }
   }
 
@@ -1778,6 +1807,15 @@ async function main() {
   manifestStores.sort((a, b) => compareFoodNamesByPinyin(a[0], b[0]));
   manifestBrands.sort((a, b) => compareFoodNamesByPinyin(a[0], b[0]));
 
+  const manifestDrinkBrands: CompactBrandSummary[] = Array.from(shardDrinkBrandMeta.values())
+    .map((meta): CompactBrandSummary => {
+      const aliases = Array.from(entityAliasesMap.get(meta.brand) ?? []);
+      return aliases.length > 0
+        ? [meta.brand, meta.count, meta.minKcal, meta.maxKcal, meta.shardId, aliases]
+        : [meta.brand, meta.count, meta.minKcal, meta.maxKcal, meta.shardId];
+    })
+    .sort((a, b) => compareFoodNamesByPinyin(a[0], b[0]));
+
   // 统计核心 + 分片合并后的真实总门店/总品牌数
   const allStoreSet = new Set<string>([...existingStoreSet, ...manifestStores.map((x) => x[0])]);
   const allBrandSet = new Set<string>([...existingBrandSet, ...manifestBrands.map((x) => x[0])]);
@@ -1792,6 +1830,7 @@ async function main() {
     origins: manifestOrigins,
     stores: manifestStores,
     brands: manifestBrands,
+    drinkBrands: manifestDrinkBrands,
     regulars: regularRows,
   };
   const manifestSize = await writeJsonMeasured('manifest.json', manifestPayload);
@@ -1826,7 +1865,7 @@ async function main() {
   console.log(`全库总条目: ${manifestPayload.stats.totalItems.toLocaleString()} 条（核心内置 ${coreItems.length} + 分片 ${finalShardItems.length} + 常规增补 ${extraRegulars.length}）`);
   console.log(`门店精选: ${allStoreSet.size} 家（其中 >=20 款: ${stores20Plus} 家）`);
   console.log(`品牌好物: ${allBrandSet.size} 个（其中 >=20 款: ${brands20Plus} 个）`);
-  console.log(`常规食饮: ${manifestPayload.stats.regularCount} 项`);
+  console.log(`常规食品: ${manifestPayload.stats.regularCount} 项`);
   console.log(`离线条码索引: ${totalBarcodes.toLocaleString()} 条（16 桶合计 gzip ${(barcodesGzip / 1024).toFixed(1)} KB）`);
   console.log(`倒排词元数: ${tokenMask.size.toLocaleString()}（search-index.json 原始 ${(indexSize.raw / 1024).toFixed(1)} KB / gzip ${(indexSize.gz / 1024).toFixed(1)} KB）`);
   console.log(`manifest.json: 原始 ${(manifestSize.raw / 1024).toFixed(1)} KB / gzip ${(manifestSize.gz / 1024).toFixed(1)} KB（预算 <= 120 KB）`);

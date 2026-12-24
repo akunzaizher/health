@@ -206,7 +206,9 @@ export function SegmentedControl<T extends string | number>({
           height: `${thumb.height}px`,
           opacity: thumb.ready ? 1 : 0,
           transition: thumb.animated
-            ? 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1), width 280ms cubic-bezier(0.32, 0.72, 0, 1), height 280ms cubic-bezier(0.32, 0.72, 0, 1)'
+            ? fullWidth
+              ? 'transform 250ms cubic-bezier(0.32, 0.72, 0, 1)'
+              : 'transform 250ms cubic-bezier(0.32, 0.72, 0, 1), width 250ms cubic-bezier(0.32, 0.72, 0, 1)'
             : 'none',
           willChange: thumb.animated ? 'transform' : 'auto',
         }}
@@ -226,7 +228,7 @@ export function SegmentedControl<T extends string | number>({
             onClick={() => {
               if (!isActive) onChange(opt.value);
             }}
-            className={`relative z-10 flex items-center justify-center whitespace-nowrap select-none transition-colors duration-200 ${thumbRadiusClass} ${itemClassName} ${
+            className={`relative z-10 flex items-center justify-center whitespace-nowrap select-none transition-colors duration-150 ${thumbRadiusClass} ${itemClassName} ${
               isActive ? '' : inactiveClassName
             }`}
             style={isActive ? { color: 'var(--t-accent-fg)' } : undefined}

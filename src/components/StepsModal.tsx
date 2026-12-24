@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { Footprints, Navigation, PenLine } from 'lucide-react';
-import type { CountryCode, LocationAccuracyLevel } from '../types/health';
+import { AlertTriangle, Footprints, Navigation, PenLine } from 'lucide-react';
+import type {
+  CountryCode,
+  LocationAccuracyLevel,
+  LocationPermissionState,
+} from '../types/health';
 import type { FusionMotionMode } from '../services/locationStepFusion';
 import type { DailyExerciseRecommendation } from '../utils/exerciseRecommendation';
 import {
@@ -24,13 +28,15 @@ interface StepsModalProps {
   heightCm?: number;
   weightKg?: number;
   trackingError: string | null;
-  locationEnabled?: boolean;
+  locationSupported?: boolean;
+  locationPermState?: LocationPermissionState;
   locationAccuracyLevel?: LocationAccuracyLevel;
+  locationServiceEnabled?: boolean;
   locationMotionMode?: FusionMotionMode;
   locationAccuracyM?: number | null;
   calibratedStrideM?: number;
   locationError?: string | null;
-  onToggleLocation?: (enabled: boolean) => void;
+  onRequestLocationPermission?: () => void;
   onCalibrateSteps?: (nextSteps: number) => void;
   onClose: () => void;
 }
@@ -46,13 +52,15 @@ export const StepsModal: React.FC<StepsModalProps> = ({
   heightCm,
   weightKg,
   trackingError,
-  locationEnabled = false,
+  locationSupported = true,
+  locationPermState = 'prompt',
   locationAccuracyLevel = 'unknown',
+  locationServiceEnabled = true,
   locationMotionMode = 'stationary',
   locationAccuracyM = null,
   calibratedStrideM,
   locationError = null,
-  onToggleLocation,
+  onRequestLocationPermission,
   onCalibrateSteps,
   onClose,
 }) => {
@@ -66,13 +74,16 @@ export const StepsModal: React.FC<StepsModalProps> = ({
     : targetSteps && targetSteps >= 500
       ? targetSteps
       : rec.target;
-  const pct = Math.min(100, Math.round((steps / Math.max(1, effectiveTarget)) * 100));
+  const pct = steps > 0 ? Math.min(100, Math.round((steps / Math.max(1, effectiveTarget)) * 100)) : 0;
   const km = estimateStepDistanceKm(steps, heightCm, calibratedStrideM);
   const kcal = estimateStepCalories(steps, weightKg);
   const strideCm = calibratedStrideM ? Math.round(calibratedStrideM * 100) : null;
 
-  const locBadge = (() => {
-    if (!locationEnabled) return { label: '未开启', color: 'var(--t-text-secondary)', bg: 'var(--t-card-bg)' };
+  const isGranted = locationPermState === 'granted';
+  const isApproximate = isGranted && locationAccuracyLevel === 'approximate';
+  const isPreciseReady = locationSupported && isGranted && locationServiceEnabled && !isApproximate;
+
+  const motionBadge = (() => {
     if (locationMotionMode === 'vehicle_suppressed') {
       return {
         label: '乘车滤除',
@@ -80,18 +91,21 @@ export const StepsModal: React.FC<StepsModalProps> = ({
         bg: 'color-mix(in srgb, var(--t-fat) 16%, transparent)',
       };
     }
-    if (locationAccuracyLevel === 'approximate') {
+    if (locationMotionMode === 'running') {
       return {
-        label: '大致定位',
-        color: 'var(--t-fat)',
-        bg: 'color-mix(in srgb, var(--t-fat) 16%, transparent)',
+        label: '跑步',
+        color: 'var(--t-protein)',
+        bg: 'color-mix(in srgb, var(--t-protein) 16%, transparent)',
       };
     }
-    return {
-      label: '精准定位',
-      color: 'var(--t-protein)',
-      bg: 'color-mix(in srgb, var(--t-protein) 16%, transparent)',
-    };
+    if (locationMotionMode === 'walking') {
+      return {
+        label: '步行',
+        color: 'var(--t-protein)',
+        bg: 'color-mix(in srgb, var(--t-protein) 16%, transparent)',
+      };
+    }
+    return null;
   })();
 
   const calibrateConfig: MetricFieldConfig | null = calibrateOpen
@@ -122,7 +136,6 @@ export const StepsModal: React.FC<StepsModalProps> = ({
         backLayerKey="steps-modal"
         sheetClassName="w-full max-w-md max-h-[76dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
       >
-        {/* 顶栏 */}
         <div
           data-sheet-drag-zone="true"
           className="t-sheet-header pt-3 flex items-center justify-between"
@@ -187,60 +200,111 @@ export const StepsModal: React.FC<StepsModalProps> = ({
             )}
           </div>
 
-          {onToggleLocation && (
-            <div className="t-sheet-section p-4 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Navigation
-                    className="w-4 h-4 shrink-0"
-                    style={{
-                      color: locationEnabled ? 'var(--t-protein)' : 'var(--t-text-secondary)',
-                    }}
-                  />
-                  <span className="text-xs font-bold truncate">精准定位校准</span>
-                  <span
-                    className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
-                    style={{ color: locBadge.color, backgroundColor: locBadge.bg }}
-                  >
-                    {locBadge.label}
-                  </span>
-                </div>
+          {/* 精准定位状态 / 权限错误提示（默认开启，无开关） */}
+          {!locationSupported ? (
+            <div
+              className="t-sheet-section px-3.5 py-2.5 text-xs flex items-center gap-2"
+              style={{ color: 'var(--t-danger)' }}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>当前设备不支持精准定位校准</span>
+            </div>
+          ) : !locationServiceEnabled ? (
+            <div
+              className="t-sheet-section px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+              style={{
+                backgroundColor: 'var(--t-danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--t-danger) 30%, transparent)',
+              }}
+            >
+              <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0" style={{ color: 'var(--t-danger)' }}>
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="truncate">手机定位服务未开启，请开启后重试</span>
+              </span>
+              {onRequestLocationPermission && (
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={locationEnabled}
-                  aria-label="精准定位校准"
-                  onClick={() => onToggleLocation(!locationEnabled)}
-                  className={`w-11 h-6 rounded-full p-0.5 transition flex items-center shrink-0 ${
-                    locationEnabled ? 'justify-end' : 'justify-start t-card'
-                  }`}
-                  style={
-                    locationEnabled ? { backgroundColor: 'var(--t-accent)' } : undefined
-                  }
+                  onClick={onRequestLocationPermission}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 t-btn-accent active:scale-95 transition"
                 >
-                  <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
+                  重试
                 </button>
-              </div>
-
-              {(locationEnabled || strideCm !== null) && (
-                <div
-                  className="flex items-center gap-3 text-[11px] tabular-nums"
-                  style={{ color: 'var(--t-text-secondary)' }}
+              )}
+            </div>
+          ) : !isGranted ? (
+            <div
+              className="t-sheet-section px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+              style={{
+                backgroundColor: 'var(--t-danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--t-danger) 30%, transparent)',
+              }}
+            >
+              <span className="text-xs font-semibold flex items-start gap-1.5 min-w-0" style={{ color: 'var(--t-danger)' }}>
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-snug">未开启精准定位权限，请允许精准定位以提高计步精度</span>
+              </span>
+              {onRequestLocationPermission && (
+                <button
+                  type="button"
+                  onClick={onRequestLocationPermission}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 t-btn-accent active:scale-95 transition"
                 >
-                  {strideCm !== null && <span>步幅 {strideCm} cm</span>}
-                  {locationEnabled && locationAccuracyM !== null && (
-                    <span>精度 ±{Math.round(locationAccuracyM)}m</span>
+                  去授权
+                </button>
+              )}
+            </div>
+          ) : isApproximate ? (
+            <div
+              className="t-sheet-section px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+              style={{
+                backgroundColor: 'var(--t-fat-soft)',
+                borderColor: 'color-mix(in srgb, var(--t-fat) 32%, transparent)',
+              }}
+            >
+              <span className="text-xs font-semibold flex items-start gap-1.5 min-w-0" style={{ color: 'var(--t-fat)' }}>
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-snug">当前仅授予模糊定位权限，请在系统设置中切换为精准定位</span>
+              </span>
+              {onRequestLocationPermission && (
+                <button
+                  type="button"
+                  onClick={onRequestLocationPermission}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 t-btn-accent active:scale-95 transition"
+                >
+                  重新授权
+                </button>
+              )}
+            </div>
+          ) : isPreciseReady ? (
+            <div className="t-sheet-section px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <Navigation className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-protein)' }} />
+                  <span>精准定位</span>
+                  {motionBadge && (
+                    <span
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
+                      style={{ color: motionBadge.color, backgroundColor: motionBadge.bg }}
+                    >
+                      {motionBadge.label}
+                    </span>
                   )}
                 </div>
-              )}
-
+                <div
+                  className="flex items-center gap-2.5 text-[11px] tabular-nums"
+                  style={{ color: 'var(--t-text-secondary)' }}
+                >
+                  {strideCm !== null && <span>步幅 {strideCm}cm</span>}
+                  {locationAccuracyM !== null && <span>±{Math.round(locationAccuracyM)}m</span>}
+                </div>
+              </div>
               {locationError && (
                 <div className="text-[11px] leading-snug" style={{ color: 'var(--t-danger)' }}>
                   {locationError}
                 </div>
               )}
             </div>
-          )}
+          ) : null}
         </ElasticScrollView>
       </GestureSheet>
 

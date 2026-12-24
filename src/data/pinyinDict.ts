@@ -871,6 +871,38 @@ const BASE_PHRASE_INDEX: PhraseEntry[] = (() => {
 
 const FOOD_INDEX_CACHE = new WeakMap<FoodItem[], PhraseEntry[]>();
 
+interface IndexedPhraseItem {
+  entry: PhraseEntry;
+  origIndex: number;
+}
+const PHRASE_FIRST_CHAR_BUCKETS = new WeakMap<
+  PhraseEntry[],
+  Map<string, IndexedPhraseItem[]>
+>();
+
+function getPhraseBucketByFirstChar(
+  phraseIndex: PhraseEntry[],
+  firstChar: string
+): IndexedPhraseItem[] {
+  let map = PHRASE_FIRST_CHAR_BUCKETS.get(phraseIndex);
+  if (!map) {
+    map = new Map<string, IndexedPhraseItem[]>();
+    for (let i = 0; i < phraseIndex.length; i++) {
+      const entry = phraseIndex[i];
+      const ch = entry.fullPy[0];
+      if (!ch) continue;
+      let list = map.get(ch);
+      if (!list) {
+        list = [];
+        map.set(ch, list);
+      }
+      list.push({ entry, origIndex: i });
+    }
+    PHRASE_FIRST_CHAR_BUCKETS.set(phraseIndex, map);
+  }
+  return map.get(firstChar) ?? [];
+}
+
 /**
  * 结合内置常用词库 + 应用当前食品库动态构建完整拼音检索索引（WeakMap 缓存，零重复构索引）
  */
@@ -1416,10 +1448,11 @@ export function queryPinyinCandidatesRich(
         }
       }
     }
-    for (let i = 0; i < phraseIndex.length; i++) {
-      const entry = phraseIndex[i];
+    const bucket = getPhraseBucketByFirstChar(phraseIndex, q);
+    for (let bi = 0; bi < bucket.length; bi++) {
+      const { entry, origIndex } = bucket[bi];
       if (entry.initials.startsWith(q) && entry.text.length <= 3) {
-        addScore(entry.text, 720 - entry.text.length * 10 - i * 0.05, fullConsumed);
+        addScore(entry.text, 720 - entry.text.length * 10 - origIndex * 0.05, fullConsumed);
       }
     }
   } else {
@@ -1473,10 +1506,11 @@ export function queryPinyinCandidatesRich(
       }
     }
 
-    // 5. 应用食品库与高频扩展词库匹配（含简拼+全拼混输，如 fyu -> 鲱鱼）
-    for (let i = 0; i < phraseIndex.length; i++) {
-      const entry = phraseIndex[i];
-      const orderPenalty = i * 0.06;
+    // 5. 应用食品库与高频扩展词库匹配（按首字母分桶 O(k)，含简拼+全拼混输，如 fyu -> 鲱鱼）
+    const bucket = getPhraseBucketByFirstChar(phraseIndex, q[0]);
+    for (let bi = 0; bi < bucket.length; bi++) {
+      const { entry, origIndex } = bucket[bi];
+      const orderPenalty = origIndex * 0.06;
       if (entry.fullPy === q) {
         addScore(entry.text, 1500 - orderPenalty, fullConsumed);
       } else if (entry.fullPy.startsWith(q)) {

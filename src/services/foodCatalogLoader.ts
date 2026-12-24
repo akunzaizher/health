@@ -21,6 +21,7 @@ import {
 import {
   compareFoodNamesByPinyin,
   fuzzySearchFoods,
+  isBeverageFoodItem,
   resolveBrandEntityKind,
   resolveFoodBrand,
   stripBrandPrefixFromName,
@@ -172,7 +173,7 @@ export function unpackShardRows(shard: CompactShardFile): FoodItem[] {
   return out;
 }
 
-/** 解包 manifest.json 中的非核心常规食饮行 */
+/** 解包 manifest.json 中的非核心常规食品行 */
 export function unpackRegularRows(manifest: FoodCatalogManifest): FoodItem[] {
   const out: FoodItem[] = new Array(manifest.regulars.length);
   for (let i = 0; i < manifest.regulars.length; i++) {
@@ -226,17 +227,39 @@ export function isAllowedFoodItemByChineseBrand(
   return isOfficialChineseBrandName(brand);
 }
 
+/** 纯饮品品牌集合（避免分片中极少数误标条目把纯饮品品牌漏进食品库） */
+export const PURE_BEVERAGE_BRANDS: ReadonlySet<string> = new Set([
+  '可口可乐', '百事', '芬达', '美汁源', '纯果乐', '三得利', '魔爪',
+  '百岁山', '农夫山泉', '怡宝', '景田', '娃哈哈', '依云', '巴黎水',
+  '圣培露', '昆仑山', '恒大冰泉', '屈臣氏', '雪碧', '七喜', '美年达',
+  '北冰洋', '大窑', '健力宝', '元气森林', '东方树叶', '果子熟了', '脉动',
+  '宝矿力水特', '外星人', '佳得乐', '红牛', '东鹏', '东鹏特饮', '战马',
+  '乐虎', '王老吉', '加多宝', '汇源', '椰树', '六个核桃', '露露',
+  '维他奶', '养乐多', '益力多', '喜茶', '霸王茶姬', '蜜雪冰城', '茶百道',
+  '古茗', '沪上阿姨', '一点点', 'CoCo都可', '乐乐茶', '茶颜悦色',
+  '书亦烧仙草', '益禾堂', '甜啦啦',
+]);
+
+/** 判定条目是否应在食品库与餐食搜索中作为饮品排除 */
+export function isFoodLibraryExcludedBeverage(item: FoodItem): boolean {
+  if (isBeverageFoodItem(item)) return true;
+  const brand = resolveFoodBrand(item);
+  return Boolean(brand && PURE_BEVERAGE_BRANDS.has(brand));
+}
+
 export interface MergeCatalogDirectoryOptions {
   /** 默认仅保留官方中文名门店与品牌（可通过选项关闭以做底层分片完整性校验） */
   chineseBrandsOnly?: boolean;
   /** 始终保留的品牌集合（如用户自定义食品所属品牌） */
   preserveBrands?: ReadonlySet<string>;
+  /** 排除饮品与纯饮品品牌（食品库视图使用；默认 false 以保持底层校验兼容） */
+  excludeBeverages?: boolean;
 }
 
 /**
  * 合并内置核心库与 manifest.json，生成食品库 3 大分组的轻量目录视图（无需解包 32 个分片）：
  * - stores / brands：核心库聚合计数 + manifest 分片计数直接合并（因构建期保证核心与分片严格互斥）
- * - regulars：核心常规食饮 + manifest.regulars 去重合并
+ * - regulars：核心常规食品 + manifest.regulars 去重合并
  */
 export function mergeCatalogDirectory(
   coreFoods: readonly FoodItem[],
@@ -249,11 +272,13 @@ export function mergeCatalogDirectory(
 } {
   const chineseBrandsOnly = options?.chineseBrandsOnly ?? true;
   const preserveBrands = options?.preserveBrands;
+  const excludeBeverages = options?.excludeBeverages ?? false;
   const entityMap = new Map<string, CatalogBrandSummary>();
   const coreRegulars: FoodItem[] = [];
 
   for (let i = 0; i < coreFoods.length; i++) {
     const item = coreFoods[i];
+    if (excludeBeverages && isFoodLibraryExcludedBeverage(item)) continue;
     const brand = resolveFoodBrand(item);
     if (!brand) {
       coreRegulars.push(item);
@@ -279,12 +304,26 @@ export function mergeCatalogDirectory(
     }
   }
 
+  const shardDrinkCountByBrand = new Map<string, number>();
+  if (excludeBeverages && manifest?.drinkBrands) {
+    for (let i = 0; i < manifest.drinkBrands.length; i++) {
+      const [b, c] = manifest.drinkBrands[i];
+      shardDrinkCountByBrand.set(b, (shardDrinkCountByBrand.get(b) ?? 0) + c);
+    }
+  }
+
   const mergeCompactList = (list: readonly CompactBrandSummary[], kind: BrandEntityKind) => {
     for (let i = 0; i < list.length; i++) {
       const [brand, count, minKcal, maxKcal, shardId, aliases] = list[i];
+      let effectiveCount = count;
+      if (excludeBeverages) {
+        if (PURE_BEVERAGE_BRANDS.has(brand)) continue;
+        effectiveCount = count - (shardDrinkCountByBrand.get(brand) ?? 0);
+        if (effectiveCount <= 0) continue;
+      }
       const existing = entityMap.get(brand);
       if (existing) {
-        existing.count += count;
+        existing.count += effectiveCount;
         if (minKcal < existing.minKcal) existing.minKcal = minKcal;
         if (maxKcal > existing.maxKcal) existing.maxKcal = maxKcal;
         existing.shardId = shardId;
@@ -298,7 +337,7 @@ export function mergeCatalogDirectory(
         entityMap.set(brand, {
           brand,
           brandKind: kind,
-          count,
+          count: effectiveCount,
           minKcal,
           maxKcal,
           shardId,
@@ -329,10 +368,109 @@ export function mergeCatalogDirectory(
   stores.sort((a, b) => compareFoodNamesByPinyin(a.brand, b.brand));
   brands.sort((a, b) => compareFoodNamesByPinyin(a.brand, b.brand));
 
-  const manifestRegulars = manifest ? unpackRegularRows(manifest) : [];
+  const manifestRegulars = manifest
+    ? excludeBeverages
+      ? unpackRegularRows(manifest).filter((it) => !isFoodLibraryExcludedBeverage(it))
+      : unpackRegularRows(manifest)
+    : [];
   const regulars = mergeCoreAndShardBrandFoods(coreRegulars, manifestRegulars);
 
   return { stores, brands, regulars };
+}
+
+/**
+ * 合并核心饮品与 manifest.drinkBrands，生成饮品库 2 大分组轻量目录（无需解包 32 个分片）：
+ * - brands（品牌好物）：统一合并 store/brand 实体（如星巴克/喜茶/农夫山泉），仅计入饮品数量；
+ * - regulars（常规饮品）：核心常规饮品 + manifest.regulars 中的无品牌饮品去重合并。
+ */
+export function mergeDrinkCatalogDirectory(
+  coreBeverages: readonly FoodItem[],
+  manifest: FoodCatalogManifest | null,
+  options?: MergeCatalogDirectoryOptions
+): {
+  brands: CatalogBrandSummary[];
+  regulars: FoodItem[];
+} {
+  const chineseBrandsOnly = options?.chineseBrandsOnly ?? true;
+  const preserveBrands = options?.preserveBrands;
+  const entityMap = new Map<string, CatalogBrandSummary>();
+  const coreRegulars: FoodItem[] = [];
+
+  for (let i = 0; i < coreBeverages.length; i++) {
+    const item = coreBeverages[i];
+    if (!isBeverageFoodItem(item)) continue;
+    const brand = resolveFoodBrand(item);
+    if (!brand) {
+      coreRegulars.push(item);
+      continue;
+    }
+    const kind = resolveBrandEntityKind(brand, item.brandKind);
+    const kcal = item.per100g.kcal;
+    const existing = entityMap.get(brand);
+    if (existing) {
+      existing.count += 1;
+      if (kcal < existing.minKcal) existing.minKcal = kcal;
+      if (kcal > existing.maxKcal) existing.maxKcal = kcal;
+      if (kind === 'store') existing.brandKind = 'store';
+    } else {
+      entityMap.set(brand, {
+        brand,
+        brandKind: kind,
+        count: 1,
+        minKcal: kcal,
+        maxKcal: kcal,
+        shardId: hashBrandToShardId(brand),
+      });
+    }
+  }
+
+  const shardDrinkBrands = manifest?.drinkBrands ?? [];
+  for (let i = 0; i < shardDrinkBrands.length; i++) {
+    const [brand, count, minKcal, maxKcal, shardId, aliases] = shardDrinkBrands[i];
+    const existing = entityMap.get(brand);
+    if (existing) {
+      existing.count += count;
+      if (minKcal < existing.minKcal) existing.minKcal = minKcal;
+      if (maxKcal > existing.maxKcal) existing.maxKcal = maxKcal;
+      existing.shardId = shardId;
+      if (aliases && aliases.length > 0) {
+        existing.aliases = existing.aliases
+          ? Array.from(new Set([...existing.aliases, ...aliases]))
+          : [...aliases];
+      }
+    } else {
+      entityMap.set(brand, {
+        brand,
+        brandKind: resolveBrandEntityKind(brand),
+        count,
+        minKcal,
+        maxKcal,
+        shardId,
+        ...(aliases && aliases.length > 0 ? { aliases: [...aliases] } : {}),
+      });
+    }
+  }
+
+  const brands: CatalogBrandSummary[] = [];
+  for (const entry of entityMap.values()) {
+    if (
+      chineseBrandsOnly &&
+      !isOfficialChineseBrandName(entry.brand) &&
+      !(preserveBrands && preserveBrands.has(entry.brand))
+    ) {
+      continue;
+    }
+    brands.push(entry);
+  }
+  brands.sort((a, b) => compareFoodNamesByPinyin(a.brand, b.brand));
+
+  const manifestDrinkRegulars = manifest
+    ? unpackRegularRows(manifest).filter((it) => isBeverageFoodItem(it) && !resolveFoodBrand(it))
+    : [];
+  const regulars = mergeCoreAndShardBrandFoods(coreRegulars, manifestDrinkRegulars);
+  regulars.sort((a, b) => compareFoodNamesByPinyin(a.name, b.name));
+
+  return { brands, regulars };
 }
 
 /* ==================== 异步请求防乱序守卫 ==================== */
@@ -365,6 +503,9 @@ const cachedShards = new Map<number, FoodItem[]>();
 const shardPromises = new Map<number, Promise<FoodItem[] | null>>();
 const cachedBarcodeBuckets = new Map<number, BarcodeBucketMap>();
 const barcodeBucketPromises = new Map<number, Promise<BarcodeBucketMap | null>>();
+const cachedBrandFoodsMap = new Map<string, FoodItem[]>();
+let cachedBrandFoodsCoreRef: readonly FoodItem[] | null = null;
+let backgroundPrefetchStarted = false;
 
 export function setFoodCatalogFetcherForTest(fetcher: JsonFetcher | null): void {
   customFetcher = fetcher;
@@ -379,6 +520,9 @@ export function resetFoodCatalogLoaderCache(): void {
   shardPromises.clear();
   cachedBarcodeBuckets.clear();
   barcodeBucketPromises.clear();
+  cachedBrandFoodsMap.clear();
+  cachedBrandFoodsCoreRef = null;
+  backgroundPrefetchStarted = false;
 }
 
 export function getCachedCatalogManifest(): FoodCatalogManifest | null {
@@ -505,6 +649,97 @@ async function ensureBarcodeBucketLoaded(bucketId: number): Promise<BarcodeBucke
   return p;
 }
 
+function resolveBrandShardId(brand: string, manifest: FoodCatalogManifest | null): number {
+  if (manifest) {
+    const found =
+      manifest.stores.find((s) => s[0] === brand) ??
+      manifest.brands.find((b) => b[0] === brand);
+    if (found) return found[4];
+  }
+  return hashBrandToShardId(brand);
+}
+
+/**
+ * 同步读取已缓存分片中的某门店/品牌完整商品列表（零异步等待、零 loading 闪烁）。
+ * 对应分片尚未缓存时返回 null。
+ */
+export function getCachedBrandFoodsSync(
+  brand: string,
+  corePool: readonly FoodItem[] = []
+): FoodItem[] | null {
+  const targetBrand = brand.trim();
+  if (!targetBrand) return [];
+  if (corePool !== cachedBrandFoodsCoreRef) {
+    cachedBrandFoodsMap.clear();
+    cachedBrandFoodsCoreRef = corePool;
+  }
+  const hit = cachedBrandFoodsMap.get(targetBrand);
+  if (hit) return hit;
+
+  const shardId = resolveBrandShardId(targetBrand, cachedManifest);
+  const shardItems = cachedShards.get(shardId);
+  if (!shardItems) return null;
+
+  const coreMatches = corePool.filter((it) => resolveFoodBrand(it) === targetBrand);
+  const brandShardItems = shardItems.filter((it) => resolveFoodBrand(it) === targetBrand);
+  const merged = mergeCoreAndShardBrandFoods(coreMatches, brandShardItems);
+  merged.sort((a, b) =>
+    compareFoodNamesByPinyin(
+      stripBrandPrefixFromName(a.name, targetBrand),
+      stripBrandPrefixFromName(b.name, targetBrand)
+    )
+  );
+  cachedBrandFoodsMap.set(targetBrand, merged);
+  return merged;
+}
+
+/**
+ * 后台空闲分批预热 manifest 与全部 32 个本地分片，确保打开食品库与进入任意门店/品牌时秒开零加载。
+ */
+export function prefetchFoodCatalogInBackground(): void {
+  if (typeof window === 'undefined' || backgroundPrefetchStarted) return;
+  backgroundPrefetchStarted = true;
+
+  const scheduleIdle = (cb: () => void) => {
+    const w = window as Window & {
+      requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      w.requestIdleCallback(cb, { timeout: 600 });
+    } else {
+      window.setTimeout(cb, 60);
+    }
+  };
+
+  void ensureCatalogManifest().then((manifest) => {
+    if (!manifest) {
+      backgroundPrefetchStarted = false;
+      return;
+    }
+    let nextSid = 0;
+    const batchSize = 2;
+    const runNextBatch = () => {
+      const batch: Promise<unknown>[] = [];
+      while (nextSid < FOOD_SHARD_COUNT && batch.length < batchSize) {
+        const sid = nextSid;
+        nextSid += 1;
+        if (!cachedShards.has(sid)) {
+          batch.push(loadShardInternal(sid));
+        }
+      }
+      if (nextSid >= FOOD_SHARD_COUNT) return;
+      if (batch.length === 0) {
+        scheduleIdle(runNextBatch);
+        return;
+      }
+      void Promise.all(batch).then(() => {
+        scheduleIdle(runNextBatch);
+      });
+    };
+    scheduleIdle(runNextBatch);
+  });
+}
+
 /**
  * 加载某一家门店/品牌的全部商品（仅拉取其对应的单个分片），并与核心库同品牌条目去重合并。
  * 断网或分片不可用时优雅降级返回核心库已有条目，并标记 offlineFallback = true。
@@ -514,19 +749,21 @@ export async function ensureBrandFoodsLoaded(
   corePool: readonly FoodItem[] = []
 ): Promise<{ items: FoodItem[]; offlineFallback: boolean }> {
   const targetBrand = brand.trim();
-  const coreMatches = corePool.filter((it) => resolveFoodBrand(it) === targetBrand);
   if (!targetBrand) {
-    return { items: coreMatches, offlineFallback: false };
+    return { items: [], offlineFallback: false };
+  }
+  if (corePool !== cachedBrandFoodsCoreRef) {
+    cachedBrandFoodsMap.clear();
+    cachedBrandFoodsCoreRef = corePool;
+  }
+  const memoized = cachedBrandFoodsMap.get(targetBrand);
+  if (memoized) {
+    return { items: memoized, offlineFallback: false };
   }
 
+  const coreMatches = corePool.filter((it) => resolveFoodBrand(it) === targetBrand);
   const manifest = await ensureCatalogManifest();
-  let shardId = hashBrandToShardId(targetBrand);
-  if (manifest) {
-    const found =
-      manifest.stores.find((s) => s[0] === targetBrand) ??
-      manifest.brands.find((b) => b[0] === targetBrand);
-    if (found) shardId = found[4];
-  }
+  const shardId = resolveBrandShardId(targetBrand, manifest);
 
   const shardItems = await loadShardInternal(shardId);
   if (shardItems === null) {
@@ -541,7 +778,36 @@ export async function ensureBrandFoodsLoaded(
       stripBrandPrefixFromName(b.name, targetBrand)
     )
   );
+  if (corePool === cachedBrandFoodsCoreRef) {
+    cachedBrandFoodsMap.set(targetBrand, merged);
+  }
   return { items: merged, offlineFallback: false };
+}
+
+/**
+ * 同步读取已缓存分片中某品牌的全部饮品条目（过滤掉非饮品食物）。
+ */
+export function getCachedBrandBeveragesSync(
+  brand: string,
+  corePool: readonly FoodItem[] = []
+): FoodItem[] | null {
+  const all = getCachedBrandFoodsSync(brand, corePool);
+  if (all === null) return null;
+  return all.filter((it) => isBeverageFoodItem(it));
+}
+
+/**
+ * 按需加载某品牌的全部饮品条目（仅拉取单分片，并严格过滤掉非饮品食物）。
+ */
+export async function ensureBrandBeveragesLoaded(
+  brand: string,
+  corePool: readonly FoodItem[] = []
+): Promise<{ items: FoodItem[]; offlineFallback: boolean }> {
+  const res = await ensureBrandFoodsLoaded(brand, corePool);
+  return {
+    items: res.items.filter((it) => isBeverageFoodItem(it)),
+    offlineFallback: res.offlineFallback,
+  };
 }
 
 /* ==================== 位掩码倒排检索与条码 O(1) 查询 ==================== */
@@ -787,7 +1053,7 @@ export async function lookupCatalogBarcodeAsync(rawBarcode: string): Promise<Foo
   return shardItems.find((it) => it.barcode === clean) ?? null;
 }
 
-/** 读取全量分片 + manifest 常规食饮（专供全库单测与 scripts/audit-food-library.ts 使用） */
+/** 读取全量分片 + manifest 常规食品（专供全库单测与 scripts/audit-food-library.ts 使用） */
 export async function loadAllShardedFoods(): Promise<FoodItem[]> {
   const manifest = await ensureCatalogManifest();
   const regulars = manifest ? unpackRegularRows(manifest) : [];

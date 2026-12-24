@@ -1,42 +1,76 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Camera,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  CupSoda,
   Droplets,
   Image as ImageIcon,
   Loader2,
-  Plus,
+  Search,
   Settings,
   Trash2,
-  Undo2,
 } from 'lucide-react';
 import type {
   CountryCode,
+  DailyBodyMetric,
+  DailyTargets,
+  ExerciseLogEntry,
+  FoodItem,
+  FoodLogEntry,
+  UserProfile,
   VisionApiSettings,
-  WaterCupPreset,
   WaterLogEntry,
-  WaterPhotoResult,
+  WaterLogSource,
+  WaterTemperature,
 } from '../types/health';
 import { getCountryClockInfo } from '../data/countries';
+import { isFoodItemSnack, resolveFoodBrand } from '../data/foodDatabase';
 import { GestureSheet } from './GestureSheet';
-import {
-  MAX_WATER_CUPS,
-  normalizeFavoriteWaterCups,
-  PRESET_WATER_CUPS,
-} from '../services/storage';
+import { findWaterVesselByMl, PRESET_WATER_CUPS } from '../services/storage';
 import {
   analyzeWaterPhoto,
   compressImageToDataUrl,
   getActiveVisionModel,
 } from '../services/visionService';
-import type { AddWaterEntryInput } from '../utils/hydration';
+import { ensureCatalogManifest } from '../services/foodCatalogLoader';
+import {
+  getWaterTemperatureLabel,
+  WATER_TEMPERATURE_OPTIONS,
+  type AddWaterEntryInput,
+} from '../utils/hydration';
+import {
+  classifyBeverageCategory,
+  formatShortDrinkName,
+  getBeverageTwoCharTag,
+  getDefaultPlainWaterItem,
+} from '../utils/hydrationDrinks';
+import {
+  buildBeverageDayContext,
+  evaluateBeverageHealthForUser,
+  type BeverageHealthTone,
+} from '../utils/beverageHealth';
+import { resolveNutritionFacts } from '../utils/nutritionLabel';
+import { msUntilNextMinute, snapWaterMl } from '../utils/rhythmControlsMath';
+import { useModalBackLayer } from '../utils/modalBackStack';
+import { useSwipeRightBack } from '../utils/useSwipeRightBack';
+import { afterNextVsync } from '../services/vsyncScheduler';
+import { triggerKeyHaptic } from '../services/hapticFeedback';
+import { DrinkLibraryView } from './DrinkLibraryView';
 import { ElasticScrollView } from './ElasticScrollView';
-import { MetricInputModal, type MetricFieldConfig } from './MetricInputModal';
-import { TimePickerModal } from './TimePickerModal';
 import { FluidSurface } from './FluidSurface';
+import { NutritionFactsTable } from './NutritionFactsTable';
+import { SegmentedControl } from './SegmentedControl';
+import { SwipeBackStack } from './SwipeBackSubpage';
+import { TimePickerModal } from './TimePickerModal';
+import {
+  RhythmUndoBar,
+  WaterRulerScrubber,
+  type RhythmUndoItem,
+} from './RhythmInlineControls';
 
 interface HydrationModalProps {
   isOpen: boolean;
@@ -46,8 +80,14 @@ interface HydrationModalProps {
   waterLogs?: WaterLogEntry[];
   targetMl: number;
   customCupMl: number;
-  waterCups?: WaterCupPreset[];
-  activeWaterCupId?: string;
+  customFoods: FoodItem[];
+  favoriteFoodIds: string[];
+  favoriteBrands: string[];
+  profile: UserProfile;
+  targets: DailyTargets;
+  dayFoods: FoodLogEntry[];
+  dayExercises: ExerciseLogEntry[];
+  dayMetric: DailyBodyMetric;
   visionSettings: VisionApiSettings;
   onClose: () => void;
   onAddWaterEntry: (entry: AddWaterEntryInput) => void;
@@ -55,117 +95,40 @@ interface HydrationModalProps {
   onUpdateWaterEntryTime: (entryId: string, time: string) => void;
   onResetWater: () => void;
   onUpdateCustomCupMl: (cupMl: number) => void;
-  onUpdateWaterCups?: (cups: WaterCupPreset[], nextActiveId?: string) => void;
+  onSaveCustomFood: (item: FoodItem) => void;
+  onToggleFavoriteFood: (foodId: string) => void;
+  onToggleFavoriteBrand: (brand: string) => void;
   onOpenSettings: () => void;
 }
 
-const LiquidWaveRing: React.FC<{ pct: number }> = ({ pct }) => {
-  const clipId = useId();
-  const safePct = Math.max(0, Math.min(100, pct));
-  const radius = 40;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - safePct / 100);
-  const waveY = safePct <= 0 ? 84 : Math.round(78 - (safePct / 100) * 66);
-
-  return (
-    <div className="relative w-[76px] h-[76px] shrink-0 select-none">
-      <svg viewBox="0 0 92 92" className="w-full h-full">
-        <defs>
-          <clipPath id={clipId}>
-            <circle cx="46" cy="46" r="35" />
-          </clipPath>
-        </defs>
-
-        <circle
-          cx="46"
-          cy="46"
-          r={radius}
-          fill="none"
-          stroke="var(--t-border)"
-          strokeWidth="4.5"
-        />
-        <circle
-          cx="46"
-          cy="46"
-          r={radius}
-          fill="none"
-          stroke="var(--t-water)"
-          strokeWidth="4.5"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          transform="rotate(-90 46 46)"
-          style={{ transition: 'stroke-dashoffset 0.35s cubic-bezier(0.22, 1, 0.36, 1)' }}
-        />
-
-        <circle cx="46" cy="46" r="35" fill="var(--t-water-soft)" opacity="0.65" />
-
-        <g clipPath={`url(#${clipId})`}>
-          <g
-            style={{
-              transform: `translate3d(0, ${waveY}px, 0)`,
-              transition: 'transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            <path
-              className="water-wave-back"
-              d="M0 4 Q20 -2 40 4 T80 4 T120 4 T160 4 T200 4 L200 90 L0 90 Z"
-              fill="var(--t-water)"
-              opacity="0.28"
-            />
-            <path
-              className="water-wave-front"
-              d="M0 3 Q20 9 40 3 T80 3 T120 3 T160 3 T200 3 L200 90 L0 90 Z"
-              fill="var(--t-water)"
-              opacity="0.58"
-            />
-          </g>
-        </g>
-      </svg>
-
-      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-        <span
-          className="px-1.5 py-0.5 rounded-full text-[11px] font-black tabular-nums"
-          style={{
-            backgroundColor: 'color-mix(in srgb, var(--t-card-bg) 82%, transparent)',
-            color: 'var(--t-text-primary)',
-            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.08)',
-          }}
-        >
-          {safePct}%
-        </span>
-      </div>
-    </div>
-  );
-};
-
-function getVesselUnit(cupName?: string): string {
-  if (!cupName) return '杯';
-  if (cupName.includes('瓶')) return '瓶';
-  if (cupName.includes('壶')) return '壶';
-  if (cupName.includes('桶')) return '桶';
-  return '杯';
-}
-
-function formatWaterEntryLabel(entry: WaterLogEntry): string {
-  const base = entry.cupName?.trim();
-  const unit = getVesselUnit(base);
-  if (entry.source === 'half_cup') {
-    return base ? `${base} · 半${unit}` : `半${unit}`;
-  }
-  if (entry.source === 'photo') {
-    return base ? `拍照识水 · ${base}` : '拍照识水';
-  }
-  if (entry.source === 'custom') {
-    return base && base !== '自定义' && base !== '手动录入' ? base : '手动录入';
-  }
-  return base || '饮水';
-}
+type HydrationSubpage = 'none' | 'drinks' | 'history';
 
 type TimePickerTarget =
   | { kind: 'new' }
   | { kind: 'entry'; entryId: string; initialTime: string }
   | null;
+
+function formatWaterEntryLabel(entry: WaterLogEntry): string {
+  if (entry.drinkName?.trim()) return entry.drinkName.trim();
+  const base = entry.cupName?.trim();
+  if (entry.source === 'photo') {
+    return base ? `拍照识水 · ${base}` : '拍照识水';
+  }
+  return base || '白开水';
+}
+
+function getSelectedHealthBadgeStyle(tone: BeverageHealthTone): React.CSSProperties {
+  if (tone === 'healthy') {
+    return { backgroundColor: 'var(--t-protein-soft)', color: 'var(--t-protein)' };
+  }
+  if (tone === 'good') {
+    return { backgroundColor: 'var(--t-water-soft)', color: 'var(--t-water-soft-text)' };
+  }
+  if (tone === 'moderate') {
+    return { backgroundColor: 'var(--t-fat-soft)', color: 'var(--t-fat)' };
+  }
+  return { backgroundColor: 'var(--t-danger-soft)', color: 'var(--t-danger)' };
+}
 
 export const HydrationModal: React.FC<HydrationModalProps> = ({
   isOpen,
@@ -175,8 +138,14 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   waterLogs,
   targetMl,
   customCupMl,
-  waterCups,
-  activeWaterCupId,
+  customFoods,
+  favoriteFoodIds,
+  favoriteBrands,
+  profile,
+  targets,
+  dayFoods,
+  dayExercises,
+  dayMetric,
   visionSettings,
   onClose,
   onAddWaterEntry,
@@ -184,18 +153,21 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   onUpdateWaterEntryTime,
   onResetWater,
   onUpdateCustomCupMl,
-  onUpdateWaterCups,
+  onSaveCustomFood,
+  onToggleFavoriteFood,
+  onToggleFavoriteBrand,
   onOpenSettings,
 }) => {
   const camRef = useRef<HTMLInputElement | null>(null);
   const albumRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const undoTimerRef = useRef<number | null>(null);
+  const ctaLabelRef = useRef<HTMLSpanElement | null>(null);
+  const drinkMetaRef = useRef<HTMLSpanElement | null>(null);
 
-  const cups = useMemo(() => normalizeFavoriteWaterCups(waterCups), [waterCups]);
-  const activeCup =
-    cups.find((c) => c.id === activeWaterCupId) ??
-    cups.find((c) => c.capacityMl === customCupMl) ??
-    cups[0];
+  const defaultWaterItem = useMemo(() => getDefaultPlainWaterItem(), []);
 
+  const [activeSubpage, setActiveSubpage] = useState<HydrationSubpage>('none');
   const [logTime, setLogTime] = useState<string>(
     () => getCountryClockInfo(countryCode, new Date()).timeStr || currentTimeStr
   );
@@ -203,39 +175,93 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
   const [timePickerTarget, setTimePickerTarget] = useState<TimePickerTarget>(null);
   const [frozenNewTime, setFrozenNewTime] = useState<string>(logTime);
 
-  const [manualKeypadOpen, setManualKeypadOpen] = useState(false);
-  const [pickingCups, setPickingCups] = useState(false);
-  const [draftCupIds, setDraftCupIds] = useState<string[]>(() => cups.map((c) => c.id));
+  const [draftMl, setDraftMl] = useState<number>(() =>
+    snapWaterMl(customCupMl, 10, 2000, 10)
+  );
+  const [draftSource, setDraftSource] = useState<WaterLogSource>('cup');
+  const [selectedDrink, setSelectedDrink] = useState<FoodItem>(defaultWaterItem);
+  const [selectedTemp, setSelectedTemp] = useState<WaterTemperature>('room');
+  const [showSelectedNutrition, setShowSelectedNutrition] = useState(false);
+
   const [confirmReset, setConfirmReset] = useState(false);
+  const [scanMenuOpen, setScanMenuOpen] = useState(false);
+
+  const [drinkImeOpen, setDrinkImeOpen] = useState(false);
+  const [drinkOuterSwipeLocked, setDrinkOuterSwipeLocked] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [visionHintKind, setVisionHintKind] = useState<'none' | 'no_key' | 'no_vision'>('none');
-  const [lastAutoResult, setLastAutoResult] = useState<{
-    result: WaterPhotoResult;
-    entryId: string;
-    time: string;
-  } | null>(null);
+  const [undoItem, setUndoItem] = useState<RhythmUndoItem | null>(null);
+  const [bump, setBump] = useState<{ ml: number; nonce: number } | null>(null);
 
   const activeModel = getActiveVisionModel(visionSettings);
   const hasApiKey = Boolean(activeModel?.apiKey.trim());
 
-  // 打开时重置临时态并同步当前国家实时时间
+  const clearUndo = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoItem(null);
+  }, []);
+
+  const pushUndo = useCallback(
+    (entryId: string, message: string) => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      setUndoItem({
+        key: `${entryId}-${Date.now()}`,
+        message,
+        onUndo: () => {
+          triggerKeyHaptic('delete');
+          onDeleteWaterEntry(entryId);
+          clearUndo();
+        },
+      });
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        setUndoItem(null);
+      }, 3500);
+    },
+    [onDeleteWaterEntry, clearUndo]
+  );
+
   useEffect(() => {
-    if (isOpen) {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      const initialMl = snapWaterMl(customCupMl, 10, 2000, 10);
+      setActiveSubpage('none');
       setVisionHintKind('none');
       setScanError(null);
-      setPickingCups(false);
       setConfirmReset(false);
-      setDraftCupIds(cups.map((c) => c.id));
+      setScanMenuOpen(false);
+      setDraftMl(initialMl);
+      setDraftSource(findWaterVesselByMl(initialMl) ? 'cup' : 'custom');
+      setSelectedDrink(defaultWaterItem);
+      setSelectedTemp('room');
+      setShowSelectedNutrition(false);
+      setDrinkImeOpen(false);
+      setDrinkOuterSwipeLocked(false);
       setIsCustomTime(false);
       setTimePickerTarget(null);
-      setLastAutoResult(null);
+      setBump(null);
+      clearUndo();
       setLogTime(getCountryClockInfo(countryCode, new Date()).timeStr || currentTimeStr);
+      void ensureCatalogManifest();
     }
-  }, [isOpen, countryCode, currentTimeStr]);
+    wasOpenRef.current = isOpen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, countryCode]);
 
-  // 未手动改动时间且时间滚轮未打开时，随所选国家时钟自动更新
   useEffect(() => {
     if (!isOpen || isCustomTime || timePickerTarget !== null) return;
     let timerId: number | null = null;
@@ -244,11 +270,10 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     };
     const schedule = () => {
       if (timerId !== null) window.clearTimeout(timerId);
-      const delay = 1000 - (Date.now() % 1000) + 15;
       timerId = window.setTimeout(() => {
         syncNow();
         schedule();
-      }, delay);
+      }, msUntilNextMinute());
     };
     syncNow();
     schedule();
@@ -257,19 +282,77 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     };
   }, [isOpen, isCustomTime, timePickerTarget, countryCode]);
 
+  const closeSubpage = useCallback(() => {
+    setDrinkImeOpen(false);
+    setDrinkOuterSwipeLocked(false);
+    setConfirmReset(false);
+    setActiveSubpage('none');
+  }, []);
+
+  useModalBackLayer(isOpen && activeSubpage !== 'none', closeSubpage, 'hydration-subpage');
+
+  const beverageDayCtx = useMemo(
+    () =>
+      buildBeverageDayContext({
+        profile,
+        targets,
+        dayFoods,
+        waterLogs,
+        dayExercises,
+        dayMetric,
+        currentTimeStr: isCustomTime ? logTime : currentTimeStr,
+      }),
+    [profile, targets, dayFoods, waterLogs, dayExercises, dayMetric, isCustomTime, logTime, currentTimeStr]
+  );
+
+  const selectedAssessment = useMemo(
+    () => evaluateBeverageHealthForUser(selectedDrink, beverageDayCtx),
+    [selectedDrink, beverageDayCtx]
+  );
+  const selectedTag = useMemo(() => getBeverageTwoCharTag(selectedDrink), [selectedDrink]);
+
   const orderedLogs = useMemo(() => {
     const list = waterLogs ?? [];
     return [...list].reverse();
   }, [waterLogs]);
 
+  const totalDrinkKcal = useMemo(
+    () => Math.round(orderedLogs.reduce((sum, item) => sum + (item.calories ?? 0), 0)),
+    [orderedLogs]
+  );
+
+  const selectedFacts = useMemo(
+    () => resolveNutritionFacts(selectedDrink),
+    [selectedDrink]
+  );
+  const selectedFactsRef = useRef(selectedFacts);
+  selectedFactsRef.current = selectedFacts;
+
+  const handleRulerLiveChange = useCallback((ml: number) => {
+    const vals = selectedFactsRef.current.values;
+    const factor = ml / 100;
+    const kcal = Math.round(vals.kcal * factor);
+    const sugar = Math.round(vals.sugar * factor * 10) / 10;
+    if (ctaLabelRef.current) {
+      ctaLabelRef.current.textContent =
+        kcal > 0 ? `记入 ${ml} ml · ${kcal} kcal` : `记入 ${ml} ml`;
+    }
+    if (drinkMetaRef.current && vals.kcal > 0) {
+      drinkMetaRef.current.textContent = `${kcal} kcal · 糖 ${sugar}g`;
+    }
+  }, []);
+
   if (!isOpen) return null;
 
   const pct = Math.min(100, Math.round((waterMl / Math.max(1, targetMl)) * 100));
   const isGoalReached = waterMl >= targetMl && targetMl > 0;
-  const fullCupMl = activeCup?.capacityMl ?? customCupMl;
-  const halfCupMl = Math.max(10, Math.round(fullCupMl / 2));
-  const vesselUnit = getVesselUnit(activeCup?.name);
   const latestLogTime = orderedLogs[0]?.time;
+  const isPlainWater = selectedDrink.id === defaultWaterItem.id;
+
+  const scaleFactor = draftMl / 100;
+  const draftKcal = Math.round(selectedFacts.values.kcal * scaleFactor);
+  const draftSugar = Math.round(selectedFacts.values.sugar * scaleFactor * 10) / 10;
+  const shortSelectedName = formatShortDrinkName(selectedDrink);
 
   const resolveRecordTime = () =>
     isCustomTime ? logTime : getCountryClockInfo(countryCode, new Date()).timeStr || logTime;
@@ -281,53 +364,112 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     setTimePickerTarget({ kind: 'new' });
   };
 
-  const handleSelectCup = (cup: WaterCupPreset) => {
-    if (pickingCups) return;
-    onUpdateCustomCupMl(cup.capacityMl);
-    onUpdateWaterCups?.(cups, cup.id);
-  };
-
-  const handleOpenCupPicker = () => {
+  const handleOpenHistory = () => {
     setConfirmReset(false);
-    setDraftCupIds(cups.map((c) => c.id));
-    setPickingCups(true);
+    setScanMenuOpen(false);
+    setDrinkImeOpen(false);
+    setDrinkOuterSwipeLocked(false);
+    setActiveSubpage('history');
   };
 
-  const handleToggleDraftCup = (id: string) => {
-    setDraftCupIds((prev) => {
-      if (prev.includes(id)) {
-        return prev.filter((item) => item !== id);
-      }
-      if (prev.length >= MAX_WATER_CUPS) return prev;
-      return [...prev, id];
-    });
+  const handleOpenDrinkLibrary = () => {
+    setConfirmReset(false);
+    setScanMenuOpen(false);
+    setDrinkImeOpen(false);
+    setDrinkOuterSwipeLocked(false);
+    setActiveSubpage('drinks');
   };
 
-  const handleConfirmCupPicker = () => {
-    if (draftCupIds.length !== MAX_WATER_CUPS) return;
-    const pickedSet = new Set(draftCupIds);
-    const nextCups = PRESET_WATER_CUPS.filter((c) => pickedSet.has(c.id)).map((c) => ({ ...c }));
-    const nextActive = nextCups.find((c) => c.id === activeCup.id) ?? nextCups[0];
-    onUpdateWaterCups?.(nextCups, nextActive.id);
-    onUpdateCustomCupMl(nextActive.capacityMl);
-    setPickingCups(false);
+  const handleResetToPlainWater = () => {
+    triggerKeyHaptic('key');
+    setSelectedDrink(defaultWaterItem);
+    setShowSelectedNutrition(false);
   };
 
-  const handleRecordPortion = (kind: 'cup' | 'half_cup') => {
-    const ml = kind === 'cup' ? fullCupMl : halfCupMl;
+  const handlePickDrinkFromLibrary = useCallback((drink: FoodItem, recommendedMl: number) => {
+    triggerKeyHaptic('key');
+    setSelectedDrink(drink);
+    setShowSelectedNutrition(false);
+    const preferredMl =
+      recommendedMl > 0
+        ? Math.min(drink.defaultServingG || 250, recommendedMl)
+        : drink.defaultServingG || 250;
+    const nextMl = snapWaterMl(preferredMl, 10, 2000, 10);
+    setDraftMl(nextMl);
+    setDraftSource(findWaterVesselByMl(nextMl) ? 'cup' : 'custom');
+    setDrinkImeOpen(false);
+    setDrinkOuterSwipeLocked(false);
+    setActiveSubpage('none');
+  }, []);
+
+  const commitWaterEntry = (params: {
+    ml: number;
+    cupName?: string;
+    source: WaterLogSource;
+    drink?: FoodItem;
+    temperature?: WaterTemperature;
+    message?: string;
+  }) => {
+    const safeMl = Math.max(0, Math.round(params.ml));
+    if (safeMl <= 0) return;
+    const entryId = `water-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const time = resolveRecordTime();
+    const drink = params.drink ?? selectedDrink;
+    const facts = resolveNutritionFacts(drink);
+    const factor = safeMl / 100;
+    const kcal = Math.round(facts.values.kcal * factor);
+    const brand = resolveFoodBrand(drink) ?? undefined;
+    const temp = params.temperature ?? selectedTemp;
+
     setConfirmReset(false);
+    setScanMenuOpen(false);
     onAddWaterEntry({
-      ml,
+      id: entryId,
+      ml: safeMl,
       time,
-      cupName: activeCup?.name,
-      source: kind,
+      cupName: params.cupName,
+      source: params.source,
+      drinkCategory: classifyBeverageCategory(drink),
+      drinkName: formatShortDrinkName(drink),
+      drinkBrand: brand,
+      drinkFoodId: drink.id,
+      temperature: temp,
+      ...(kcal > 0
+        ? {
+            calories: kcal,
+            protein: Math.round(facts.values.protein * factor * 10) / 10,
+            carbs: Math.round(facts.values.carbs * factor * 10) / 10,
+            fat: Math.round(facts.values.fat * factor * 10) / 10,
+            sugar: Math.round(facts.values.sugar * factor * 10) / 10,
+            sodiumMg: Math.round(facts.values.sodiumMg * factor),
+            per100g: drink.per100g,
+            isSnackDrink: isFoodItemSnack(drink),
+          }
+        : facts.values.sodiumMg > 0
+          ? { sodiumMg: Math.round(facts.values.sodiumMg * factor) }
+          : {}),
+    });
+    triggerKeyHaptic('fn');
+    setBump({ ml: safeMl, nonce: Date.now() });
+    pushUndo(entryId, params.message ?? `+${safeMl} ml · ${formatShortDrinkName(drink)}`);
+  };
+
+  const handleCommitDraft = () => {
+    const vessel = findWaterVesselByMl(draftMl);
+    onUpdateCustomCupMl(draftMl);
+    commitWaterEntry({
+      ml: draftMl,
+      cupName: vessel?.name,
+      source: vessel ? 'cup' : draftSource,
+      drink: selectedDrink,
+      temperature: selectedTemp,
     });
   };
 
   const triggerWaterPick = (ref: React.RefObject<HTMLInputElement | null>) => {
     setScanError(null);
     setConfirmReset(false);
+    setScanMenuOpen(false);
     if (!hasApiKey) {
       setVisionHintKind('no_key');
       return;
@@ -342,22 +484,23 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     setIsScanning(true);
     try {
       const dataUrl = await compressImageToDataUrl(file, 512, 0.75);
+      const vessel = findWaterVesselByMl(draftMl);
       const res = await analyzeWaterPhoto(
         dataUrl,
         visionSettings,
-        activeCup ? { name: activeCup.name, capacityMl: activeCup.capacityMl } : undefined,
+        vessel ? { name: vessel.name, capacityMl: vessel.capacityMl } : undefined,
         countryCode
       );
-      const entryId = `water-photo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const time = resolveRecordTime();
-      onAddWaterEntry({
-        id: entryId,
+      const fillText =
+        res.fillRatio !== undefined ? ` (${Math.round(res.fillRatio * 100)}%)` : '';
+      commitWaterEntry({
         ml: res.estimatedMl,
-        time,
-        cupName: res.containerName || activeCup?.name,
+        cupName: res.containerName || vessel?.name,
         source: 'photo',
+        drink: selectedDrink,
+        temperature: selectedTemp,
+        message: `+${res.estimatedMl}ml · ${res.containerName}${fillText}`,
       });
-      setLastAutoResult({ result: res, entryId, time });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '识别失败';
       if (msg === 'NO_API_KEY') {
@@ -372,492 +515,716 @@ export const HydrationModal: React.FC<HydrationModalProps> = ({
     }
   };
 
-  const keypadConfig: MetricFieldConfig | null = manualKeypadOpen
-    ? {
-        key: 'hydration-manual',
-        label: '手动录入饮水量',
-        unit: 'ml',
-        mode: 'keypad',
-        value: 0,
-        min: 0,
-        max: 2000,
-        step: 50,
-        allowDecimal: false,
-        optional: false,
-        defaultFallback: 0,
-        hideStepButtons: true,
-        hideFooterSummary: true,
+  const baseContent = (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Main Header */}
+      <div
+        data-sheet-drag-zone="true"
+        className="t-sheet-header pb-2.5 flex items-center justify-between gap-2"
+      >
+        <span className="text-sm font-extrabold">记录饮水</span>
+        <button
+          type="button"
+          onClick={handleOpenNewTimePicker}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold tabular-nums active:scale-95 transition shrink-0 ${
+            isCustomTime ? 't-pill-soft' : 't-card-muted'
+          }`}
+          aria-label="选择饮水时间"
+        >
+          <Clock className="w-3.5 h-3.5 opacity-65 shrink-0" />
+          <span>{logTime}</span>
+          <ChevronDown className="w-3 h-3 opacity-50 shrink-0" />
+        </button>
+      </div>
+
+      {/* Main Content */}
+      <ElasticScrollView
+        as="div"
+        className="flex-1 min-h-0"
+        innerClassName="px-4 py-3 space-y-3"
+      >
+        {/* Liquid Hero Card (opens equal-size 今日记录 subpage) */}
+        <button
+          type="button"
+          onClick={handleOpenHistory}
+          className="w-full text-left t-sheet-hero p-3.5 space-y-2 tabular-nums active:scale-[0.99] transition"
+        >
+          <FluidSurface percent={pct} tone="water" intensity="vivid" />
+
+          <div className="relative z-10 flex items-end justify-between gap-2">
+            <div className="flex items-baseline gap-1 min-w-0">
+              <span
+                className="text-[28px] font-black leading-none"
+                style={{ color: 'var(--t-water)' }}
+              >
+                {waterMl}
+              </span>
+              <span className="text-xs font-semibold opacity-65">/ {targetMl} ml</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 relative">
+              {bump && (
+                <span
+                  key={bump.nonce}
+                  className="vl-water-bump pointer-events-none absolute -top-5 right-0 text-[11px] font-black whitespace-nowrap"
+                  style={{ color: 'var(--t-water)' }}
+                >
+                  +{bump.ml} ml
+                </span>
+              )}
+              {isGoalReached && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-extrabold leading-none"
+                  style={{
+                    backgroundColor: 'var(--t-water-soft)',
+                    color: 'var(--t-water-soft-text)',
+                  }}
+                >
+                  已达标
+                </span>
+              )}
+              <span
+                className="px-2 py-0.5 rounded-full text-[11px] font-black leading-none"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--t-card-bg) 84%, transparent)',
+                  color: 'var(--t-text-primary)',
+                }}
+              >
+                {pct}%
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="relative z-10 h-1.5 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--t-card-muted) 80%, transparent)' }}
+          >
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{ width: `${pct}%`, backgroundColor: 'var(--t-water)' }}
+            />
+          </div>
+
+          <div className="relative z-10 flex items-center justify-between gap-2 text-[11px] font-semibold leading-none">
+            <span className="opacity-70 truncate">
+              已饮 {orderedLogs.length} 次{latestLogTime ? ` · 最近 ${latestLogTime}` : ''}
+              {totalDrinkKcal > 0 ? ` · ${totalDrinkKcal} kcal` : ''}
+            </span>
+            <span
+              className="inline-flex items-center gap-0.5 font-bold shrink-0"
+              style={{ color: 'var(--t-water)' }}
+            >
+              <span>今日记录</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </div>
+        </button>
+
+        {/* Drink Selector (strictly 白开水 + 搜索饮品) & Temperature */}
+        <div className="t-sheet-section rounded-2xl p-3 space-y-2.5">
+          {isPlainWater ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleResetToPlainWater}
+                className="h-10 rounded-xl t-btn-accent text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+              >
+                <Droplets className="w-3.5 h-3.5 shrink-0" />
+                <span>白开水</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenDrinkLibrary}
+                className="h-10 rounded-xl t-card-muted text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                <span>搜索饮品</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedFacts.values.kcal > 0) {
+                      setShowSelectedNutrition((v) => !v);
+                    }
+                  }}
+                  className="flex-1 min-w-0 h-10 rounded-xl t-pill-soft px-3 flex items-center justify-between gap-1.5 text-xs font-bold active:scale-[0.99] transition"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate">{shortSelectedName}</span>
+                    <span
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full t-card shrink-0"
+                      style={{ color: 'var(--t-text-secondary)' }}
+                    >
+                      {selectedTag}
+                    </span>
+                    <span
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0"
+                      style={getSelectedHealthBadgeStyle(selectedAssessment.tone)}
+                    >
+                      {selectedAssessment.healthLabel}
+                    </span>
+                  </span>
+                  {selectedFacts.values.kcal > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold opacity-80 tabular-nums shrink-0">
+                      <span ref={drinkMetaRef}>
+                        {draftKcal} kcal · 糖 {draftSugar}g
+                      </span>
+                      <ChevronDown
+                        className={`w-3 h-3 transition ${
+                          showSelectedNutrition ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetToPlainWater}
+                  className="h-10 px-2.5 rounded-xl t-card-muted text-[11px] font-bold shrink-0 active:scale-95 transition"
+                >
+                  白开水
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDrinkLibrary}
+                  className="h-10 w-10 rounded-xl t-card-muted inline-flex items-center justify-center shrink-0 active:scale-95 transition"
+                  aria-label="搜索饮品"
+                >
+                  <Search className="w-3.5 h-3.5 opacity-80" />
+                </button>
+              </div>
+              {selectedFacts.values.kcal > 0 && showSelectedNutrition && (
+                <NutritionFactsTable item={selectedDrink} compact />
+              )}
+            </div>
+          )}
+
+          <SegmentedControl<WaterTemperature>
+            options={WATER_TEMPERATURE_OPTIONS.map((opt) => ({
+              value: opt.id,
+              label: opt.label,
+            }))}
+            value={selectedTemp}
+            onChange={(next) => {
+              triggerKeyHaptic('key');
+              setSelectedTemp(next);
+            }}
+            surface="muted"
+            fullWidth
+            radiusClass="rounded-xl"
+            thumbRadiusClass="rounded-lg"
+            className="p-0.5 gap-0.5"
+            itemClassName="py-1.5 text-[11px] font-bold whitespace-nowrap"
+            inactiveClassName="opacity-70 hover:opacity-100"
+            ariaLabel="水温"
+          />
+        </div>
+
+        {/* Scheme 1: 15 Equidistant Vessel Main Axis + Sub-interval Fine Tuning */}
+        <WaterRulerScrubber
+          value={draftMl}
+          min={10}
+          max={2000}
+          step={10}
+          vessels={PRESET_WATER_CUPS}
+          onLiveChange={handleRulerLiveChange}
+          onChange={(ml) => {
+            setDraftMl(ml);
+            setDraftSource(findWaterVesselByMl(ml) ? 'cup' : 'custom');
+          }}
+        />
+
+        {/* Real errors only */}
+        {visionHintKind === 'no_key' && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenSettings();
+            }}
+            className="w-full py-2 px-3 rounded-2xl t-card-muted text-xs font-semibold flex items-center justify-between active:scale-[0.99] transition"
+          >
+            <span className="flex items-center gap-1.5 opacity-80">
+              <Settings className="w-3.5 h-3.5" /> 尚未配置多模态 AI 模型
+            </span>
+            <span className="font-bold t-pill-soft px-2.5 py-0.5 rounded-full text-[11px] shrink-0">
+              前往添加
+            </span>
+          </button>
+        )}
+
+        {visionHintKind === 'no_vision' && (
+          <div className="t-card-muted rounded-2xl p-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle
+                className="w-4 h-4 shrink-0"
+                style={{ color: 'var(--t-danger)' }}
+              />
+              <div className="text-xs font-bold leading-snug">
+                当前模型「{activeModel?.name}」不支持多模态，请重新配置
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+              className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0 active:scale-[0.98] transition"
+            >
+              重新配置
+            </button>
+          </div>
+        )}
+
+        {scanError && (
+          <div className="text-[11px] px-1" style={{ color: 'var(--t-danger)' }}>
+            {scanError}
+          </div>
+        )}
+      </ElasticScrollView>
+
+      {scanMenuOpen && (
+        <div className="px-4 pb-2 shrink-0">
+          <div className="vl-undo-in grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerWaterPick(camRef)}
+              disabled={isScanning}
+              className="h-9 rounded-xl t-card-muted text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-95 transition disabled:opacity-50"
+            >
+              <Camera className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
+              <span>拍照识水</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerWaterPick(albumRef)}
+              disabled={isScanning}
+              className="h-9 rounded-xl t-card-muted text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-95 transition disabled:opacity-50"
+            >
+              <ImageIcon className="w-3.5 h-3.5 opacity-80" />
+              <span>相册识水</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <RhythmUndoBar item={undoItem} accentColor="var(--t-water)" />
+
+      <div className="t-sheet-footer flex items-center gap-2 tabular-nums">
+        <button
+          type="button"
+          onClick={() => setScanMenuOpen((v) => !v)}
+          disabled={isScanning}
+          className={`t-sheet-cta px-3.5 inline-flex items-center justify-center gap-1.5 shrink-0 active:scale-95 transition disabled:opacity-60 ${
+            scanMenuOpen ? 't-pill-soft' : 't-card-muted'
+          }`}
+          aria-label="拍照或相册识水"
+        >
+          {isScanning ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Camera className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
+          )}
+          <span>识水</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCommitDraft}
+          className="t-sheet-cta flex-1 inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition shadow-sm min-w-0"
+          style={{
+            backgroundColor: 'var(--t-water)',
+            backgroundImage:
+              'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.03) 50%, rgba(0,0,0,0.08) 100%)',
+            color: 'var(--t-water-fg)',
+          }}
+        >
+          <Droplets className="w-4 h-4 shrink-0" />
+          <span ref={ctaLabelRef} className="truncate">
+            {draftKcal > 0 ? `记入 ${draftMl} ml · ${draftKcal} kcal` : `记入 ${draftMl} ml`}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const historySubpage = (
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div
+        data-sheet-drag-zone="true"
+        className="t-sheet-header pb-2.5 flex items-center justify-between gap-2"
+      >
+        <button
+          type="button"
+          onClick={closeSubpage}
+          className="inline-flex items-center gap-1 text-sm font-extrabold active:opacity-70 transition"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          <span>今日记录 ({orderedLogs.length})</span>
+        </button>
+
+        {(orderedLogs.length > 0 || waterMl > 0) && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {confirmReset ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="px-2 py-1 rounded-full t-card-muted text-[11px] font-bold active:scale-95 transition"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerKeyHaptic('delete');
+                    onResetWater();
+                    clearUndo();
+                    setConfirmReset(false);
+                  }}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-bold active:scale-95 transition"
+                  style={{
+                    backgroundColor: 'var(--t-danger)',
+                    color: 'var(--t-danger-fg)',
+                  }}
+                >
+                  确认清空
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="px-2.5 py-1 rounded-full t-card-muted text-[11px] font-bold opacity-80 active:scale-95 transition"
+              >
+                清空
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="px-4 pt-2 pb-2 shrink-0 flex items-center justify-between gap-2 tabular-nums">
+        <div className="t-card-muted rounded-xl px-3 py-2 flex-1 flex items-center justify-between gap-2 text-xs">
+          <span className="font-bold opacity-75">{orderedLogs.length} 次记录</span>
+          <div className="flex items-center gap-2 font-extrabold">
+            <span style={{ color: 'var(--t-water)' }}>{waterMl} ml</span>
+            {totalDrinkKcal > 0 && (
+              <span className="opacity-70 text-[11px]">{totalDrinkKcal} kcal</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <ElasticScrollView
+        as="div"
+        className="flex-1 min-h-0"
+        innerClassName="px-4 pb-4 space-y-2"
+      >
+        {orderedLogs.length > 0 ? (
+          orderedLogs.map((entry) => {
+            const label = formatWaterEntryLabel(entry);
+            const tempLabel = getWaterTemperatureLabel(entry.temperature);
+            const vesselLabel = entry.cupName || findWaterVesselByMl(entry.ml)?.name;
+            const showVessel = Boolean(vesselLabel && vesselLabel !== label);
+            const hasKcal = (entry.calories ?? 0) > 0;
+            return (
+              <div
+                key={entry.id}
+                className="t-card-muted rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTimePickerTarget({
+                        kind: 'entry',
+                        entryId: entry.id,
+                        initialTime: entry.time,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg t-card text-[11px] font-bold tabular-nums shrink-0 active:scale-95 transition"
+                    aria-label="修改饮水时间"
+                  >
+                    <Clock className="w-3 h-3 opacity-60" />
+                    {entry.time}
+                  </button>
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate font-bold">{label}</span>
+                      <span
+                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full t-card shrink-0"
+                        style={{ color: 'var(--t-text-secondary)' }}
+                      >
+                        {tempLabel}
+                      </span>
+                    </div>
+                    {(showVessel || hasKcal) && (
+                      <div
+                        className="text-[10px] tabular-nums truncate"
+                        style={{ color: 'var(--t-text-secondary)' }}
+                      >
+                        {showVessel ? vesselLabel : ''}
+                        {showVessel && hasKcal ? ' · ' : ''}
+                        {hasKcal ? `${entry.calories} kcal` : ''}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className="font-extrabold tabular-nums"
+                    style={{ color: 'var(--t-water)' }}
+                  >
+                    +{entry.ml} ml
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerKeyHaptic('delete');
+                      onDeleteWaterEntry(entry.id);
+                    }}
+                    className="p-1 opacity-45 hover:opacity-100 active:scale-90 transition"
+                    style={{ color: 'var(--t-danger)' }}
+                    aria-label="删除饮水记录"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        ) : (
+          <div className="py-14 flex flex-col items-center justify-center gap-1.5 opacity-40 select-none">
+            <Droplets className="w-6 h-6" style={{ color: 'var(--t-water)' }} />
+            <span className="text-xs font-semibold">暂无饮水记录</span>
+          </div>
+        )}
+      </ElasticScrollView>
+
+      <RhythmUndoBar item={undoItem} accentColor="var(--t-water)" />
+    </div>
+  );
+
+  const drinkSheetRef = useRef<HTMLDivElement | null>(null);
+  const drinkAnimCleanupRef = useRef<(() => void) | null>(null);
+  const drinkAnimTimerRef = useRef<number | null>(null);
+  const drinkCommittedBySwipeRef = useRef(false);
+  const prevDrinksOpenRef = useRef(false);
+  const [drinkOverlayMounted, setDrinkOverlayMounted] = useState(false);
+
+  const isDrinksOpen = isOpen && activeSubpage === 'drinks';
+
+  const clearDrinkOverlayAnim = useCallback(() => {
+    if (drinkAnimTimerRef.current !== null) {
+      window.clearTimeout(drinkAnimTimerRef.current);
+      drinkAnimTimerRef.current = null;
+    }
+    if (drinkAnimCleanupRef.current) {
+      const fn = drinkAnimCleanupRef.current;
+      drinkAnimCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  useSwipeRightBack(
+    drinkSheetRef,
+    isDrinksOpen && !drinkOuterSwipeLocked,
+    closeSubpage,
+    {
+      onWillCommit: () => {
+        drinkCommittedBySwipeRef.current = true;
+      },
+    }
+  );
+
+  useLayoutEffect(() => {
+    const wasOpen = prevDrinksOpenRef.current;
+    prevDrinksOpenRef.current = isDrinksOpen;
+
+    if (isDrinksOpen) {
+      drinkCommittedBySwipeRef.current = false;
+      setDrinkOverlayMounted(true);
+      clearDrinkOverlayAnim();
+      const el = drinkSheetRef.current;
+      if (!el) return;
+      el.style.transition = 'none';
+      el.style.willChange = 'transform';
+      el.style.transform = 'translate3d(100%, 0, 0)';
+      let done = false;
+      const finalize = () => {
+        if (done) return;
+        done = true;
+        cancelVsync();
+        el.removeEventListener('transitionend', onEnd);
+        if (drinkAnimTimerRef.current !== null) {
+          window.clearTimeout(drinkAnimTimerRef.current);
+          drinkAnimTimerRef.current = null;
+        }
+        el.style.transition = '';
+        el.style.willChange = 'auto';
+        el.style.transform = 'translate3d(0, 0, 0)';
+      };
+      const onEnd = (ev: TransitionEvent) => {
+        if (ev.target === el && ev.propertyName === 'transform') finalize();
+      };
+      const cancelVsync = afterNextVsync(() => {
+        if (done) return;
+        el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0)';
+      });
+      el.addEventListener('transitionend', onEnd);
+      drinkAnimCleanupRef.current = () => {
+        done = true;
+        cancelVsync();
+        el.removeEventListener('transitionend', onEnd);
+      };
+      drinkAnimTimerRef.current = window.setTimeout(finalize, 260);
+      return;
+    }
+
+    if (!wasOpen) return;
+    clearDrinkOverlayAnim();
+    const el = drinkSheetRef.current;
+    if (drinkCommittedBySwipeRef.current || !el) {
+      drinkCommittedBySwipeRef.current = false;
+      setDrinkOverlayMounted(false);
+      return;
+    }
+
+    el.style.transition = 'none';
+    el.style.willChange = 'transform';
+    el.style.transform = 'translate3d(0, 0, 0)';
+    let done = false;
+    const finalize = () => {
+      if (done) return;
+      done = true;
+      cancelVsync();
+      el.removeEventListener('transitionend', onEnd);
+      if (drinkAnimTimerRef.current !== null) {
+        window.clearTimeout(drinkAnimTimerRef.current);
+        drinkAnimTimerRef.current = null;
       }
-    : null;
+      setDrinkOverlayMounted(false);
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === el && ev.propertyName === 'transform') finalize();
+    };
+    const cancelVsync = afterNextVsync(() => {
+      if (done) return;
+      el.style.transition = 'transform 210ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'translate3d(100%, 0, 0)';
+    });
+    el.addEventListener('transitionend', onEnd);
+    drinkAnimCleanupRef.current = () => {
+      done = true;
+      cancelVsync();
+      el.removeEventListener('transitionend', onEnd);
+    };
+    drinkAnimTimerRef.current = window.setTimeout(finalize, 250);
+  }, [isDrinksOpen, clearDrinkOverlayAnim]);
+
+  useEffect(() => {
+    return () => clearDrinkOverlayAnim();
+  }, [clearDrinkOverlayAnim]);
+
+  const drinkPortalTarget =
+    typeof document !== 'undefined'
+      ? document.getElementById('app-modal-root') ?? document.body
+      : null;
 
   return (
     <>
-      {/* 固定高度容器：记录增减时弹窗外框与上方操作区绝对静止，不发生任何位移 */}
       <GestureSheet
         isOpen={isOpen}
         onClose={onClose}
         pullToDismiss="drawer"
         closeOnBackdrop
         backLayerKey="hydration-modal"
-        sheetClassName="w-full max-w-lg h-[74dvh] sm:h-[600px] max-h-[78dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
+        sheetClassName="w-full max-w-lg max-h-[84dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass"
       >
-        {/* 顶部栏（固定高度） */}
-        <div
-          data-sheet-drag-zone="true"
-          className="t-sheet-header pb-2.5 flex items-center justify-between gap-2"
-        >
-          <h3 className="text-sm font-extrabold flex items-center gap-1.5 shrink-0">
-            <Droplets className="w-4 h-4" style={{ color: 'var(--t-water)' }} />
-            记录饮水
-          </h3>
+        <input
+          ref={camRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleWaterPhoto(f);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={albumRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleWaterPhoto(f);
+            e.target.value = '';
+          }}
+        />
 
-          <button
-            type="button"
-            onClick={handleOpenNewTimePicker}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold tabular-nums active:scale-95 transition ${
-              isCustomTime ? 't-pill-soft' : 't-card-muted'
-            }`}
-            aria-label="选择饮水时间"
-          >
-            <Clock className="w-3.5 h-3.5 opacity-65 shrink-0" />
-            <span>{logTime}</span>
-            <ChevronDown className="w-3 h-3 opacity-50 shrink-0" />
-          </button>
-        </div>
-
-        {/* 上半区锁定操作台：水波进度环 + 常用水杯 + 快捷记水按钮 */}
-        <div className="px-4 pt-3 pb-3 space-y-3 shrink-0">
-          {/* 动态流体主览卡 */}
-          <div className="t-sheet-hero p-3.5 flex items-center gap-3.5">
-            <FluidSurface percent={pct} tone="water" intensity="vivid" />
-            <div className="relative z-10"><LiquidWaveRing pct={pct} /></div>
-
-            <div className="relative z-10 flex-1 min-w-0 space-y-1.5 tabular-nums">
-              <div className="flex items-baseline gap-1">
-                <span
-                  className="text-3xl font-black leading-none"
-                  style={{ color: 'var(--t-water)' }}
-                >
-                  {waterMl}
-                </span>
-                <span className="text-xs font-semibold opacity-60">/ {targetMl} ml</span>
-              </div>
-
-              <div className="h-5 flex items-center gap-1.5 text-[11px] overflow-hidden">
-                {isGoalReached && (
-                  <span
-                    className="px-2 py-0.5 rounded-full font-bold shrink-0 leading-none"
-                    style={{
-                      backgroundColor: 'var(--t-water-soft)',
-                      color: 'var(--t-water-soft-text)',
-                    }}
-                  >
-                    已达标
-                  </span>
-                )}
-                <span className="px-2 py-0.5 rounded-full t-card-muted font-semibold opacity-80 truncate leading-none">
-                  已饮 {orderedLogs.length} 次{latestLogTime ? ` · 最近 ${latestLogTime}` : ''}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* 常用水杯（9 款标准预设任选 3 款，不可自定义名称与容量） */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] gap-2 h-5">
-              <span className="font-bold opacity-75 flex items-center gap-1 tabular-nums">
-                <CupSoda className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
-                {pickingCups
-                  ? `选择常用水杯 ${draftCupIds.length}/${MAX_WATER_CUPS}`
-                  : '常用水杯'}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {pickingCups ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setPickingCups(false)}
-                      className="px-2.5 py-0.5 rounded-full t-card-muted text-[10px] font-bold active:scale-95 transition"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmCupPicker}
-                      disabled={draftCupIds.length !== MAX_WATER_CUPS}
-                      className="px-2.5 py-0.5 rounded-full t-btn-accent text-[10px] font-bold active:scale-95 transition disabled:opacity-40"
-                    >
-                      确定
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleOpenCupPicker}
-                    className="px-2.5 py-0.5 rounded-full t-card-muted text-[10px] font-bold active:scale-95 transition"
-                  >
-                    更换
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {pickingCups ? (
-              <div className="grid grid-cols-3 gap-1.5">
-                {PRESET_WATER_CUPS.map((cup) => {
-                  const checked = draftCupIds.includes(cup.id);
-                  const disabled = !checked && draftCupIds.length >= MAX_WATER_CUPS;
-                  return (
-                    <button
-                      key={cup.id}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => handleToggleDraftCup(cup.id)}
-                      className={`w-full px-2.5 py-2.5 rounded-xl text-center transition active:scale-[0.98] ${
-                        checked
-                          ? 't-btn-accent'
-                          : disabled
-                            ? 't-card-muted opacity-40'
-                            : 't-card-muted'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold truncate">{cup.name}</div>
-                      <div className="text-[10px] opacity-80 tabular-nums mt-0.5">
-                        {cup.capacityMl} ml
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-1.5">
-                {cups.map((cup) => {
-                  const selected = cup.id === activeCup?.id;
-                  return (
-                    <button
-                      key={cup.id}
-                      type="button"
-                      onClick={() => handleSelectCup(cup)}
-                      className={`w-full px-2.5 py-2 rounded-xl text-center transition active:scale-[0.98] ${
-                        selected ? 't-btn-accent' : 't-card-muted'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold truncate">{cup.name}</div>
-                      <div className="text-[10px] opacity-80 tabular-nums mt-0.5">
-                        {cup.capacityMl} ml
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* 锁定主操作按钮区（更换水杯时收起防误触） */}
-          {!pickingCups && (
-            <div className="space-y-2">
-              <input
-                ref={camRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleWaterPhoto(f);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                ref={albumRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleWaterPhoto(f);
-                  e.target.value = '';
-                }}
-              />
-
-              <div className="grid grid-cols-2 gap-2 tabular-nums">
-                <button
-                  type="button"
-                  onClick={() => handleRecordPortion('cup')}
-                  className="py-2.5 px-3 rounded-2xl font-bold flex flex-col items-center justify-center gap-0.5 active:scale-[0.97] transition shadow-sm"
-                  style={{
-                    backgroundColor: 'var(--t-water)',
-                    backgroundImage:
-                      'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.03) 50%, rgba(0,0,0,0.08) 100%)',
-                    color: 'var(--t-water-fg)',
-                  }}
-                >
-                  <span className="text-sm font-extrabold">整{vesselUnit}</span>
-                  <span className="text-[11px] opacity-90 font-semibold">
-                    {fullCupMl} ml · {activeCup?.name}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleRecordPortion('half_cup')}
-                  className="py-2.5 px-3 rounded-2xl font-bold flex flex-col items-center justify-center gap-0.5 active:scale-[0.97] transition"
-                  style={{
-                    backgroundColor: 'var(--t-water-soft)',
-                    color: 'var(--t-water-soft-text)',
-                    border: '1px solid var(--t-border)',
-                  }}
-                >
-                  <span className="text-sm font-extrabold">半{vesselUnit}</span>
-                  <span className="text-[11px] opacity-80 font-semibold">{halfCupMl} ml</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => triggerWaterPick(camRef)}
-                  disabled={isScanning}
-                  className="py-2 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition disabled:opacity-60"
-                >
-                  {isScanning ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Camera className="w-3.5 h-3.5" style={{ color: 'var(--t-water)' }} />
-                  )}
-                  <span>拍照识水</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => triggerWaterPick(albumRef)}
-                  disabled={isScanning}
-                  className="py-2 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition disabled:opacity-60"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 opacity-75" />
-                  <span>相册识水</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmReset(false);
-                    setManualKeypadOpen(true);
-                  }}
-                  className="py-2 rounded-xl t-card-muted text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition"
-                >
-                  <Plus className="w-3.5 h-3.5 opacity-75" />
-                  <span>手动录入</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 下半区独立滚动明细区：占满剩余固定高度，0~N 条记录完全不撑高弹窗 */}
-        {!pickingCups && (
-          <div
-            className="flex-1 min-h-0 flex flex-col"
-            style={{ borderTop: '1px solid var(--t-border)' }}
-          >
-            <div className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 shrink-0 h-9">
-              <span className="text-[11px] font-bold opacity-75 tabular-nums">
-                今日饮水记录{orderedLogs.length > 0 ? ` (${orderedLogs.length}次)` : ''}
-              </span>
-
-              {(orderedLogs.length > 0 || waterMl > 0) && (
-                <div className="flex items-center gap-1.5">
-                  {confirmReset ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmReset(false)}
-                        className="px-2 py-0.5 rounded-full t-card-muted text-[10px] font-bold active:scale-95 transition"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onResetWater();
-                          setLastAutoResult(null);
-                          setConfirmReset(false);
-                        }}
-                        className="px-2.5 py-0.5 rounded-full text-[10px] font-bold active:scale-95 transition"
-                        style={{
-                          backgroundColor: 'var(--t-danger)',
-                          color: 'var(--t-danger-fg)',
-                        }}
-                      >
-                        确认清空
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmReset(true)}
-                      className="px-2 py-0.5 rounded-full t-card-muted text-[10px] font-bold opacity-75 active:scale-95 transition"
-                    >
-                      清空
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <ElasticScrollView
-              as="div"
-              className="flex-1 min-h-0"
-              innerClassName="px-4 pb-4 space-y-1.5"
-            >
-              {visionHintKind === 'no_key' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSettings();
-                  }}
-                  className="w-full py-2 px-3 rounded-2xl t-card-muted text-xs font-semibold flex items-center justify-between active:scale-[0.99] transition"
-                >
-                  <span className="flex items-center gap-1.5 opacity-80">
-                    <Settings className="w-3.5 h-3.5" /> 尚未配置多模态 AI 模型
-                  </span>
-                  <span className="font-bold t-pill-soft px-2.5 py-0.5 rounded-full text-[11px] shrink-0">
-                    前往添加
-                  </span>
-                </button>
-              )}
-
-              {visionHintKind === 'no_vision' && (
-                <div className="t-card-muted rounded-2xl p-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <AlertTriangle
-                      className="w-4 h-4 shrink-0"
-                      style={{ color: 'var(--t-danger)' }}
-                    />
-                    <div className="text-xs font-bold leading-snug">
-                      当前模型「{activeModel?.name}」不支持多模态，请重新配置
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenSettings();
-                    }}
-                    className="px-2.5 py-1 rounded-xl t-btn-accent text-[11px] font-bold shrink-0 active:scale-[0.98] transition"
-                  >
-                    重新配置
-                  </button>
-                </div>
-              )}
-
-              {scanError && (
-                <div className="text-[11px] px-1" style={{ color: 'var(--t-danger)' }}>
-                  {scanError}
-                </div>
-              )}
-
-              {lastAutoResult && (
-                <div className="t-pill-soft rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="flex items-center gap-1 min-w-0 truncate tabular-nums">
-                    <Droplets className="w-3.5 h-3.5 shrink-0" />
-                    {lastAutoResult.time} · +{lastAutoResult.result.estimatedMl}ml ·{' '}
-                    {lastAutoResult.result.containerName}
-                    {lastAutoResult.result.fillRatio !== undefined
-                      ? ` (${Math.round(lastAutoResult.result.fillRatio * 100)}%)`
-                      : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteWaterEntry(lastAutoResult.entryId);
-                      setLastAutoResult(null);
-                    }}
-                    className="inline-flex items-center gap-0.5 font-bold shrink-0"
-                  >
-                    <Undo2 className="w-3 h-3" /> 撤销
-                  </button>
-                </div>
-              )}
-
-              {orderedLogs.length > 0 ? (
-                orderedLogs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="t-card-muted rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setTimePickerTarget({
-                            kind: 'entry',
-                            entryId: entry.id,
-                            initialTime: entry.time,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg t-card text-[11px] font-bold tabular-nums shrink-0 active:scale-95 transition"
-                        aria-label="修改饮水时间"
-                      >
-                        <Clock className="w-3 h-3 opacity-60" />
-                        {entry.time}
-                      </button>
-                      <span className="truncate font-semibold opacity-85">
-                        {formatWaterEntryLabel(entry)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className="font-extrabold tabular-nums"
-                        style={{ color: 'var(--t-water)' }}
-                      >
-                        +{entry.ml} ml
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteWaterEntry(entry.id);
-                          if (lastAutoResult?.entryId === entry.id) {
-                            setLastAutoResult(null);
-                          }
-                        }}
-                        className="p-1 opacity-45 hover:opacity-100 active:scale-90 transition"
-                        style={{ color: 'var(--t-danger)' }}
-                        aria-label="删除饮水记录"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="py-10 flex flex-col items-center justify-center gap-1.5 opacity-40 select-none">
-                  <Droplets className="w-5 h-5" style={{ color: 'var(--t-water)' }} />
-                  <span className="text-xs font-semibold">暂无饮水记录</span>
-                </div>
-              )}
-            </ElasticScrollView>
-          </div>
-        )}
+        <SwipeBackStack
+          isSubpageOpen={activeSubpage === 'history'}
+          subpageKey="history"
+          onCloseSubpage={closeSubpage}
+          base={baseContent}
+          subpage={historySubpage}
+        />
       </GestureSheet>
 
-      <MetricInputModal
-        config={keypadConfig}
-        onConfirm={(val) => {
-          if (val !== undefined && val > 0) {
-            setConfirmReset(false);
-            onAddWaterEntry({
-              ml: val,
-              time: resolveRecordTime(),
-              cupName: '手动录入',
-              source: 'custom',
-            });
-          }
-        }}
-        onClose={() => setManualKeypadOpen(false)}
-      />
+      {drinkPortalTarget &&
+        (isDrinksOpen || drinkOverlayMounted) &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[55] flex flex-col justify-end sm:items-center sm:justify-center sm:p-4 pointer-events-auto"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closeSubpage();
+            }}
+          >
+            <div
+              ref={drinkSheetRef}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-lg ${
+                drinkImeOpen
+                  ? 'h-[90dvh] sm:h-[88dvh]'
+                  : 'h-[82dvh] sm:h-[82dvh]'
+              } max-h-[88dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden t-modal-glass vl-subpage-surface shadow-2xl ${
+                !isDrinksOpen ? 'pointer-events-none select-none' : ''
+              }`}
+              style={{ transform: 'translate3d(100%, 0, 0)' }}
+            >
+              <DrinkLibraryView
+                isActive={isDrinksOpen}
+                countryCode={countryCode}
+                customFoods={customFoods}
+                favoriteFoodIds={favoriteFoodIds}
+                favoriteBrands={favoriteBrands}
+                beverageDayCtx={beverageDayCtx}
+                visionSettings={visionSettings}
+                onCloseLibrary={closeSubpage}
+                onPickDrink={handlePickDrinkFromLibrary}
+                onSaveCustomFood={onSaveCustomFood}
+                onToggleFavoriteFood={onToggleFavoriteFood}
+                onToggleFavoriteBrand={onToggleFavoriteBrand}
+                onOpenSettings={onOpenSettings}
+                onSwipeLockChange={setDrinkOuterSwipeLocked}
+                onImeOpenChange={setDrinkImeOpen}
+              />
+            </div>
+          </div>,
+          drinkPortalTarget
+        )}
 
       <TimePickerModal
         isOpen={timePickerTarget !== null}

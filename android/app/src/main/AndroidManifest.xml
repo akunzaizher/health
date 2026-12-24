@@ -33,6 +33,14 @@
             android:stopWithTask="false"
             android:foregroundServiceType="health" />
 
+        <!-- 蓝牙体脂秤后台守护前台服务：退出应用后低功耗硬件过滤监听已绑定体脂秤并离线落盘 -->
+        <service
+            android:name=".ble.BleScaleBackgroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <!-- 开机自启、关机落盘、应用更新、跨零点日切与被划掉后的计步服务恢复广播 -->
         <receiver
             android:name=".pedometer.BootCompletedReceiver"
@@ -64,6 +72,7 @@
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />

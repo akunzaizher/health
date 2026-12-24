@@ -311,10 +311,14 @@ export class BiomechanicalStepDetector {
       const valleyDepth = Math.min(this.minSincePeak, this.lastValleyVal);
       const peakToValley = peakVal - valleyDepth;
       const valleyRecent =
-        this.lastValleyTs > 0 && peakTs - this.lastValleyTs <= 650 && valleyDepth <= -0.42;
+        this.lastValleyTs > 0 && peakTs - this.lastValleyTs <= 650 && valleyDepth <= -0.45;
 
-      // 旋转伪脉冲抑制：若手机在原地剧烈翻转（> 260°/s）且垂直质心摆幅不够强劲，直接忽略
-      const isPureWristTwist = this.smoothRot > 260 && peakToValley < 4.5;
+      // 垂直分量占比门控：非活跃态下抑制纯水平晃手/桌面敲击产生的横向脉冲
+      const verticalRatio = Math.abs(verticalAcc) / (linMag + 0.2);
+      const isHorizontalNoise = this.state !== 'active' && verticalRatio < 0.38;
+
+      // 旋转伪脉冲抑制：若手机在原地明显翻转（> 210°/s）且垂直质心摆幅不够强劲，直接忽略
+      const isPureWristTwist = this.smoothRot > 210 && peakToValley < 4.4;
 
       // 动态不应期：防止奔跑高冲击落地产生的二次谐波被误计为两步
       const avgGap =
@@ -326,9 +330,17 @@ export class BiomechanicalStepDetector {
 
       const gap = this.lastCandidateTs > 0 ? peakTs - this.lastCandidateTs : 0;
 
-      // 双相波峰-波谷摆幅门限（慢走 >= 1.65 m/s^2，正常步态 >= 2.0，活跃态略微放宽避免慢步漏计）
-      const minP2V = this.state === 'active' ? 1.55 : 1.75;
+      // 双相波峰-波谷摆幅门限（活跃态依据近期真实步幅 EMA 动态自适应，避免漏步与噪点）
+      const avgAmp =
+        this.recentAmps.length > 0
+          ? this.recentAmps.reduce((a, b) => a + b, 0) / this.recentAmps.length
+          : 0;
+      const minP2V =
+        this.state === 'active'
+          ? Math.max(1.35, Math.min(2.2, avgAmp > 0 ? avgAmp * 0.42 : 1.55))
+          : 1.75;
       const validPeakShape =
+        !isHorizontalNoise &&
         !isPureWristTwist &&
         peakVal >= 0.78 &&
         peakToValley >= minP2V &&
@@ -384,7 +396,7 @@ export class BiomechanicalStepDetector {
       if (this.recentIntervals.length >= 1) {
         const lastGap = this.recentIntervals[this.recentIntervals.length - 1];
         const ratio = Math.max(gapMs, lastGap) / Math.max(1, Math.min(gapMs, lastGap));
-        if (ratio > 1.72) {
+        if (ratio > 1.58) {
           // 节奏突变说明只是无规律晃动，重置待验计数为当前一步
           this.probationCount = 1;
           this.recentIntervals = [];
@@ -400,7 +412,7 @@ export class BiomechanicalStepDetector {
       this.lastCandidateTs = peakTs;
 
       if (this.probationCount >= this.CONFIRM_STEPS) {
-        // 核验全部待验间隔的变异系数（CV <= 0.36）与平均振幅合理性
+        // 核验全部待验间隔的变异系数（CV <= 0.30）、振幅稳定性（max/min <= 2.5）与平均振幅合理性
         const meanGap =
           this.recentIntervals.reduce((a, b) => a + b, 0) / this.recentIntervals.length;
         const variance =
@@ -408,8 +420,11 @@ export class BiomechanicalStepDetector {
           this.recentIntervals.length;
         const cv = Math.sqrt(variance) / Math.max(1, meanGap);
         const meanAmp = this.recentAmps.reduce((a, b) => a + b, 0) / this.recentAmps.length;
+        const minAmp = Math.min(...this.recentAmps);
+        const maxAmp = Math.max(...this.recentAmps);
+        const ampRatioOk = minAmp > 0 && maxAmp / minAmp <= 2.5;
 
-        if (cv <= 0.36 && meanAmp >= 1.75) {
+        if (cv <= 0.30 && ampRatioOk && meanAmp >= 1.75) {
           this.state = 'active';
           const classified = this.classifyGait(meanGap, meanAmp);
           this.currentActivity = classified.activity;

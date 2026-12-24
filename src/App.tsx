@@ -12,6 +12,7 @@ import type {
   MealTemplate,
   MealType,
   NapLogEntry,
+  PendingScaleReading,
   PendingSleepSession,
   ScaleMeasurementEntry,
   SleepQuality,
@@ -21,10 +22,11 @@ import type {
 import {
   clearAllAppStorage,
   DEFAULT_STEP_LOCATION_SETTINGS,
-  DEFAULT_WATER_CUPS,
+  findWaterVesselByMl,
   loadAppState,
   saveAppState,
 } from './services/storage';
+import { triggerKeyHaptic } from './services/hapticFeedback';
 import {
   appendWaterLogEntry,
   deleteWaterLogEntry,
@@ -73,10 +75,12 @@ import { TrendsTab } from './components/TrendsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { DietModal } from './components/DietModal';
 import { EditFoodModal } from './components/EditFoodModal';
-import { FoodLibraryModal } from './components/FoodLibraryModal';
+import { FoodLibraryModal, warmFoodLibraryCache } from './components/FoodLibraryModal';
+import { warmDrinkLibraryCache } from './components/DrinkLibraryView';
 import { ExerciseModal } from './components/ExerciseModal';
 import { DateJumpModal, type DateRecordLevel } from './components/DateJumpModal';
 import { HydrationModal } from './components/HydrationModal';
+import { QuickWaterStepModal } from './components/QuickWaterStepModal';
 import { SleepModal, type SleepPanelTab } from './components/SleepModal';
 import { StepsModal } from './components/StepsModal';
 import { ToiletModal } from './components/ToiletModal';
@@ -120,13 +124,23 @@ import {
   shouldRunDailyReviewAutoCall,
 } from './services/aiDailyScheduler';
 import { ensurePinyinDictLoaded } from './services/imeAssetLoader';
+import {
+  ensureCatalogManifest,
+  prefetchFoodCatalogInBackground,
+} from './services/foodCatalogLoader';
 import { purgeExpiredFoodPhotos } from './services/foodPhotoStore';
 import {
+  AfuB1SessionController,
   BLE_SCALE_UUIDS,
   BleWeighSessionTracker,
+  buildMiScaleTimeSyncFrame,
   buildWellandHandshakeFrames,
   calculateBiaBodyComposition,
+  detectSmartScaleBrand,
+  isAfuBooheeB1Device,
+  parseBleScaleAdvertisement,
   parseBleScalePacket,
+  replayBackgroundBleScaleEvents,
 } from './services/bleScaleProtocol';
 import {
   resolveBleScaleBridge,
@@ -137,7 +151,7 @@ import {
   DEFAULT_BLE_SCALE_SETTINGS,
   appendScaleMeasurement,
   deleteScaleMeasurement,
-  isAnomalousWeightDelta,
+  removePendingScaleReading,
 } from './utils/scaleLogs';
 import {
   LocationStepFusionEngine,
@@ -240,6 +254,7 @@ export const App: React.FC = () => {
   const [exerciseModalOpen, setExerciseModalOpen] = useState(false);
   const [dateJumpOpen, setDateJumpOpen] = useState(false);
   const [waterModalOpen, setWaterModalOpen] = useState(false);
+  const [quickWaterStepOpen, setQuickWaterStepOpen] = useState(false);
   const [sleepModalOpen, setSleepModalOpen] = useState(false);
   const [sleepModalInitialTab, setSleepModalInitialTab] = useState<SleepPanelTab | undefined>(
     undefined
@@ -258,9 +273,7 @@ export const App: React.FC = () => {
   const [bleScaleScanning, setBleScaleScanning] = useState(false);
   const [bleDiscoveredDevices, setBleDiscoveredDevices] = useState<BleDiscoveredDevice[]>([]);
   const [bleLiveWeightKg, setBleLiveWeightKg] = useState<number | null>(null);
-  const [bleLatestPreview, setBleLatestPreview] = useState<ScaleMeasurementEntry | null>(null);
   const [bleError, setBleError] = useState<string | null>(null);
-  const [pendingScaleConfirm, setPendingScaleConfirm] = useState<ScaleMeasurementEntry | null>(null);
   const [scaleToast, setScaleToast] = useState<{
     id: number;
     message: string;
@@ -269,6 +282,9 @@ export const App: React.FC = () => {
   } | null>(null);
   const scaleToastTimerRef = useRef<number | null>(null);
   const weighTrackerRef = useRef<BleWeighSessionTracker>(new BleWeighSessionTracker());
+  const afuB1ControllerRef = useRef<AfuB1SessionController | null>(null);
+  const activeScaleProtocolRef = useRef<'afu_boohee_b1' | 'welland_or_other' | null>(null);
+  const connectedDeviceNameRef = useRef<string | undefined>(undefined);
   const bleBridge = useMemo(() => resolveBleScaleBridge(), []);
   const locationBridge = useMemo(() => resolveLocationBridge(), []);
   const fusionEngineRef = useRef<LocationStepFusionEngine | null>(null);
@@ -282,20 +298,23 @@ export const App: React.FC = () => {
   const [locationPermState, setLocationPermState] = useState<LocationPermissionState>('prompt');
   const [locationAccuracyLevel, setLocationAccuracyLevel] =
     useState<LocationAccuracyLevel>('unknown');
+  const [locationServiceEnabled, setLocationServiceEnabled] = useState(true);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationMotionMode, setLocationMotionMode] = useState<FusionMotionMode>('stationary');
   const [locationAccuracyM, setLocationAccuracyM] = useState<number | null>(null);
+  const autoPromptedLocationRef = useRef(false);
+  const locationDetachRef = useRef<(() => void) | null>(null);
   const [settingsAutoFocusAi, setSettingsAutoFocusAi] = useState(false);
   // 按页面维度持久化滚动位置，切换任意界面架构时保持当前页（尤其设置页）原地不动
   const viewScrollMapRef = useRef<Record<string, number>>({});
 
-  const openSettingsForAi = () => {
+  const openSettingsForAi = useCallback(() => {
     setDietModalOpen(false);
     setFoodLibraryOpen(false);
     setStepsModalOpen(false);
     setSettingsAutoFocusAi(true);
     setActiveView('settings');
-  };
+  }, []);
 
   // 默认始终开启实时计步（无手动开关）
   const [stepTrackingError, setStepTrackingError] = useState<string | null>(null);
@@ -916,6 +935,7 @@ export const App: React.FC = () => {
 
   const bleScaleSettings: BleScaleSettings =
     state.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS;
+  const pendingScaleReadings = state.pendingScaleReadings ?? [];
 
   const dismissScaleToast = useCallback(() => {
     if (scaleToastTimerRef.current !== null) {
@@ -925,11 +945,47 @@ export const App: React.FC = () => {
     setScaleToast(null);
   }, []);
 
+  const showScaleUndoToast = useCallback(
+    (payload: { message: string; entryId: string; date: string }) => {
+      dismissScaleToast();
+      const id = Date.now();
+      setScaleToast({ id, ...payload });
+      scaleToastTimerRef.current = window.setTimeout(() => {
+        scaleToastTimerRef.current = null;
+        setScaleToast((cur) => (cur?.id === id ? null : cur));
+      }, 4200);
+    },
+    [dismissScaleToast]
+  );
+
   const commitScaleEntry = useCallback(
     (entry: ScaleMeasurementEntry, targetDate?: string, showToast = false) => {
       const dateStr = targetDate ?? clockRef.current.dateStr;
+      const preExistingLogs = latestStateRef.current.bodyMetrics[dateStr]?.scaleLogs ?? [];
+      const isAlreadyLogged =
+        entry.source === 'ble_scale' &&
+        preExistingLogs.some(
+          (item) =>
+            item.source === 'ble_scale' &&
+            Math.abs(item.recordedAtMs - entry.recordedAtMs) <= 15_000 &&
+            Math.abs(item.weightKg - entry.weightKg) <= 0.1
+        );
+      if (isAlreadyLogged) return;
+
       setState((prev) => {
         const ex = prev.bodyMetrics[dateStr] ?? { date: dateStr, waterMl: 0 };
+        const existingLogs = ex.scaleLogs ?? [];
+        if (
+          entry.source === 'ble_scale' &&
+          existingLogs.some(
+            (item) =>
+              item.source === 'ble_scale' &&
+              Math.abs(item.recordedAtMs - entry.recordedAtMs) <= 15_000 &&
+              Math.abs(item.weightKg - entry.weightKg) <= 0.1
+          )
+        ) {
+          return prev;
+        }
         const updated = appendScaleMeasurement(ex, entry);
         return {
           ...prev,
@@ -948,22 +1004,15 @@ export const App: React.FC = () => {
         };
       });
       if (showToast) {
-        dismissScaleToast();
-        const id = Date.now();
         const fatText = entry.bodyFatPct !== undefined ? ` · 体脂 ${entry.bodyFatPct}%` : '';
-        setScaleToast({
-          id,
-          message: `已记录 ${entry.weightKg} kg${fatText}`,
+        showScaleUndoToast({
+          message: `已记录至本人 ${entry.weightKg} kg${fatText}`,
           entryId: entry.id,
           date: dateStr,
         });
-        scaleToastTimerRef.current = window.setTimeout(() => {
-          scaleToastTimerRef.current = null;
-          setScaleToast((cur) => (cur?.id === id ? null : cur));
-        }, 4200);
       }
     },
-    [dismissScaleToast]
+    [showScaleUndoToast]
   );
 
   const handleDeleteScaleEntry = useCallback((dateStr: string, entryId: string) => {
@@ -990,6 +1039,13 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleDeletePendingScale = useCallback((readingId: string) => {
+    setState((prev) => ({
+      ...prev,
+      pendingScaleReadings: removePendingScaleReading(prev.pendingScaleReadings ?? [], readingId),
+    }));
+  }, []);
+
   const handleUpdateBleSettings = useCallback((patch: Partial<BleScaleSettings>) => {
     setState((prev) => ({
       ...prev,
@@ -1003,50 +1059,88 @@ export const App: React.FC = () => {
     }));
   }, []);
 
-  const handleFinalizedScaleReading = useCallback(
-    (finalized: { weightKg: number; impedanceOhm?: number; bodyFatPct?: number }) => {
-      const curState = latestStateRef.current;
-      const live = getCountryClockInfo(curState.profile.countryCode, new Date());
+  const buildSelfScaleEntry = useCallback(
+    (
+      reading: {
+        date: string;
+        time: string;
+        recordedAtMs: number;
+        weightKg: number;
+        impedanceOhm?: number;
+        bodyFatPct?: number;
+        deviceName?: string;
+      },
+      curState: AppState
+    ): ScaleMeasurementEntry => {
       const bia = calculateBiaBodyComposition({
-        weightKg: finalized.weightKg,
+        weightKg: reading.weightKg,
         heightCm: curState.profile.heightCm,
         age: curState.profile.age,
         gender: curState.profile.gender,
-        impedanceOhm: finalized.impedanceOhm,
+        impedanceOhm: reading.impedanceOhm,
       });
-      const entry: ScaleMeasurementEntry = {
+      return {
         id: `scale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        time: live.timeStr,
-        recordedAtMs: Date.now(),
+        time: reading.time,
+        recordedAtMs: reading.recordedAtMs,
         weightKg: bia.weightKg,
-        bodyFatPct: finalized.bodyFatPct ?? bia.bodyFatPct,
+        bodyFatPct: reading.bodyFatPct ?? bia.bodyFatPct,
         bmi: bia.bmi,
-        impedanceOhm: finalized.impedanceOhm,
+        impedanceOhm: reading.impedanceOhm,
         musclePct: bia.musclePct,
         waterPct: bia.waterPct,
         visceralFat: bia.visceralFat,
-        deviceName: curState.profile.bleScaleSettings?.pairedDeviceName,
+        deviceName: reading.deviceName ?? curState.profile.bleScaleSettings?.pairedDeviceName,
         source: 'ble_scale',
       };
-      setBleLiveWeightKg(entry.weightKg);
-      setBleLatestPreview(entry);
-
-      const scaleCfg = curState.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS;
-      const refWeight =
-        curState.bodyMetrics[live.dateStr]?.weightKg ?? curState.profile.weightKg;
-      const isAnomaly = isAnomalousWeightDelta(
-        entry.weightKg,
-        refWeight,
-        scaleCfg.anomalyGuardKg
-      );
-
-      if (scaleCfg.recordMode === 'auto' && !isAnomaly) {
-        commitScaleEntry(entry, live.dateStr, true);
-      } else {
-        setPendingScaleConfirm(entry);
-      }
     },
-    [commitScaleEntry]
+    []
+  );
+
+  const handleAssignScaleToSelf = useCallback(
+    (reading: PendingScaleReading) => {
+      const curState = latestStateRef.current;
+      const entry = buildSelfScaleEntry(reading, curState);
+      const targetDate = reading.date || clockRef.current.dateStr;
+      commitScaleEntry(entry, targetDate, true);
+      handleDeletePendingScale(reading.id);
+    },
+    [buildSelfScaleEntry, commitScaleEntry, handleDeletePendingScale]
+  );
+
+  const handleFinalizedScaleReading = useCallback(
+    (finalized: {
+      weightKg: number;
+      impedanceOhm?: number;
+      bodyFatPct?: number;
+      recordedAtEpochSec?: number;
+      deviceName?: string;
+    }) => {
+      const curState = latestStateRef.current;
+      const nowDate =
+        typeof finalized.recordedAtEpochSec === 'number' && finalized.recordedAtEpochSec > 0
+          ? new Date(finalized.recordedAtEpochSec * 1000)
+          : new Date();
+      const live = getCountryClockInfo(curState.profile.countryCode, nowDate);
+      const recordedAtMs = nowDate.getTime();
+      const scaleCfg = curState.profile.bleScaleSettings ?? DEFAULT_BLE_SCALE_SETTINGS;
+      const devName = finalized.deviceName ?? scaleCfg.pairedDeviceName;
+      const reading: PendingScaleReading = {
+        id: `pending-${recordedAtMs}-${Math.random().toString(36).slice(2, 6)}`,
+        date: live.dateStr,
+        time: live.timeStr,
+        recordedAtMs,
+        weightKg: Math.round(finalized.weightKg * 100) / 100,
+        ...(finalized.impedanceOhm !== undefined ? { impedanceOhm: finalized.impedanceOhm } : {}),
+        ...(finalized.bodyFatPct !== undefined ? { bodyFatPct: finalized.bodyFatPct } : {}),
+        ...(devName ? { deviceName: devName } : {}),
+      };
+      setBleLiveWeightKg(reading.weightKg);
+
+      const entry = buildSelfScaleEntry(reading, curState);
+      commitScaleEntry(entry, reading.date, true);
+    },
+    [buildSelfScaleEntry, commitScaleEntry]
   );
 
   // 清理称重 Toast 定时器
@@ -1059,18 +1153,46 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // 监听蓝牙体脂秤事件与自动守候（仅在支持的原生/Web Bluetooth 环境中启用）
+  // 监听蓝牙体脂秤事件（支持 AFU-BH-TZ-B1 状态机、Welland、Chipsea、小米广播及 SIG 标准秤）
   useEffect(() => {
     if (!bleBridge) return;
     let disposed = false;
     let detach: (() => void) | undefined;
 
+    const sendAfuFrames = (frames: number[][]) => {
+      for (const frame of frames) {
+        void bleBridge
+          .writeCharacteristic(undefined, BLE_SCALE_UUIDS.afuBooheeWrite128, frame)
+          .catch(() => {});
+      }
+    };
+
+    const ensureAfuController = () => {
+      if (!afuB1ControllerRef.current) {
+        const curProfile = latestStateRef.current.profile;
+        afuB1ControllerRef.current = new AfuB1SessionController({
+          userSlot: 1,
+          age: curProfile.age,
+          gender: curProfile.gender,
+          targetKg: curProfile.healthGoals?.targetWeightKg ?? curProfile.weightKg ?? 65,
+        });
+      }
+      return afuB1ControllerRef.current;
+    };
+
     const flushTimer = window.setInterval(() => {
-      const flushed = weighTrackerRef.current.flushTimeout(Date.now());
-      if (flushed?.finalized && !disposed) {
+      if (disposed) return;
+      const nowMs = Date.now();
+      const afuOut = afuB1ControllerRef.current?.onPoll(nowMs);
+      if (afuOut) {
+        if (afuOut.txFrames.length > 0) sendAfuFrames(afuOut.txFrames);
+        if (afuOut.finalized) handleFinalizedScaleReading(afuOut.finalized);
+      }
+      const flushed = weighTrackerRef.current.flushTimeout(nowMs);
+      if (flushed?.finalized) {
         handleFinalizedScaleReading(flushed.finalized);
       }
-    }, 350);
+    }, 250);
 
     void bleBridge
       .attachListeners({
@@ -1085,9 +1207,77 @@ export const App: React.FC = () => {
             }
             return [...prev, dev];
           });
+          // 兼容小米等广播型体脂秤：若为已绑定设备且含广播称重数据则直接送入状态机
+          const pairedId = latestStateRef.current.profile.bleScaleSettings?.pairedDeviceId;
+          if (pairedId && dev.deviceId.toLowerCase() === pairedId.toLowerCase()) {
+            const advPacket = parseBleScaleAdvertisement(dev);
+            if (advPacket) {
+              const update = weighTrackerRef.current.processPacket(advPacket, Date.now());
+              if (update.liveWeightKg !== undefined) {
+                setBleLiveWeightKg(update.liveWeightKg);
+              }
+              if (update.finalized) {
+                handleFinalizedScaleReading(update.finalized);
+              }
+            }
+          }
+        },
+        onServicesReady: (ev) => {
+          if (disposed) return;
+          const devName = ev.deviceName ?? connectedDeviceNameRef.current;
+          const hasAfuWrite = ev.writableCharacteristicUuids.some(
+            (u) => u.toLowerCase() === BLE_SCALE_UUIDS.afuBooheeWrite128
+          );
+          if (hasAfuWrite || isAfuBooheeB1Device(devName, ev.serviceUuids)) {
+            activeScaleProtocolRef.current = 'afu_boohee_b1';
+            const ctrl = ensureAfuController();
+            sendAfuFrames(ctrl.onReady(Date.now()));
+            return;
+          }
+          activeScaleProtocolRef.current = 'welland_or_other';
+          // Welland / Icomon 0xFFB1 握手帧
+          const hasWelland = ev.writableCharacteristicUuids.some((u) =>
+            u.toLowerCase().includes(BLE_SCALE_UUIDS.wellandWrite16)
+          );
+          if (hasWelland) {
+            for (const f of buildWellandHandshakeFrames(new Date())) {
+              void bleBridge
+                .writeCharacteristic(
+                  BLE_SCALE_UUIDS.wellandService128,
+                  BLE_SCALE_UUIDS.wellandWrite128,
+                  f
+                )
+                .catch(() => {});
+            }
+          }
+          // 小米时间同步特征 0x2A2B
+          const hasCurrentTime = ev.writableCharacteristicUuids.some((u) =>
+            u.toLowerCase().includes(BLE_SCALE_UUIDS.currentTime16)
+          );
+          if (hasCurrentTime) {
+            void bleBridge
+              .writeCharacteristic(
+                undefined,
+                BLE_SCALE_UUIDS.currentTime128,
+                buildMiScaleTimeSyncFrame(new Date())
+              )
+              .catch(() => {});
+          }
         },
         onCharacteristicValue: (ev) => {
           if (disposed) return;
+          const isAfuB1Frame =
+            ev.bytes.length === 20 && ev.bytes[0] === 0xaf && ev.bytes[1] === 0x45;
+          if (isAfuB1Frame || activeScaleProtocolRef.current === 'afu_boohee_b1') {
+            const ctrl = ensureAfuController();
+            const step = ctrl.onPacket(ev.bytes, Date.now());
+            if (step) {
+              if (step.txFrames.length > 0) sendAfuFrames(step.txFrames);
+              if (step.liveWeightKg !== undefined) setBleLiveWeightKg(step.liveWeightKg);
+              if (step.finalized) handleFinalizedScaleReading(step.finalized);
+              return;
+            }
+          }
           const parsed = parseBleScalePacket(ev.bytes, ev.characteristicUuid);
           if (!parsed) return;
           const update = weighTrackerRef.current.processPacket(parsed, Date.now());
@@ -1102,26 +1292,26 @@ export const App: React.FC = () => {
           if (disposed) return;
           setBleScaleConnState(ev.state);
           setBleScaleScanning(ev.state === 'scanning');
+          if (ev.deviceName) {
+            connectedDeviceNameRef.current = ev.deviceName;
+          }
           if (ev.state === 'connected') {
             setBleError(null);
             weighTrackerRef.current.reset();
-            // 向 AFU-WL-TZ-A1 / Welland 写入单位 kg 与时间同步帧（设备不支持写入时静默忽略）
-            const frames = buildWellandHandshakeFrames(new Date());
-            for (const f of frames) {
-              void bleBridge
-                .writeCharacteristic(
-                  BLE_SCALE_UUIDS.wellandService128,
-                  BLE_SCALE_UUIDS.wellandWrite128,
-                  f
-                )
-                .catch(() => {});
-            }
+            afuB1ControllerRef.current?.reset();
+            activeScaleProtocolRef.current = null;
           } else if (ev.state === 'disconnected') {
+            const afuFinal = afuB1ControllerRef.current?.flushOnDisconnect(Date.now());
+            if (afuFinal) {
+              handleFinalizedScaleReading(afuFinal);
+            }
             const flushed = weighTrackerRef.current.flushTimeout(Date.now());
             if (flushed?.finalized) {
               handleFinalizedScaleReading(flushed.finalized);
             }
             weighTrackerRef.current.reset();
+            activeScaleProtocolRef.current = null;
+            setBleLiveWeightKg(null);
           }
         },
         onError: (msg) => {
@@ -1143,18 +1333,17 @@ export const App: React.FC = () => {
     };
   }, [bleBridge, handleFinalizedScaleReading]);
 
-  // 已绑定且开启 autoListen 时自动启动低功耗上秤守候
+  // 已绑定设备默认始终开启自动上秤监听与后台守护服务
   useEffect(() => {
     if (!bleBridge) return;
-    if (
-      bleScaleSettings.autoListen &&
-      bleScaleSettings.pairedDeviceId &&
-      bleBridge.mode !== 'web_bluetooth'
-    ) {
+    if (bleScaleSettings.pairedDeviceId && bleBridge.mode !== 'web_bluetooth') {
       void bleBridge
         .startAutoWatch({
           deviceId: bleScaleSettings.pairedDeviceId,
           name: bleScaleSettings.pairedDeviceName,
+          age: state.profile.age,
+          gender: state.profile.gender,
+          targetKg: state.profile.healthGoals?.targetWeightKg ?? state.profile.weightKg,
         })
         .catch(() => {});
     } else {
@@ -1162,10 +1351,52 @@ export const App: React.FC = () => {
     }
   }, [
     bleBridge,
-    bleScaleSettings.autoListen,
     bleScaleSettings.pairedDeviceId,
     bleScaleSettings.pairedDeviceName,
+    state.profile.age,
+    state.profile.gender,
+    state.profile.healthGoals?.targetWeightKg,
+    state.profile.weightKg,
   ]);
+
+  const drainAndReplayBleBackgroundEvents = useCallback(async () => {
+    if (!bleBridge?.drainBackgroundEvents) return;
+    try {
+      const events = await bleBridge.drainBackgroundEvents();
+      if (!events.length) return;
+      const curProfile = latestStateRef.current.profile;
+      const replayed = replayBackgroundBleScaleEvents(events, {
+        userSlot: 1,
+        age: curProfile.age,
+        gender: curProfile.gender,
+        targetKg: curProfile.healthGoals?.targetWeightKg ?? curProfile.weightKg ?? 65,
+      });
+      for (const reading of replayed) {
+        handleFinalizedScaleReading(reading);
+      }
+    } catch {
+      // ignore
+    }
+  }, [bleBridge, handleFinalizedScaleReading]);
+
+  useEffect(() => {
+    if (!bleBridge?.drainBackgroundEvents) return;
+    void drainAndReplayBleBackgroundEvents();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void drainAndReplayBleBackgroundEvents();
+      }
+    };
+    const onFocus = () => {
+      void drainAndReplayBleBackgroundEvents();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [bleBridge, drainAndReplayBleBackgroundEvents]);
 
   const handleBleStartScan = async () => {
     if (!bleBridge) {
@@ -1201,9 +1432,17 @@ export const App: React.FC = () => {
   const handleBleSelectDevice = async (dev: BleDiscoveredDevice) => {
     if (!bleBridge) return;
     setBleError(null);
+    const brand = detectSmartScaleBrand({
+      name: dev.name,
+      serviceUuids: dev.serviceUuids,
+      serviceData: dev.serviceData,
+      manufacturerData: dev.manufacturerData,
+    });
+    connectedDeviceNameRef.current = dev.name;
     handleUpdateBleSettings({
       pairedDeviceId: dev.deviceId,
-      pairedDeviceName: dev.name || '智能体脂秤',
+      pairedDeviceName: dev.name || brand?.badgeLabel || '智能体脂秤',
+      pairedDeviceBrand: brand?.badgeLabel,
     });
     setBleScaleScanning(false);
     try {
@@ -1239,19 +1478,61 @@ export const App: React.FC = () => {
     await bleBridge?.disconnect().catch(() => {});
     setBleScaleConnState('idle');
     setBleLiveWeightKg(null);
-    setBleLatestPreview(null);
+    connectedDeviceNameRef.current = undefined;
+    afuB1ControllerRef.current = null;
     handleUpdateBleSettings({
       pairedDeviceId: undefined,
       pairedDeviceName: undefined,
+      pairedDeviceBrand: undefined,
     });
   };
 
   const handleAddWaterEntry = (entry: AddWaterEntryInput) => {
+    const shouldLinkFood =
+      Boolean(entry.calories && entry.calories > 0 && entry.per100g);
+    const linkedFoodLogId = shouldLinkFood
+      ? `food-water-${entry.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`
+      : undefined;
+
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
-      const { metric: nextMetric } = appendWaterLogEntry(ex, entry);
+      const { metric: nextMetric } = appendWaterLogEntry(ex, {
+        ...entry,
+        ...(linkedFoodLogId ? { linkedFoodLogId } : {}),
+      });
+      let nextFoodLogs = prev.foodLogs;
+      if (linkedFoodLogId && entry.per100g && entry.calories && entry.calories > 0) {
+        const mealType = resolveSmartMealClassification({
+          countryCode: prev.profile.countryCode,
+          timeStr: entry.time,
+          dayFoods: prev.foodLogs.filter((f) => f.date === selectedDate),
+          wakeTimeStr: sleepSchedule.wakeTimeStr,
+          bedTimeStr: sleepSchedule.bedTimeStr,
+        }).mealType;
+        nextFoodLogs = [
+          {
+            id: linkedFoodLogId,
+            date: selectedDate,
+            time: entry.time,
+            mealType,
+            name: entry.drinkName || entry.cupName || '饮品',
+            brand: entry.drinkBrand,
+            grams: Math.max(1, Math.round(entry.ml)),
+            per100g: entry.per100g,
+            calories: entry.calories,
+            protein: entry.protein ?? 0,
+            carbs: entry.carbs ?? 0,
+            fat: entry.fat ?? 0,
+            sodiumMg: entry.sodiumMg,
+            isSnack: entry.isSnackDrink,
+            source: 'hydration',
+          },
+          ...prev.foodLogs,
+        ];
+      }
       return {
         ...prev,
+        foodLogs: nextFoodLogs,
         bodyMetrics: {
           ...prev.bodyMetrics,
           [selectedDate]: nextMetric,
@@ -1263,8 +1544,13 @@ export const App: React.FC = () => {
   const handleDeleteWaterEntry = (entryId: string) => {
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      const target = ex.waterLogs?.find((item) => item.id === entryId);
+      const linkedId = target?.linkedFoodLogId;
       return {
         ...prev,
+        foodLogs: linkedId
+          ? prev.foodLogs.filter((f) => f.id !== linkedId)
+          : prev.foodLogs,
         bodyMetrics: {
           ...prev.bodyMetrics,
           [selectedDate]: deleteWaterLogEntry(ex, entryId),
@@ -1289,8 +1575,17 @@ export const App: React.FC = () => {
   const handleResetWater = () => {
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
+      const linkedIds = new Set(
+        (ex.waterLogs ?? [])
+          .map((item) => item.linkedFoodLogId)
+          .filter((id): id is string => Boolean(id))
+      );
       return {
         ...prev,
+        foodLogs:
+          linkedIds.size > 0
+            ? prev.foodLogs.filter((f) => !linkedIds.has(f.id))
+            : prev.foodLogs,
         bodyMetrics: {
           ...prev.bodyMetrics,
           [selectedDate]: resetDayWater(ex),
@@ -1300,23 +1595,20 @@ export const App: React.FC = () => {
   };
 
   const handleChangeWaterDelta = (deltaMl: number) => {
+    if (deltaMl > 0) triggerKeyHaptic('fn');
+    else if (deltaMl < 0) triggerKeyHaptic('delete');
     setState((prev) => {
       const ex = prev.bodyMetrics[selectedDate] ?? { date: selectedDate, waterMl: 0 };
       if (deltaMl > 0) {
         const live = getCountryClockInfo(prev.profile.countryCode, new Date());
-        const cups =
-          prev.profile.waterCups && prev.profile.waterCups.length > 0
-            ? prev.profile.waterCups
-            : DEFAULT_WATER_CUPS;
-        const activeCup =
-          cups.find((c) => c.id === prev.profile.activeWaterCupId) ??
-          cups.find((c) => c.capacityMl === prev.profile.customWaterCupMl) ??
-          cups[0];
         const { metric: nextMetric } = appendWaterLogEntry(ex, {
           ml: deltaMl,
           time: live.timeStr,
-          cupName: activeCup?.name,
+          cupName: findWaterVesselByMl(deltaMl)?.name,
           source: 'quick',
+          drinkCategory: 'plain_water',
+          drinkName: '白开水',
+          temperature: 'room',
         });
         return {
           ...prev,
@@ -1364,7 +1656,7 @@ export const App: React.FC = () => {
   const applySensorStepDelta = (deltaSteps: number, fromCompensation = false) => {
     if (deltaSteps <= 0) return;
     let effectiveDelta = deltaSteps;
-    if (!fromCompensation && fusionEngineRef.current && latestStateRef.current.profile.stepLocationSettings?.enabled) {
+    if (!fromCompensation && fusionEngineRef.current) {
       const filtered = fusionEngineRef.current.onHardwareStepDelta(deltaSteps, Date.now());
       effectiveDelta = filtered.acceptedDelta;
       if (effectiveDelta <= 0) return;
@@ -1424,155 +1716,162 @@ export const App: React.FC = () => {
   const stepLocationSettings: StepLocationSettings =
     state.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS;
 
-  // 精准定位与计步融合追踪
-  useEffect(() => {
-    if (!locationBridge || !stepLocationSettings.enabled) {
-      setLocationMotionMode('stationary');
-      setLocationAccuracyM(null);
-      void locationBridge?.stopTracking().catch(() => {});
-      return;
+  const startLocationTrackingWithBridge = useCallback(async () => {
+    if (!locationBridge) return;
+    locationDetachRef.current?.();
+    locationDetachRef.current = null;
+    try {
+      const cleanup = await locationBridge.startTracking(
+        (ev) => {
+          if (!fusionEngineRef.current) return;
+          if (ev.accuracyLevel) setLocationAccuracyLevel(ev.accuracyLevel);
+          const fb = fusionEngineRef.current.onLocationFix({
+            latitude: ev.latitude,
+            longitude: ev.longitude,
+            accuracyM: ev.accuracyM,
+            speedMps: ev.speedMps,
+            timestampMs: ev.timestampMs,
+            provider: ev.provider,
+          });
+          setLocationMotionMode(ev.vehicleSuppressed ? 'vehicle_suppressed' : fb.motionMode);
+          setLocationAccuracyM(Number.isFinite(fb.accuracyM) ? fb.accuracyM : null);
+
+          if (fb.compensatedDelta > 0) {
+            applySensorStepDelta(fb.compensatedDelta, true);
+            void pedometerRef.current?.addCompensatedSteps?.(fb.compensatedDelta);
+          }
+
+          if (fb.strideUpdated) {
+            const savedStride =
+              latestStateRef.current.profile.stepLocationSettings?.calibratedStrideM;
+            if (
+              savedStride === undefined ||
+              Math.abs(fb.calibratedStrideM - savedStride) >= 0.015
+            ) {
+              setState((prev) => ({
+                ...prev,
+                profile: {
+                  ...prev.profile,
+                  stepLocationSettings: {
+                    ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
+                    enabled: true,
+                    calibratedStrideM: fb.calibratedStrideM,
+                    calibrationSamples: fb.calibrationSamples,
+                    lastCalibratedAtMs: Date.now(),
+                  },
+                },
+              }));
+            }
+          }
+        },
+        (errMsg) => {
+          setLocationError(errMsg);
+        }
+      );
+      locationDetachRef.current = cleanup;
+    } catch (err) {
+      setLocationError(
+        err instanceof Error && err.message ? err.message : '当前设备无法开启精准定位'
+      );
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locationBridge]);
 
-    let disposed = false;
-    let detachTracking: (() => void) | undefined;
-
-    void (async () => {
+  const syncPreciseLocationState = useCallback(
+    async (allowAutoPrompt: boolean) => {
+      if (!locationBridge) {
+        setLocationMotionMode('stationary');
+        setLocationAccuracyM(null);
+        setLocationError('当前设备不支持精准定位校准');
+        return;
+      }
       try {
-        const perm = await locationBridge.checkPermission();
-        if (disposed) return;
+        let perm = await locationBridge.checkPermission();
+        if (allowAutoPrompt && perm.permissionState === 'prompt' && !autoPromptedLocationRef.current) {
+          autoPromptedLocationRef.current = true;
+          perm = await locationBridge.requestPrecisePermission();
+        }
         setLocationPermState(perm.permissionState);
         setLocationAccuracyLevel(perm.accuracyLevel);
+        setLocationServiceEnabled(perm.locationEnabled);
         if (perm.permissionState !== 'granted') {
-          setLocationError('未获得定位权限，请在系统设置中允许精准定位');
+          locationDetachRef.current?.();
+          locationDetachRef.current = null;
+          setLocationError('未开启精准定位权限，请允许精准定位以提高计步精度');
           return;
         }
         if (!perm.locationEnabled) {
-          setLocationError('请先开启手机定位服务');
+          locationDetachRef.current?.();
+          locationDetachRef.current = null;
+          setLocationError('手机定位服务未开启，请开启后重试');
           return;
         }
         if (perm.accuracyLevel === 'approximate') {
-          setLocationError('当前仅获大致定位，请在系统设置中开启精准定位');
+          setLocationError('当前仅授予模糊定位权限，请在系统设置中切换为精准定位');
         } else {
           setLocationError(null);
         }
-
-        const cleanup = await locationBridge.startTracking(
-          (ev) => {
-            if (disposed || !fusionEngineRef.current) return;
-            if (ev.accuracyLevel) setLocationAccuracyLevel(ev.accuracyLevel);
-            const fb = fusionEngineRef.current.onLocationFix({
-              latitude: ev.latitude,
-              longitude: ev.longitude,
-              accuracyM: ev.accuracyM,
-              speedMps: ev.speedMps,
-              timestampMs: ev.timestampMs,
-              provider: ev.provider,
-            });
-            setLocationMotionMode(
-              ev.vehicleSuppressed ? 'vehicle_suppressed' : fb.motionMode
-            );
-            setLocationAccuracyM(Number.isFinite(fb.accuracyM) ? fb.accuracyM : null);
-
-            if (fb.compensatedDelta > 0) {
-              applySensorStepDelta(fb.compensatedDelta, true);
-              void pedometerRef.current?.addCompensatedSteps?.(fb.compensatedDelta);
-            }
-
-            if (fb.strideUpdated) {
-              const savedStride =
-                latestStateRef.current.profile.stepLocationSettings?.calibratedStrideM;
-              if (
-                savedStride === undefined ||
-                Math.abs(fb.calibratedStrideM - savedStride) >= 0.015
-              ) {
-                setState((prev) => ({
-                  ...prev,
-                  profile: {
-                    ...prev.profile,
-                    stepLocationSettings: {
-                      ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
-                      enabled: true,
-                      calibratedStrideM: fb.calibratedStrideM,
-                      calibrationSamples: fb.calibrationSamples,
-                      lastCalibratedAtMs: Date.now(),
-                    },
-                  },
-                }));
-              }
-            }
-          },
-          (errMsg) => {
-            if (!disposed) setLocationError(errMsg);
-          }
-        );
-        if (disposed) {
-          cleanup();
-        } else {
-          detachTracking = cleanup;
-        }
+        await startLocationTrackingWithBridge();
       } catch (err) {
-        if (!disposed) {
-          setLocationError(
-            err instanceof Error && err.message ? err.message : '当前设备无法开启精准定位'
-          );
-        }
+        setLocationError(
+          err instanceof Error && err.message ? err.message : '当前设备无法开启精准定位'
+        );
       }
-    })();
+    },
+    [locationBridge, startLocationTrackingWithBridge]
+  );
 
-    return () => {
-      disposed = true;
-      detachTracking?.();
+  // 精准定位与计步融合追踪（默认始终开启，自动申请精准定位并在切回前台时重新校验权限）
+  useEffect(() => {
+    void syncPreciseLocationState(true);
+    const onResumeCheck = () => {
+      if (document.visibilityState === 'visible') {
+        void syncPreciseLocationState(false);
+      }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locationBridge, stepLocationSettings.enabled]);
+    const onFocusCheck = () => {
+      void syncPreciseLocationState(false);
+    };
+    document.addEventListener('visibilitychange', onResumeCheck);
+    window.addEventListener('focus', onFocusCheck);
+    return () => {
+      document.removeEventListener('visibilitychange', onResumeCheck);
+      window.removeEventListener('focus', onFocusCheck);
+      locationDetachRef.current?.();
+      locationDetachRef.current = null;
+    };
+  }, [syncPreciseLocationState]);
 
-  const handleToggleStepLocation = async (enable: boolean) => {
-    if (!enable) {
-      setLocationError(null);
-      setState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          stepLocationSettings: {
-            ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
-            enabled: false,
-          },
-        },
-      }));
-      await locationBridge?.stopTracking().catch(() => {});
-      return;
-    }
+  // 打开步数页时实时复核权限（从系统设置返回后立即可见最新授权级别）
+  useEffect(() => {
+    if (!stepsModalOpen) return;
+    void syncPreciseLocationState(false);
+  }, [stepsModalOpen, syncPreciseLocationState]);
 
+  const handleRequestPreciseLocationPermission = async () => {
     if (!locationBridge) {
-      setLocationError('当前设备或浏览器不支持定位服务');
+      setLocationError('当前设备不支持精准定位校准');
       return;
     }
-
     setLocationError(null);
     const perm = await locationBridge.requestPrecisePermission();
     setLocationPermState(perm.permissionState);
     setLocationAccuracyLevel(perm.accuracyLevel);
-    if (perm.permissionState === 'denied') {
-      setLocationError('未获得定位权限，请在系统设置中允许精准定位');
+    setLocationServiceEnabled(perm.locationEnabled);
+    if (perm.permissionState !== 'granted') {
+      setLocationError('未开启精准定位权限，请允许精准定位以提高计步精度');
       return;
     }
     if (!perm.locationEnabled) {
-      setLocationError('请先开启手机定位服务');
+      setLocationError('手机定位服务未开启，请开启后重试');
       return;
     }
     if (perm.accuracyLevel === 'approximate') {
-      setLocationError('当前仅获大致定位，请在系统设置中开启精准定位');
+      setLocationError('当前仅授予模糊定位权限，请在系统设置中切换为精准定位');
+    } else {
+      setLocationError(null);
     }
-    setState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        stepLocationSettings: {
-          ...(prev.profile.stepLocationSettings ?? DEFAULT_STEP_LOCATION_SETTINGS),
-          enabled: true,
-        },
-      },
-    }));
+    await startLocationTrackingWithBridge();
   };
 
   const applyNativeDailySteps = (dailySteps: Record<string, number>) => {
@@ -1589,11 +1888,7 @@ export const App: React.FC = () => {
       const todayNext = nextMetrics[live.dateStr];
       const todayNativeDelta =
         (todayNext?.steps ?? 0) - (todayPrev?.steps ?? 0);
-      if (
-        todayNativeDelta > 0 &&
-        fusionEngineRef.current &&
-        prev.profile.stepLocationSettings?.enabled
-      ) {
+      if (todayNativeDelta > 0 && fusionEngineRef.current) {
         fusionEngineRef.current.onHardwareStepDelta(todayNativeDelta, Date.now());
       }
       const nextState: AppState = {
@@ -1793,42 +2088,204 @@ export const App: React.FC = () => {
     smartCurrentMeal,
   ]);
 
-  const layoutProps = {
-    todayStr: clock.dateStr,
-    selectedDate,
-    onChangeDate: setSelectedDate,
-    onOpenDateJump: () => setDateJumpOpen(true),
-    countryCode: state.profile.countryCode,
-    countryName: countryStd.name,
-    clockTimeStr: clock.timeStr,
-    activeMealWindow: mealStatusContext.activeMealWindow,
-    missedMeals: mealStatusContext.missedMeals,
-    currentSlotCarb: mealCarbStatuses[smartCurrentMeal.mealType],
-    targets,
-    lateNightAdvice,
-    customCupMl: state.profile.customWaterCupMl,
-    recommendedSteps,
-    dayFoods,
-    dayExercises,
-    dayMetric: { ...dayMetric, steps: effectiveDaySteps },
-    pendingSleep: state.pendingSleep,
-    onChangeWaterDelta: handleChangeWaterDelta,
-    onOpenWaterModal: () => setWaterModalOpen(true),
-    onOpenSleepModal: () => openSleepModal(),
-    onOpenSleepModalTab: (tab?: SleepPanelTab) => openSleepModal(tab),
-    onQuickStartSleep: handleQuickStartSleep,
-    onQuickCompletePendingSleep: handleQuickCompletePendingSleep,
-    onOpenStepsModal: () => setStepsModalOpen(true),
-    onOpenToiletModal: () => setToiletModalOpen(true),
-    onEditFood: (entry: FoodLogEntry) => setEditingFood(entry),
-    onDeleteFood: (id: string) =>
+  const handleOpenWaterModal = useCallback(() => setWaterModalOpen(true), []);
+  const handleOpenQuickWaterStep = useCallback(() => setQuickWaterStepOpen(true), []);
+  const handleSaveQuickWaterStep = useCallback((stepMl: number) => {
+    const clean = Math.min(2000, Math.max(10, Math.round(stepMl)));
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, quickWaterStepMl: clean },
+    }));
+  }, []);
+  // 首屏稳定后后台空闲预热食品库清单与 32 个本地分片，打开食品库与切门店零加载
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelled = false;
+    let idleId: number | null = null;
+    const warmUp = () => {
+      if (cancelled) return;
+      void ensureCatalogManifest().then(() => {
+        if (!cancelled) {
+          warmFoodLibraryCache();
+          warmDrinkLibraryCache();
+        }
+      });
+      prefetchFoodCatalogInBackground();
+    };
+    const timer = window.setTimeout(() => {
+      if (typeof w.requestIdleCallback === 'function') {
+        idleId = w.requestIdleCallback(warmUp, { timeout: 1200 });
+      } else {
+        warmUp();
+      }
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (idleId !== null && typeof w.cancelIdleCallback === 'function') {
+        w.cancelIdleCallback(idleId);
+      }
+    };
+  }, []);
+
+  const handleCloseFoodLibrary = useCallback(() => setFoodLibraryOpen(false), []);
+  const handleSaveCustomFood = useCallback((item: FoodItem) => {
+    setState((prev) => {
+      const exists = prev.customFoods.some((f) => f.id === item.id);
+      return {
+        ...prev,
+        customFoods: exists
+          ? prev.customFoods.map((f) => (f.id === item.id ? item : f))
+          : [item, ...prev.customFoods],
+      };
+    });
+  }, []);
+  const handleDeleteCustomFood = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      customFoods: prev.customFoods.filter((f) => f.id !== id),
+      favoriteFoodIds: (prev.favoriteFoodIds ?? []).filter((fid) => fid !== id),
+    }));
+  }, []);
+  const handleToggleFavoriteFood = useCallback((foodId: string) => {
+    setState((prev) => {
+      const cur = prev.favoriteFoodIds ?? [];
+      const exists = cur.includes(foodId);
+      return {
+        ...prev,
+        favoriteFoodIds: exists ? cur.filter((id) => id !== foodId) : [...cur, foodId],
+      };
+    });
+  }, []);
+  const handleToggleFavoriteBrand = useCallback((brand: string) => {
+    setState((prev) => {
+      const cur = prev.favoriteBrands ?? [];
+      const exists = cur.includes(brand);
+      return {
+        ...prev,
+        favoriteBrands: exists ? cur.filter((b) => b !== brand) : [...cur, brand],
+      };
+    });
+  }, []);
+
+  const handleOpenExerciseModal = useCallback(() => setExerciseModalOpen(true), []);
+  const handleOpenDateJump = useCallback(() => setDateJumpOpen(true), []);
+  const handleOpenFoodLibrary = useCallback(() => setFoodLibraryOpen(true), []);
+  const handleOpenDietSearch = useCallback(() => openDietModal('search'), [openDietModal]);
+  const handleOpenSleepModalTab = useCallback(
+    (tab?: SleepPanelTab) => openSleepModal(tab),
+    [openSleepModal]
+  );
+  const handleUpdateProfile = useCallback(
+    (profile: UserProfile) => setState((prev) => ({ ...prev, profile })),
+    []
+  );
+  const handleImportState = useCallback((next: AppState) => setState(next), []);
+  const handleConsumeAutoFocusAi = useCallback(() => setSettingsAutoFocusAi(false), []);
+  const handleSaveMealAsTemplate = useCallback((tpl: MealTemplate) => {
+    setState((prev) => ({ ...prev, mealTemplates: [tpl, ...prev.mealTemplates] }));
+  }, []);
+  const handleDeleteFood = useCallback(
+    (id: string) =>
       setState((prev) => ({ ...prev, foodLogs: prev.foodLogs.filter((f) => f.id !== id) })),
-    onDeleteExercise: (id: string) =>
+    []
+  );
+  const handleDeleteExercise = useCallback(
+    (id: string) =>
       setState((prev) => ({ ...prev, exerciseLogs: prev.exerciseLogs.filter((e) => e.id !== id) })),
-    onOpenDietModal: openDietModal,
-    onOpenExerciseModal: () => setExerciseModalOpen(true),
-    onNavigateView: setActiveView,
-  };
+    []
+  );
+  const handleResetAllLogs = useCallback(() => {
+    setBleLiveWeightKg(null);
+    setBleError(null);
+    weighTrackerRef.current.reset();
+    const fresh = clearAllAppStorage(latestStateRef.current);
+    viewScrollMapRef.current = {};
+    setState(fresh);
+    setSelectedDate(getCountryClockInfo(fresh.profile.countryCode).dateStr);
+    void pedometerRef.current?.calibrateToday?.(0);
+  }, []);
+
+  const dayMetricWithSteps = useMemo(
+    () => ({ ...dayMetric, steps: effectiveDaySteps }),
+    [dayMetric, effectiveDaySteps]
+  );
+  const currentSlotCarb = mealCarbStatuses[smartCurrentMeal.mealType];
+
+  const layoutProps = useMemo(
+    () => ({
+      todayStr: clock.dateStr,
+      selectedDate,
+      onChangeDate: setSelectedDate,
+      onOpenDateJump: handleOpenDateJump,
+      countryCode: state.profile.countryCode,
+      countryName: countryStd.name,
+      clockTimeStr: clock.timeStr,
+      activeMealWindow: mealStatusContext.activeMealWindow,
+      missedMeals: mealStatusContext.missedMeals,
+      currentSlotCarb,
+      targets,
+      lateNightAdvice,
+      customCupMl: state.profile.customWaterCupMl,
+      quickWaterStepMl: state.profile.quickWaterStepMl ?? 250,
+      recommendedSteps,
+      dayFoods,
+      dayExercises,
+      dayMetric: dayMetricWithSteps,
+      pendingSleep: state.pendingSleep,
+      onChangeWaterDelta: handleChangeWaterDelta,
+      onOpenQuickWaterStep: handleOpenQuickWaterStep,
+      onOpenWaterModal: handleOpenWaterModal,
+      onOpenSleepModal: handleOpenSleepModalDefault,
+      onOpenSleepModalTab: handleOpenSleepModalTab,
+      onQuickStartSleep: handleQuickStartSleep,
+      onQuickCompletePendingSleep: handleQuickCompletePendingSleep,
+      onOpenStepsModal: handleOpenStepsModal,
+      onOpenToiletModal: handleOpenToiletModal,
+      onEditFood: setEditingFood,
+      onDeleteFood: handleDeleteFood,
+      onDeleteExercise: handleDeleteExercise,
+      onOpenDietModal: openDietModal,
+      onOpenExerciseModal: handleOpenExerciseModal,
+      onNavigateView: setActiveView,
+    }),
+    [
+      clock.dateStr,
+      clock.timeStr,
+      selectedDate,
+      handleOpenDateJump,
+      state.profile.countryCode,
+      countryStd.name,
+      mealStatusContext.activeMealWindow,
+      mealStatusContext.missedMeals,
+      currentSlotCarb,
+      targets,
+      lateNightAdvice,
+      state.profile.customWaterCupMl,
+      state.profile.quickWaterStepMl,
+      recommendedSteps,
+      dayFoods,
+      dayExercises,
+      dayMetricWithSteps,
+      state.pendingSleep,
+      handleChangeWaterDelta,
+      handleOpenQuickWaterStep,
+      handleOpenWaterModal,
+      handleOpenSleepModalDefault,
+      handleOpenSleepModalTab,
+      handleQuickStartSleep,
+      handleQuickCompletePendingSleep,
+      handleOpenStepsModal,
+      handleOpenToiletModal,
+      handleDeleteFood,
+      handleDeleteExercise,
+      openDietModal,
+      handleOpenExerciseModal,
+    ]
+  );
 
   const renderHomeByLayout = () => {
     switch (layoutId) {
@@ -1866,12 +2323,10 @@ export const App: React.FC = () => {
           lateNightAdvice={lateNightAdvice}
           missedMeals={mealStatusContext.missedMeals}
           onEditFood={setEditingFood}
-          onDeleteFood={layoutProps.onDeleteFood}
+          onDeleteFood={handleDeleteFood}
           onOpenDietModal={openDietModal}
-          onOpenFoodLibrary={() => setFoodLibraryOpen(true)}
-          onSaveMealAsTemplate={(tpl: MealTemplate) =>
-            setState((prev) => ({ ...prev, mealTemplates: [tpl, ...prev.mealTemplates] }))
-          }
+          onOpenFoodLibrary={handleOpenFoodLibrary}
+          onSaveMealAsTemplate={handleSaveMealAsTemplate}
         />
       );
     }
@@ -1890,12 +2345,12 @@ export const App: React.FC = () => {
           recommendedSteps={recommendedSteps}
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
-          onOpenDietModal={() => openDietModal('search')}
-          onOpenStepsModal={() => setStepsModalOpen(true)}
-          onOpenExerciseModal={() => setExerciseModalOpen(true)}
-          onOpenWaterModal={() => setWaterModalOpen(true)}
+          onOpenDietModal={handleOpenDietSearch}
+          onOpenStepsModal={handleOpenStepsModal}
+          onOpenExerciseModal={handleOpenExerciseModal}
+          onOpenWaterModal={handleOpenWaterModal}
           onOpenSettings={openSettingsForAi}
-          onDeleteExercise={layoutProps.onDeleteExercise}
+          onDeleteExercise={handleDeleteExercise}
         />
       );
     }
@@ -1910,6 +2365,7 @@ export const App: React.FC = () => {
           foodLogs={state.foodLogs}
           exerciseLogs={state.exerciseLogs}
           bodyMetrics={state.bodyMetrics}
+          pendingScaleReadings={pendingScaleReadings}
           targets={targets}
           lateNightAdvice={lateNightAdvice}
           onOpenSleepModal={handleOpenSleepModalDefault}
@@ -1917,6 +2373,8 @@ export const App: React.FC = () => {
           onOpenToiletModal={handleOpenToiletModal}
           onOpenDietModal={openDietModal}
           onDeleteScaleEntry={handleDeleteScaleEntry}
+          onDeletePendingScale={handleDeletePendingScale}
+          onAssignPendingScale={handleAssignScaleToSelf}
           onSaveBodyMetric={handleSaveBodyMetric}
           onJumpToDate={handleJumpToDateFromTrends}
         />
@@ -1927,17 +2385,11 @@ export const App: React.FC = () => {
         state={state}
         isActive={isActive}
         autoFocusAi={settingsAutoFocusAi}
-        onConsumeAutoFocusAi={() => setSettingsAutoFocusAi(false)}
-        onUpdateProfile={(profile: UserProfile) => setState((prev) => ({ ...prev, profile }))}
-        onImportState={(next) => setState(next)}
+        onConsumeAutoFocusAi={handleConsumeAutoFocusAi}
+        onUpdateProfile={handleUpdateProfile}
+        onImportState={handleImportState}
         onOpenBleScaleModal={handleOpenBleScaleModal}
-        onResetAllLogs={() => {
-          const fresh = clearAllAppStorage();
-          viewScrollMapRef.current = {};
-          setState(fresh);
-          setSelectedDate(getCountryClockInfo(fresh.profile.countryCode).dateStr);
-          void pedometerRef.current?.calibrateToday?.(0);
-        }}
+        onResetAllLogs={handleResetAllLogs}
       />
     );
   };
@@ -1997,46 +2449,18 @@ export const App: React.FC = () => {
           customFoods={state.customFoods}
           favoriteFoodIds={state.favoriteFoodIds ?? []}
           favoriteBrands={state.favoriteBrands ?? []}
+          profile={state.profile}
+          targets={targets}
+          dayFoods={dayFoods}
+          dayExercises={dayExercises}
+          dayMetric={dayMetric}
+          currentTimeStr={clock.timeStr}
           visionSettings={state.profile.visionSettings}
-          onClose={() => setFoodLibraryOpen(false)}
-          onSaveCustomFood={(item: FoodItem) =>
-            setState((prev) => {
-              const exists = prev.customFoods.some((f) => f.id === item.id);
-              return {
-                ...prev,
-                customFoods: exists
-                  ? prev.customFoods.map((f) => (f.id === item.id ? item : f))
-                  : [item, ...prev.customFoods],
-              };
-            })
-          }
-          onDeleteCustomFood={(id: string) =>
-            setState((prev) => ({
-              ...prev,
-              customFoods: prev.customFoods.filter((f) => f.id !== id),
-              favoriteFoodIds: (prev.favoriteFoodIds ?? []).filter((fid) => fid !== id),
-            }))
-          }
-          onToggleFavoriteFood={(foodId: string) =>
-            setState((prev) => {
-              const cur = prev.favoriteFoodIds ?? [];
-              const exists = cur.includes(foodId);
-              return {
-                ...prev,
-                favoriteFoodIds: exists ? cur.filter((id) => id !== foodId) : [...cur, foodId],
-              };
-            })
-          }
-          onToggleFavoriteBrand={(brand: string) =>
-            setState((prev) => {
-              const cur = prev.favoriteBrands ?? [];
-              const exists = cur.includes(brand);
-              return {
-                ...prev,
-                favoriteBrands: exists ? cur.filter((b) => b !== brand) : [...cur, brand],
-              };
-            })
-          }
+          onClose={handleCloseFoodLibrary}
+          onSaveCustomFood={handleSaveCustomFood}
+          onDeleteCustomFood={handleDeleteCustomFood}
+          onToggleFavoriteFood={handleToggleFavoriteFood}
+          onToggleFavoriteBrand={handleToggleFavoriteBrand}
           onOpenSettings={openSettingsForAi}
         />
       )}
@@ -2053,7 +2477,7 @@ export const App: React.FC = () => {
           mealCarbStatuses={mealCarbStatuses}
           onClose={() => setEditingFood(null)}
           onSave={handleUpdateFood}
-          onDelete={layoutProps.onDeleteFood}
+          onDelete={handleDeleteFood}
         />
       )}
       {exerciseModalOpen && (
@@ -2096,8 +2520,14 @@ export const App: React.FC = () => {
           waterLogs={dayMetric.waterLogs}
           targetMl={targets.waterMl}
           customCupMl={state.profile.customWaterCupMl}
-          waterCups={state.profile.waterCups}
-          activeWaterCupId={state.profile.activeWaterCupId}
+          customFoods={state.customFoods}
+          favoriteFoodIds={state.favoriteFoodIds ?? []}
+          favoriteBrands={state.favoriteBrands ?? []}
+          profile={state.profile}
+          targets={targets}
+          dayFoods={dayFoods}
+          dayExercises={dayExercises}
+          dayMetric={dayMetric}
           visionSettings={state.profile.visionSettings}
           onClose={() => setWaterModalOpen(false)}
           onAddWaterEntry={handleAddWaterEntry}
@@ -2110,17 +2540,18 @@ export const App: React.FC = () => {
               profile: { ...prev.profile, customWaterCupMl: cupMl },
             }))
           }
-          onUpdateWaterCups={(waterCups, nextActiveId) =>
-            setState((prev) => ({
-              ...prev,
-              profile: {
-                ...prev.profile,
-                waterCups,
-                activeWaterCupId: nextActiveId ?? prev.profile.activeWaterCupId,
-              },
-            }))
-          }
+          onSaveCustomFood={handleSaveCustomFood}
+          onToggleFavoriteFood={handleToggleFavoriteFood}
+          onToggleFavoriteBrand={handleToggleFavoriteBrand}
           onOpenSettings={openSettingsForAi}
+        />
+      )}
+      {quickWaterStepOpen && (
+        <QuickWaterStepModal
+          isOpen={quickWaterStepOpen}
+          currentStepMl={state.profile.quickWaterStepMl ?? 250}
+          onClose={() => setQuickWaterStepOpen(false)}
+          onSave={handleSaveQuickWaterStep}
         />
       )}
       {sleepModalOpen && (
@@ -2188,13 +2619,15 @@ export const App: React.FC = () => {
           heightCm={state.profile.heightCm}
           weightKg={state.profile.weightKg}
           trackingError={stepTrackingError}
-          locationEnabled={stepLocationSettings.enabled && locationPermState === 'granted'}
+          locationSupported={Boolean(locationBridge)}
+          locationPermState={locationPermState}
           locationAccuracyLevel={locationAccuracyLevel}
+          locationServiceEnabled={locationServiceEnabled}
           locationMotionMode={locationMotionMode}
           locationAccuracyM={locationAccuracyM}
           calibratedStrideM={stepLocationSettings.calibratedStrideM}
           locationError={locationError}
-          onToggleLocation={(next) => void handleToggleStepLocation(next)}
+          onRequestLocationPermission={() => void handleRequestPreciseLocationPermission()}
           onCalibrateSteps={handleCalibrateDaySteps}
           onClose={() => setStepsModalOpen(false)}
         />
@@ -2225,8 +2658,8 @@ export const App: React.FC = () => {
           isScanning={bleScaleScanning}
           discoveredDevices={bleDiscoveredDevices}
           liveWeightKg={bleLiveWeightKg}
-          latestPreview={bleLatestPreview}
           todayScaleLogs={state.bodyMetrics[clock.dateStr]?.scaleLogs ?? []}
+          pendingReadings={pendingScaleReadings}
           errorMessage={bleError}
           onStartScan={() => void handleBleStartScan()}
           onStopScan={() => void handleBleStopScan()}
@@ -2234,69 +2667,16 @@ export const App: React.FC = () => {
           onConnectPaired={() => void handleBleConnectPaired()}
           onDisconnect={() => void handleBleDisconnect()}
           onUnpair={() => void handleBleUnpair()}
-          onUpdateSettings={handleUpdateBleSettings}
-          onSavePreview={() => {
-            if (!bleLatestPreview) return;
-            commitScaleEntry(bleLatestPreview, clock.dateStr, true);
-            setBleLatestPreview(null);
-            setPendingScaleConfirm(null);
-          }}
           onDeleteScaleLog={(entryId) => handleDeleteScaleEntry(clock.dateStr, entryId)}
+          onDeletePendingReading={handleDeletePendingScale}
+          onAssignPendingReading={handleAssignScaleToSelf}
           onClose={() => {
             setBleScaleModalOpen(false);
             if (bleScaleScanning) void handleBleStopScan();
           }}
         />
       )}
-      {pendingScaleConfirm && (
-        <div
-          className="fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
-          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5.25rem)' }}
-        >
-          <div className="pointer-events-auto t-modal-glass rounded-2xl px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2.5 text-xs font-bold tabular-nums w-full max-w-sm">
-            <div className="flex items-center gap-2 min-w-0">
-              <Scale className="w-4 h-4 shrink-0" style={{ color: 'var(--t-protein)' }} />
-              <div className="min-w-0">
-                <div className="font-black truncate">{pendingScaleConfirm.weightKg} kg</div>
-                <div className="text-[10px] opacity-65 truncate">
-                  {pendingScaleConfirm.bodyFatPct !== undefined
-                    ? `体脂 ${pendingScaleConfirm.bodyFatPct}%`
-                    : ''}
-                  {pendingScaleConfirm.bodyFatPct !== undefined &&
-                  pendingScaleConfirm.bmi !== undefined
-                    ? ' · '
-                    : ''}
-                  {pendingScaleConfirm.bmi !== undefined
-                    ? `BMI ${pendingScaleConfirm.bmi}`
-                    : pendingScaleConfirm.time}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setPendingScaleConfirm(null)}
-                className="px-2.5 py-1.5 rounded-full t-card-muted text-[11px] font-bold active:scale-95 transition"
-              >
-                忽略
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = pendingScaleConfirm;
-                  setPendingScaleConfirm(null);
-                  setBleLatestPreview(null);
-                  commitScaleEntry(target, clock.dateStr, true);
-                }}
-                className="px-3 py-1.5 rounded-full t-btn-accent text-[11px] font-bold active:scale-95 transition"
-              >
-                记录
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {scaleToast && !pendingScaleConfirm && (
+      {scaleToast && (
         <div
           className="fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
           style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5.25rem)' }}
